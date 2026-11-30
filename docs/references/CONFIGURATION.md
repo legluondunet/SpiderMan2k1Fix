@@ -12,7 +12,7 @@ This is the detailed companion to the [project README](../../README.md). For the
 
 Set `[Features] EnhancedShadows=1` to enable dynamically reconstructed 256 × 256 soft shadows for the original named Shadow2 texture. No additional game assets or logging are required. The original opacity, geometry and texture coordinates are retained; unsupported texture formats or failed identity checks keep the original rendering. The procedural profile falls back to cubic reconstruction if the fit fails.
 
-The option defaults to 0 in newly generated INIs while native Windows gameplay is being validated. Auto and 4:3 have been tested under Wine 11.19. Older experimental INIs with `[Debug] ExperimentalHDShadows=1` still opt in if the new key is absent; the explicit Features key wins. If an INI needs automatic repair, the resolved preference is preserved in the canonical Features key. With an existing valid INI and `Log=0`, a previously generated runtime log may remain on disk unchanged; automatic first-run diagnostics are the exception. The old soft/procedural trial switches are accepted for compatibility but no longer select alternate render paths. `[Debug] ShadowDiagnostics=1` with `Log=1` enables optional read-only draw auditing. The legacy pickup snapshot switch ShadowWorldTrace is accepted but inactive. Native widescreen culling and world-quad projection corrections are independent of EnhancedShadows and enabled in Auto by default.
+The option defaults to 1 after maintainer validation under Wine 11.19 (Auto, 4:3 and Log=0). Native Windows gameplay remains pending. Explicit EnhancedShadows=0 remains respected, as does a legacy ExperimentalHDShadows=0 if the public key is absent; missing preferences default to 1. If an INI needs automatic repair, the resolved preference is preserved in the canonical Features key. With an existing valid INI and `Log=0`, a previously generated runtime log may remain on disk unchanged; automatic first-run diagnostics are the exception. The old soft/procedural trial switches are accepted for compatibility but no longer select alternate render paths. `[Debug] ShadowDiagnostics=1` with `Log=1` enables optional read-only draw auditing. The legacy pickup snapshot switch ShadowWorldTrace is accepted but inactive. Native widescreen culling and world-quad projection corrections are independent of EnhancedShadows and enabled in Auto by default.
 
 ## Game progress saves are separate from the patch INI
 
@@ -597,3 +597,8 @@ as an unverified universal remedy. Attach a full
 `[Debug] Log=1` run with the affected audio type,
 platform and exact reproduction steps.
 
+
+
+### Escape pause edge recovery
+
+The signature-guarded one-shot native Escape recovery and native Pause-close acknowledgement now default to enabled independently of Log or EscapeBatchTrace. Hidden comparison opt-out: `[Debug] ExperimentalEscapeEdgeRecovery=0`. Detailed bounded Escape observations still require `Log=1` and `EscapeBatchTrace=1`; reaching their report limit does not stop recovery. The new configuration requires field validation. No keyboard injection or native latch writes.

@@ -20,11 +20,11 @@ def test_hd_no_longer_requires_logging_or_pickup_snapshots():
     assert "material!=shadow_hd_registry.surface)return 0;" in s
     assert "SHADOW-HD-CAPTURE-AUDIT: off" in h
 
-def test_explicit_feature_is_known_but_not_forced_on():
+def test_explicit_feature_is_known_and_default_on():
     ini=(ROOT/"ini_validation.h").read_text()
     assert '"F10SkipCinematics","EnhancedShadows"' in ini
     assert '"ExperimentalProceduralShadows","ShadowDiagnostics"' in ini
-    assert "EnhancedShadows=0" in (ROOT/"ChatGPT/tests/fixtures/SpiderMan2k1Fix.generated-example.ini").read_text()
+    assert "EnhancedShadows=1" in (ROOT/"ChatGPT/tests/fixtures/SpiderMan2k1Fix.generated-example.ini").read_text()
 
 
 def test_repaired_log_is_loaded_before_shadow_audit():
@@ -54,7 +54,7 @@ int main(int argc,char **argv){
     exe=tmp_path/"test"
     subprocess.run(["gcc","-std=c99","-Wall","-Wextra","-Werror","-I",str(ROOT),str(source),"-o",str(exe)],check=True)
     cases=[
-        ("[Debug]\\nLog=0\\n",0),
+        ("[Debug]\\nLog=0\\n",1),
         ("[Debug]\\nLog=0\\nExperimentalHDShadows=1\\n",1),
         ("[Debug]\\nExperimentalHDShadows=0\\n[Features]\\nEnhancedShadows=1\\n",1),
         ("[Debug]\\nExperimentalHDShadows=1\\n[Features]\\nEnhancedShadows=0\\n",0),

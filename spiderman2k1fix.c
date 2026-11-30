@@ -6050,14 +6050,14 @@ static DWORD initialize_body(LPVOID unused) {
       if(debug_log_enabled){
         SpiderDI8Retry_RequestEscapeBatchTrace(
           GetPrivateProfileIntA("Debug","EscapeBatchTrace",0,escape_ini)==1);
-        SpiderDI8Retry_RequestEscapeEdgeRecovery(
-          GetPrivateProfileIntA("Debug","ExperimentalEscapeEdgeRecovery",0,escape_ini)==1);
       }
-      /* Explicit public setting wins; old HD opt-in remains valid if absent.
-       * Fresh INIs stay off until native Windows validation. Legacy procedural
-       * and soft-shadow switches are accepted by the validator but retired. */
+      /* Functional recovery is independent of diagnostic logging. */
+      SpiderDI8Retry_RequestEscapeEdgeRecovery(
+        GetPrivateProfileIntA("Debug","ExperimentalEscapeEdgeRecovery",1,escape_ini)==1);
+      /* Explicit public setting wins; legacy HD preferences are preserved
+       * if absent. Default on after maintainer Wine validation. */
       feature=(int)GetPrivateProfileIntA("Features","EnhancedShadows",2,escape_ini);
-      legacy_hd=GetPrivateProfileIntA("Debug","ExperimentalHDShadows",0,escape_ini)==1;
+      legacy_hd=GetPrivateProfileIntA("Debug","ExperimentalHDShadows",1,escape_ini)==1;
       shadow_hd_enabled=feature==2?legacy_hd:feature==1;
       shadow_hd_audit=debug_log_enabled && GetPrivateProfileIntA("Debug","ShadowDiagnostics",0,escape_ini)==1;
       if(shadow_hd_enabled && !shadow_hd_registry_init())shadow_hd_enabled=0;

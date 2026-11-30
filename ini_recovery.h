@@ -62,12 +62,12 @@ static int SpiderIni_Recover(const char *path,SpiderIniRecovered *out) {
 }
 
 /* Repair overlays recovered values onto fresh defaults. Resolve the legacy
- * shadow opt-in before the new factory 0 can silently mask it. The parser
+ * shadow preference before the factory default can silently mask it. The parser
  * has already removed invalid values and duplicate entries. */
 static inline int SpiderIni_RecoveredEnhancedShadows(const SpiderIniRecovered *values) {
   unsigned i;
-  int feature=-1,legacy=0;
-  if(!values)return 0;
+  int feature=-1,legacy=1;
+  if(!values)return 1;
   for(i=0;i<values->count;i++) {
     const SpiderIniRecoveredEntry *e=&values->entries[i];
     if(!spider_ini_icmp(e->section,"Features") &&

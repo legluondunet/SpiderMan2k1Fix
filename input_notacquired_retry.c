@@ -272,7 +272,7 @@ int SpiderDI8Retry_EscapeTraceActive(void) {
   return escape_installed && GetCurrentThreadId()==escape_thread;
 }
 int SpiderDI8Retry_EscapeReaderWindow(void) {
-  return escape_installed && escape_down_seen &&
+  return escape_requested && escape_installed && escape_down_seen &&
     escape_reported<ESC_BATCH_LIMIT && escape_reader_reported<ESC_READER_LIMIT &&
     (unsigned)(escape_poll-escape_down_poll)<=ESC_READER_POLLS &&
     (unsigned)(escape_previous_flip-escape_down_flip)<=ESC_READER_FLIPS &&
@@ -293,14 +293,17 @@ void SpiderDI8Retry_ObserveEscapeReader(unsigned kind,unsigned site,
 static void __cdecl escape_observe(const uint32_t *events,unsigned count) {
   SpiderEscapeBatch edges;
   EscapeObservation *r;
-  if(!escape_installed||escape_reported>=ESC_BATCH_LIMIT||
-     GetCurrentThreadId()!=escape_thread)return;
+  if(!escape_installed||GetCurrentThreadId()!=escape_thread)return;
+  /* Diagnostic limits must never disable functional edge tracking. */
+  if(!escape_recovery_requested &&
+     (!escape_requested || escape_reported>=ESC_BATCH_LIMIT))return;
   ++escape_poll;
   if(count>16u){++escape_bad;escape_pause_edge.pending=0;return;}
   if(!SpiderEscapeBatch_Decode(events,count,&edges))return;
   if(escape_recovery_requested)
     SpiderEscapePauseEdge_Batch(&escape_pause_edge,edges,escape_poll,
       escape_previous_flip,*(const volatile BYTE *)(uintptr_t)ESC_BATCH_LATCH);
+  if(!escape_requested || escape_reported>=ESC_BATCH_LIMIT)return;
   if(escape_used>=ESC_BATCH_CAP){++escape_lost;return;}
   r=&escape_records[escape_used++];
   r->serial=escape_poll;r->count=count;r->edges=edges;r->order=++escape_order;
@@ -319,7 +322,7 @@ static void install_escape_batch_trace(void) {
   BYTE *site=(BYTE *)(uintptr_t)ESC_BATCH_SITE,*page,*p,*disp;
   BYTE patch[5]={0xe9,0,0,0,0};
   DWORD old,ignored,delta;
-  if(!escape_requested || escape_installed)return;
+  if((!escape_requested && !escape_recovery_requested) || escape_installed)return;
   if(sizeof(void*)!=4 || (uintptr_t)GetModuleHandleA(NULL)!=SPIDER_IMAGE_BASE ||
      memcmp((const void *)(uintptr_t)0x00501C6Cu,native_loop,sizeof(native_loop))||
      memcmp(site,native_exit,sizeof(native_exit))){
@@ -365,7 +368,10 @@ static void escape_trace_on_flip(long flip_index) {
   char line[256];
   int physical,latch;
   if(!escape_installed||GetCurrentThreadId()!=escape_thread)return;
-  if(escape_reported>=ESC_BATCH_LIMIT)return;
+  /* Always advance functional time, even without logs or after quota. */
+  if(!escape_requested || escape_reported>=ESC_BATCH_LIMIT){
+    escape_previous_flip=flip_index;return;
+  }
   if(escape_recovered!=escape_recovered_reported){
     snprintf(line,sizeof(line),"ESC-RECOVERY: flip=%ld recovered-total=%u delta=%u [one native Pause edge only]",flip_index,escape_recovered,escape_recovered-escape_recovered_reported);
     if(write_log)write_log(line);
@@ -408,7 +414,7 @@ static void escape_trace_on_flip(long flip_index) {
   escape_reader_used=escape_reader_lost=0;
   if(escape_reported>=ESC_BATCH_LIMIT){
     if(write_log)write_log("ESC-BATCH: report cap reached; further batches not observed");
-    return;
+    escape_previous_flip=flip_index;return;
   }
   /* OS high-bit and native latch are sampled only on Flip. A short
    * physical tap between observations is not proof of missing DI data. */
@@ -439,8 +445,7 @@ void SpiderDI8Retry_AcknowledgeEscapePauseClose(void) {
 }
 int SpiderDI8Retry_TakeEscapePauseEdge(unsigned raw,int eligible) {
   int result;
-  if(!escape_recovery_requested || !SpiderDI8Retry_EscapeTraceActive() ||
-     escape_reported>=ESC_BATCH_LIMIT)return 0;
+  if(!escape_recovery_requested || !SpiderDI8Retry_EscapeTraceActive())return 0;
   result=SpiderEscapePauseEdge_Take(&escape_pause_edge,escape_poll,escape_previous_flip,raw,
       eligible && *(const volatile DWORD *)(uintptr_t)SPIDER_GAME_ACTIVE==1u &&
       (GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0);

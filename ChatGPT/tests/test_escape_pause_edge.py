@@ -64,7 +64,7 @@ def test_recovery_is_exact_and_opt_in():
     assert "SpiderEscapePauseEdge_AckClose(&escape_pause_edge)" in i
     assert "ESC-CLOSE-ACK:" in i
     assert "(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0" in i
-    assert 'GetPrivateProfileIntA("Debug","ExperimentalEscapeEdgeRecovery",0,escape_ini)==1' in m
+    assert 'GetPrivateProfileIntA("Debug","ExperimentalEscapeEdgeRecovery",1,escape_ini)==1' in m
     assert "ExperimentalEscapeEdgeRecovery=" not in (ROOT/"ChatGPT/tests/fixtures/SpiderMan2k1Fix.generated-example.ini").read_text()
 
 def test_shadow_descriptor_observation_not_authorization():
