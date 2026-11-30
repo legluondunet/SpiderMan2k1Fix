@@ -40,6 +40,7 @@
 #include "gamepad_ui_profile.h"
 #include "input_notacquired_retry.h"
 #include "pickup_shadow_trace.h"
+#include "fps_timing_trace.h"
 #include "alt_latch_recovery.h"
 #include "native_joystick_unplug.h"
 #include "native_joystick_reconnect.h"
@@ -5449,6 +5450,15 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
   if(InterlockedCompareExchange(&f9_trace_enabled,0,0)==1)
     f9_readback_window();
   report_null_fclose_recovery();
+  if(fps_timing_enabled && debug_log_enabled)
+    SpiderFPSTiming_OnFlip(count,
+      InterlockedCompareExchange(&menu_upscale_active,0,0)==1,
+      InterlockedCompareExchange(&fov_game_height,0,0)>0,
+      (*(const volatile DWORD *)(uintptr_t)0x006151F8u)!=0u,
+      ((*(const volatile DWORD *)(uintptr_t)0x00682950u)!=0u ||
+       native_pause43_visible_near_flip(count) ||
+       native_pause_source_visible_near_flip(count)),
+      game_hwnd && GetForegroundWindow()==game_hwnd);
   if (g_frame_limiter_ready) SpiderFrameLimiter_Wait(&g_frame_limiter);
   /* Deliberately NO 1px pixel cover-up. The yellow seam remains visible if
    * rasterization is incorrect. Keep only genuine unused 4:3 letterbox/pillarbox
@@ -6050,6 +6060,8 @@ static DWORD initialize_body(LPVOID unused) {
       if(debug_log_enabled){
         SpiderDI8Retry_RequestEscapeBatchTrace(
           GetPrivateProfileIntA("Debug","EscapeBatchTrace",0,escape_ini)==1);
+        SpiderFPSTiming_Init(
+          GetPrivateProfileIntA("Debug","FPSTimingTrace",0,escape_ini)==1,log_line);
       }
       /* Functional recovery is independent of diagnostic logging. */
       SpiderDI8Retry_RequestEscapeEdgeRecovery(

@@ -1,0 +1,28 @@
+# FPS timing reconnaissance (#152)
+
+## Authenticated retail executable
+
+Local user-provided 1507328-byte PE32 SHA-256 0a11a49f3f63d4bb15650f322d654553fc47234b01885b852a058ff074689dea, image base 0x400000. No executable bytes shipped, except short signature checks.
+
+Native level table at 0x54a518, 34 records (stride 20), name pointer +4:
+- Race to the Bugle: l2a1_t (record 0x54a568).
+- Scale the Girders: l3a4_t (0x54a5cc).
+- Catch Venom: l5a1_t (0x54a608).
+- Spidey vs. Mysterio!: l7a5_t (0x54a734).
+
+0x455e62 copies a table name into 0x68285c. Native 0x4de770 derives chapter/act ID from that name (e.g. 0x0501). 0x44211f calls level resource loading with that name; 0x4dec2b stores the resource pointer in 0x6b4668. This does not independently establish a completed level load or exact cutscene phase. CBody_EveryFrame at 0x460ed0 uses difference between 0x6b4ca8 and object +0x7c; initializes delta to 2 on flag 4 and caps elapsed delta at 6. 0x4e5cf7 increments 0x6b4ca0; 0x4e5d0b increments 0x6b4ca4 conditionally; 0x4e5d3d increments 0x6b4ca8 only if 0x5fae98 and 0x60cfb0 are zero. Do not copy the spidey-tools busy-wait workaround; compare measured rates first.
+
+## Diagnostic build
+
+Edit existing INI sections:
+```ini
+[Display]
+FPSLimit=30
+[Debug]
+Log=1
+FPSTimingTrace=1
+```
+
+Normal FPS cap and all current gameplay unchanged. Read-only, signature-checked sampling at Flip, same thread, up to 512 reports. Name is a request label; resource=1 is a nonnull pointer, never dereferenced; context bits 1 menu, 2 world renderer, 4 FMV, 8 Pause, 16 foreground. Gates are raw native values. Each stable window reports Flip count, elapsed milliseconds and three native counter deltas. Transitions reset the measurement window. These are observations, not guaranteed simulation steps, and wall time can include focus/OS stalls. No phase classifier, no automatic cap, no underlying bug fix yet.
+
+Start in normal gameplay, try the named levels if unlocked, include pause/retry/return-to-menu if convenient. Send the log; report exact failed event if reproduced. Compare 20/24 FPS only after identifying the affected sequence and initial baseline.
