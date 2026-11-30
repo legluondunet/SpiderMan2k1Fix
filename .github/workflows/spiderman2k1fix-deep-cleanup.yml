@@ -1,0 +1,70 @@
+name: Deep GitHub storage cleanup
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview only (no deletions)"
+        type: boolean
+        default: true
+      keep_latest_build:
+        description: "Keep newest usable unified EXE (uncheck to purge all completed runs)"
+        type: boolean
+        default: false
+      delete_caches:
+        description: "Delete Actions caches when no other build is active"
+        type: boolean
+        default: true
+      disable_obsolete_workflows:
+        description: "Disable registered workflows whose YAML no longer exists on main"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  actions:
+    if: github.ref == 'refs/heads/main'
+    concurrency:
+      group: spiderman2k1fix-actions-prune
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: write
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Inventory and purge Actions storage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          KEEP_LATEST_BUILD: ${{ inputs.keep_latest_build }}
+          DELETE_CACHES: ${{ inputs.delete_caches }}
+          DISABLE_OBSOLETE_WORKFLOWS: ${{ inputs.disable_obsolete_workflows }}
+        run: python3 scripts/deep_storage_cleanup.py actions
+
+  branches:
+    if: github.ref == 'refs/heads/main'
+    concurrency:
+      group: spiderman2k1fix-prune-stale-branches
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: read
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Inventory and remove demonstrably obsolete branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: python3 scripts/deep_storage_cleanup.py branches
