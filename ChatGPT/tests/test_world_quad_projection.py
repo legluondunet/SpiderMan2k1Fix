@@ -65,5 +65,5 @@ def test_world_quad_correction_scope_and_native_abi():
     assert 'GetPrivateProfileIntA("Debug","ExperimentalWorldQuadFOV",1,ini)==1' in m
     assert 'if(lstrcmpiA(aspect,"Auto")==0 &&\n           GetPrivateProfileIntA("Debug","ExperimentalWorldQuadFOV",1,ini)==1)' in m
     assert "shadow_trace_snapshot(" not in m
-    assert "SpiderQuickExitF12_InstallEscapeReaderTrace();" not in m
+    assert "world_quad_observer" not in c
     assert "ExperimentalWorldQuadFOV=" not in (ROOT/"ChatGPT/tests/fixtures/SpiderMan2k1Fix.generated-example.ini").read_text()

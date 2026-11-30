@@ -82,7 +82,3 @@ Repeat previous screenshots of the same pickup shadows from
 different directions, look for correctly anchored shadows and any
 world-effect regression; send log and PNGs. Disable experimental
 option for baseline comparison if needed. No confirmed fix yet.
-
-## Maintainer validation and clean integration
-
-The maintainer confirmed stable ground anchoring after trial 29c3958 (runtime 1739646), and then compared oval shadow shapes in Auto vs 4:3 in nearly the same scene. Both modes show perspective-flattened shadows; the maintainer explicitly approved the correction on 27 Nov 2026. A prior Dreamcast visual comparison was consistent with this result, but not a matched-camera quantitative test. No shadow texture, opacity, size or world coordinates have been changed. Clean integration is based on #182, enables the identical projection correction by default in Auto independent of Log, and retains ExperimentalWorldQuadFOV=0 as a hidden comparison opt-out. ShadowWorldTrace and EscapeBatchTrace are accepted legacy keys but inactive in this clean branch; their instrumentation remains on #183/#184. The tested Pause bypass is deliberately preserved, so consistency while native Pause redraws the 3D world remains an explicit unverified limitation; no claim of full scene coverage, ultrawide or native Windows gameplay. The previous trial procedure above is retained as historical evidence.

@@ -8,6 +8,12 @@ This is the detailed companion to the [project README](../../README.md). For the
 - **Migrating from an older SpiderManFix beta:** remove the obsolete `SpiderManFix.dll`. To preserve settings, back up your old `SpiderManFix.ini` and rename it to `SpiderMan2k1Fix.ini` **before** launching the new fix (only if no new-named INI already exists). Otherwise the patch generates fresh defaults.
 - **Other proxy mods:** `winmm.dll` is a filename shared by many mods. Back up an existing file and check for conflicts; two different proxies cannot normally occupy the same directory under that name.
 
+## Enhanced shadows
+
+Set `[Features] EnhancedShadows=1` to enable dynamically reconstructed 256 × 256 soft shadows for the original named Shadow2 texture. No additional game assets or logging are required. The original opacity, geometry and texture coordinates are retained; unsupported texture formats or failed identity checks keep the original rendering. The procedural profile falls back to cubic reconstruction if the fit fails.
+
+The option defaults to 0 in newly generated INIs while native Windows gameplay is being validated. Auto and 4:3 have been tested under Wine 11.19. Older experimental INIs with `[Debug] ExperimentalHDShadows=1` still opt in if the new key is absent; the explicit Features key wins. If an INI needs automatic repair, the resolved preference is preserved in the canonical Features key. With an existing valid INI and `Log=0`, a previously generated runtime log may remain on disk unchanged; automatic first-run diagnostics are the exception. The old soft/procedural trial switches are accepted for compatibility but no longer select alternate render paths. `[Debug] ShadowDiagnostics=1` with `Log=1` enables optional read-only draw auditing. The legacy pickup snapshot switch ShadowWorldTrace is accepted but inactive. Native widescreen culling and world-quad projection corrections are independent of EnhancedShadows and enabled in Auto by default.
+
 ## Game progress saves are separate from the patch INI
 
 The original game's campaign/progress slots live in
@@ -405,7 +411,7 @@ log if the problem persists.
 
 **The game has visual or audio glitches**
 
-Try the original `AspectRatio=4:3` mode to help isolate widescreen-specific problems. In current development builds, the native horizontal visibility planes are widened automatically with the gameplay aspect scalar (#181), preserving vertical and depth culling. For developer comparisons only, `[Debug] ExperimentalWideCulling=0` restores the former visibility behavior; no new setting is generated. The retired `RenderCanvasTrace` key is accepted but ignored in this integration. See the [native visibility investigation](diagnostics/WIDE_CULLING_TRIAL.md). The native world-quad renderer also applies the gameplay horizontal FOV scalar to its projected X coordinates (#147), correcting drifting pickup shadows without changing their world anchors, textures or opacity. Enabled automatically in Auto, independent of logging; hidden developer comparison opt-out `[Debug] ExperimentalWorldQuadFOV=0`. The tested native Pause bypass is retained; visual consistency during Pause redraws remains to be verified. Legacy `ShadowWorldTrace` and `EscapeBatchTrace` keys are accepted but inactive in the clean integration. See the [native shadow investigation](diagnostics/PICKUP_SHADOW_WORLD.md). Other rendering and audio issues remain under investigation.
+Try the original `AspectRatio=4:3` mode to help isolate widescreen-specific problems. In current development builds, the native horizontal visibility planes are widened automatically with the gameplay aspect scalar (#181), preserving vertical and depth culling. For developer comparisons only, `[Debug] ExperimentalWideCulling=0` restores the former visibility behavior; no new setting is generated. The retired `RenderCanvasTrace` key is accepted but ignored in this integration. See the [native visibility investigation](diagnostics/WIDE_CULLING_TRIAL.md). Other rendering and audio issues remain under investigation.
 
 ## Further technical references
 
