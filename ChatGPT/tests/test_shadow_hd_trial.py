@@ -1,7 +1,7 @@
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 
-def test_shadow_hd_is_opt_in_and_bound_to_native_provenance():
+def test_shadow_hd_is_default_on_and_bound_to_native_provenance():
     h=(ROOT/"shadow_hd_trial.inc").read_text()
     s=(ROOT/"shadow_material_trial.inc").read_text()
     f=(ROOT/"fov_aspect_win.c").read_text()
@@ -15,6 +15,6 @@ def test_shadow_hd_is_opt_in_and_bound_to_native_provenance():
     assert "SpiderMenubg43_RecordIndex" in s
     assert "shadow_resolve_original" not in f and "shadow_selector_original" not in f
     assert "shadow_material_draw(" not in s
-    assert 'GetPrivateProfileIntA("Debug","ExperimentalHDShadows",0,escape_ini)==1' in m
+    assert 'GetPrivateProfileIntA("Debug","ExperimentalHDShadows",1,escape_ini)==1' in m
     assert "ExperimentalHDShadows=" not in (ROOT/"ChatGPT/tests/fixtures/SpiderMan2k1Fix.generated-example.ini").read_text()
     assert h.count("original_draw_primitive(")==1
