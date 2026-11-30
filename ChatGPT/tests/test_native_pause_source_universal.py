@@ -178,7 +178,12 @@ def test_detected_pause_reaches_the_real_sdl3_gameplay_input_owner():
         assert "native_pause43_visible_near_flip(count)" in args, consumer
         assert "native_pause_source_visible_near_flip(count)" in args, consumer
         assert "0x00682950u" in args, consumer
-    assert CORE.count("native_pause_source_visible_near_flip(count)") == 4
+    # The optional read-only timing diagnostic also observes Pause.
+    # It must not become an input owner or change the existing consumers.
+    diagnostic = CORE.split("SpiderFPSTiming_OnFlip(count,", 1)[1].split(";", 1)[0]
+    assert "native_pause_source_visible_near_flip(count)" in diagnostic
+    assert "native_pause43_visible_near_flip(count)" in diagnostic
+    assert CORE.count("native_pause_source_visible_near_flip(count)") == 5
     universal = CORE.split("SpiderSDL3Universal_OnFlip(game_hwnd,", 1)[1].split(
         "));", 1)[0]
     assert universal.index("native_pause43_visible_near_flip(count)") < (
