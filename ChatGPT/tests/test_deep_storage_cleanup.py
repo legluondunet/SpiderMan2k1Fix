@@ -45,3 +45,17 @@ def test_dry_run_default_and_boolean_validation(monkeypatch):
     assert flag("DRY_RUN", True)
     monkeypatch.setenv("DRY_RUN", "false")
     assert not flag("DRY_RUN", True)
+
+
+def test_repository_root_endpoint_is_allowed(monkeypatch):
+    import prune_actions_history as p
+    class Response:
+        headers = {}
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def read(self): return b'{"default_branch":"main"}'
+    def fake(req, timeout):
+        assert req.full_url == "https://api.github.com/repos/owner/repo"
+        return Response()
+    monkeypatch.setattr(p, "urlopen", fake)
+    assert p.GitHub("owner/repo", "test-token").get("") == {"default_branch":"main"}

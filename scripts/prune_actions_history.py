@@ -38,7 +38,7 @@ class GitHub:
     def request(self, method, path, payload=None):
         if self.remaining is not None and self.remaining < 120:
             raise RateLimitPause(f"Only {self.remaining} API requests left")
-        if not path.startswith("/"):
+        if path and not path.startswith("/"):
             raise ValueError("invalid API endpoint")
         req = Request(
             f"https://api.github.com/repos/{self.repo}{path}",
