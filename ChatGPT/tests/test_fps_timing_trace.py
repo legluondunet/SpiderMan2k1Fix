@@ -25,3 +25,25 @@ def test_trace_never_accepts_arbitrary_strings_or_dereferences_level_resource():
     assert "now.resource!=0" in h
     assert "fps_timing_read(now.resource" not in h
     assert 'changed?"transition":"sample"' in h
+
+
+def test_v3_object_observer_is_scoped_and_calls_original_once_per_path():
+    h=(ROOT/"fps_object_timing_trace.h").read_text()
+    timing=(ROOT/"fps_timing_trace.h").read_text()
+    for site in ("0x460f99u","0x460faeu","0x461111u","0x461126u","0x4f6c19u"):
+        assert site in h
+    assert "fps_timing_sig(fps_obj_site[i]-16u,fps_obj_context[i],32)" in h
+    assert "fps_timing_sig(fps_obj_site[i],fps_obj_expected[i],5)" in h
+    assert h.index("++opened;") < h.index("memcpy((void *)fps_obj_site[i],patch[i],5)")
+    assert "fps_obj_original(obj,edx);return;" in h
+    assert "fps_obj_original(obj,edx);\n    after_tick" in h
+    assert "GetCurrentThreadId()!=fps_obj_thread" in h
+    assert "fps_obj_busy" in h and "FPS_OBJ_CALL_LIMIT" in h
+    assert "FPS_OBJ_WINDOW_LIMIT" in h
+    assert "before_tick!=after_tick" in h
+    assert "now.context==0x12u" in timing and '"l5a1_t"' in timing
+    assert "now.ms-last.ms>250u" in timing
+    for forbidden in ("Sleep(", "WriteProcessMemory(", "SpiderFrameLimiter_"):
+        assert forbidden not in h
+    # Object field access remains read-only. Only authenticated CALL bytes change.
+    assert "const volatile uint32_t" in h and "const volatile uint16_t" in h
