@@ -51,7 +51,7 @@ static void SpiderFPSTiming_Init(int enabled,void (*logger)(const char *)) {
         return;
     }
     fps_timing_log=logger;fps_timing_enabled=1;
-    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes");
+    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=2");
 }
 
 typedef struct SpiderFPSTimingSample {
@@ -74,10 +74,14 @@ static void fps_timing_name(char dest[9],const char raw[9]) {
 }
 
 static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int pause,int foreground) {
-    static SpiderFPSTimingSample prev;
+    static SpiderFPSTimingSample prev,last;
     static int valid;
+    /* Histogram of the third native counter deltas between adjacent observed
+     * Flips in each stable window: 0,1,2,3,>=4. These are not object updates.
+     * Nonconsecutive Flip observations are counted separately. */
+    static unsigned d3hist[5],d3gap;
     SpiderFPSTimingSample now={0};
-    char raw[9],line[384];
+    char raw[9],line[512];
     int changed;
     if(!fps_timing_enabled || fps_timing_reports>=FPS_TIMING_LIMIT)return;
     if(!fps_timing_thread)fps_timing_thread=GetCurrentThreadId();
@@ -97,18 +101,31 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
     changed=!valid || strcmp(now.name,prev.name) || now.context!=prev.context ||
             (!!now.resource)!=(!!prev.resource) ||
             (!!now.gate1)!=(!!prev.gate1) || (!!now.gate2)!=(!!prev.gate2);
+    if(changed){
+        memset(d3hist,0,sizeof(d3hist));
+        d3gap=0;
+    }else if(flip>last.flip && flip-last.flip==1){
+        uint32_t delta=now.timer[2]-last.timer[2];
+        ++d3hist[delta<4u?delta:4u];
+    }else{
+        ++d3gap;
+    }
+    last=now;
     if(!changed && flip-prev.flip<(long)FPS_TIMING_INTERVAL)return;
     snprintf(line,sizeof(line),
       "FPS-TIMING: flip=%ld name=%s resource=%d context=0x%02X gate1=%u gate2=%u "
-      "ticks=%u,%u,%u window=%s dflip=%ld ms=%lu dticks=%u,%u,%u",
+      "ticks=%u,%u,%u window=%s dflip=%ld ms=%lu dticks=%u,%u,%u "
+      "d3hist=%u,%u,%u,%u,%u d3gap=%u",
       flip,now.name,now.resource!=0,now.context,(unsigned)now.gate1,(unsigned)now.gate2,
       (unsigned)now.timer[0],(unsigned)now.timer[1],(unsigned)now.timer[2],
       changed?"transition":"sample",changed?0L:flip-prev.flip,
       (unsigned long)(changed?0u:now.ms-prev.ms),
       changed?0u:(unsigned)(now.timer[0]-prev.timer[0]),
       changed?0u:(unsigned)(now.timer[1]-prev.timer[1]),
-      changed?0u:(unsigned)(now.timer[2]-prev.timer[2]));
+      changed?0u:(unsigned)(now.timer[2]-prev.timer[2]),
+      d3hist[0],d3hist[1],d3hist[2],d3hist[3],d3hist[4],d3gap);
     fps_timing_log(line);prev=now;valid=1;
+    memset(d3hist,0,sizeof(d3hist));d3gap=0;
     if(++fps_timing_reports==FPS_TIMING_LIMIT)
         fps_timing_log("FPS-TIMING: diagnostic report cap reached; game unchanged");
 }
