@@ -1,0 +1,47 @@
+# Instant save state research — first arena capture (#192)
+
+Retail source of truth: original PE32, 1,507,328 bytes, SHA-256
+0a11a49f3f63d4bb15650f322d654553fc47234b01885b852a058ff074689dea.
+Inspected with objdump -d -Mintel, not merely reconstructed source.
+
+| Retail address | Observation |
+| --- | --- |
+| 0x46CCC2–0x46CCD0 | Allocates configured arena through 0x505470 and stores pointer at 0x6150DC. |
+| 0x54F034 | Initial configured size 0x6E0000 (7,208,960 bytes). |
+| 0x443C2E–0x443C4A | Four bounds at 0x60D214; first 64 bytes then remaining arena. |
+| 0x457E00 | Initializes allocator; free heads 0x60D118/1C, usage 0x60D204/208. |
+| 0x457C90 | Ordered free list coalescing; packed upper-28-bit size, next at +4, header 0x20. |
+| 0x457EE0 | Allocation sequence counter at 0x60D22C, assigned ID at header +8. |
+| 0x4581A0 / 0x458210 | Aligned allocation and deletion; adjustment byte at returned pointer -1. |
+| 0x455390 | Zero-initialized object allocation through native allocator. |
+| 0x4437E0 | Walks nine object list roots and destroys nonprotected objects; two additional list roots passed to 0x443AA0. |
+| 0x443AD0 | Cleanup also touches audio/graphics/trigger lifecycle; not just arena. |
+| 0x455FE0 | Native mode 6 rebuilds player/camera and executes restart. Does not recreate live pursuit. |
+
+V6 replaces the abandoned checkpoint inventory with an opt-in private RAM
+capture, using the existing #195 debug trace and retail SHA gate.
+F3 copies the authenticated arena into a separate process-heap buffer and
+captures allocator metadata, object-list roots and TRG metadata. Reject
+invalid bounds, unstable metadata and invalid free lists; keep previous
+snapshot on failure. F4 compares metadata only. F7/F8 retained. No writes
+to native data, SPIDRMAN.DAT, or files. No claim that matching metadata
+guarantees a coherent snapshot or that a heap hash proves semantic validity.
+The copy can perturb frame timing and is not an atomic simulation snapshot.
+
+## Remaining restoration work
+
+* Find safe simulation boundary distinct from presentation and confirm no
+  concurrent native allocation/asset mutation. Need global simulation state,
+  pending trigger commands, RNG, clocks and command blocks.
+* Identify external references and resource ownership: ordinary malloc,
+  DirectDraw/Direct3D surfaces, sound buffers, active voices, file handles,
+  cached resource descriptors and patch-owned state. Arena copies alone
+  cannot recreate freed resources; restoring pointers after Game Over is unsafe.
+* Develop selective serialization or an explicit resource reconciliation
+  transaction. Test on synthetic state first, then safe same-world restore,
+  then normal retry and Game Over. Preserve original progress saves.
+* Do not release F4 as a restore shortcut until verified. No new gameplay
+  test requested for this capture-only milestone.
+
+Native checkpoint 68 was observed to spawn near the apartment, without
+Venom. That path is excluded as a substitute for instant saves.

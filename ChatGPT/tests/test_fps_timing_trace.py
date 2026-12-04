@@ -65,20 +65,20 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=5' in h
+    assert 'trace_version=6' in h
 
 
-def test_v5_checkpoint_probe_is_metadata_only():
+
+def test_v6_arena_capture_is_private_and_never_restores():
     h=(ROOT/"fps_timing_trace.h").read_text()
-    m=h.split("static int fps_checkpoint_read(",1)[1].split("static void SpiderFPSTiming_OnFlip(",1)[0]
-    assert "p->nodes>16384u" in m
-    assert "p->table>UINT32_MAX-p->nodes*4u" in m
-    assert "GetAsyncKeyState(VK_F3)&0x8000" in m
-    assert "GetAsyncKeyState(VK_F4)&0x8000" in m
-    assert "if(type!=8u)continue;" in m
-    assert "emitted<64u" in m and "reports>=24u" in m
-    assert "NOT a save state" in m and "no restore" in m
-    assert "fps_timing_read((uintptr_t)p.table+4u*i,&node,4)" in m
-    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "SendInput(", "0x004DEA20", "0x004DE970"):
+    m=(ROOT/"savestate_capture.h").read_text()
+    for addr in ("0x60d214u","0x60d118u","0x60d204u","0x60d22cu","0x6b4668u"):
+        assert "fps_timing_read("+addr in m
+    assert "spider_state_probe(&now,now.context==0x12u" in h
+    assert "memcmp(&before,&after,sizeof(before))" in m
+    assert m.index("spider_state_free_lists(&before") < m.index("spider_state_capture.data=candidate")
+    assert "HeapAlloc(GetProcessHeap(),0,bytes)" in m
+    assert "previous capture retained" in m
+    assert "NOT restorable yet" in m and "no restore" in m
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "SendInput(", "fopen(", "CreateFile", "0x004DEA20", "0x004DE970"):
         assert forbidden not in m
-    assert "fps_checkpoint_probe(&now,now.context==0x12u" in h
