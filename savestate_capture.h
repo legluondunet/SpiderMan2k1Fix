@@ -88,6 +88,8 @@ static int spider_state_hooks_attempted,spider_state_hooks_active;
 
 static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,LONG cleanup_epoch){
     unsigned free_count[2];
+    SpiderStateInventory inv;
+    SpiderStateDiff diff;
     SpiderStateMeta before,after;
     SpiderStateGlobals globals_before,globals_after;
     SpiderStateClock clock_before,clock_after;
@@ -129,6 +131,11 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
         snprintf(line,sizeof(line),"SAVESTATE-CAPTURE: flip=%ld bytes=%u free_blocks=%u,%u integrity=%08lX; arena captured in RAM; NOT restorable yet",
             s->flip,(unsigned)bytes,free_count[0],free_count[1],(unsigned long)spider_state_capture.hash);
         fps_timing_log(line);
+        if(spider_state_inventory(&before,candidate,bytes,&inv)){
+            snprintf(line,sizeof(line),"SAVESTATE-INVENTORY: flip=%ld allocated=%u allocated_bytes=%u free_blocks=%u,%u; private image validated",
+                s->flip,inv.allocated,(unsigned)inv.allocated_bytes,inv.free_blocks[0],inv.free_blocks[1]);
+            fps_timing_log(line);
+        }else fps_timing_log("SAVESTATE-INVENTORY: physical walk refused; capture retained for diagnosis only");
         snprintf(line,sizeof(line),"SAVESTATE-GLOBALS: flip=%ld bytes=%u observed_epoch=%u cleanup_epoch=%ld integrity=%08lX clock_delta=%u,%u,%u callback_seen=%u; not atomic",
             s->flip,(unsigned)sizeof(globals_before),(unsigned)spider_state_epoch,(long)cleanup_epoch,
             (unsigned long)spider_state_capture.globals_hash,
@@ -159,6 +166,29 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
             !memcmp(globals_before.rng,spider_state_capture.globals.rng,sizeof(globals_before.rng)),
             spider_state_hash((const BYTE*)&spider_state_capture.globals,sizeof(spider_state_capture.globals))==spider_state_capture.globals_hash);
         fps_timing_log(line);
+        /* Never infer allocation identity across a native cleanup. */
+        if(cleanup_epoch!=spider_state_capture.cleanup_epoch ||
+           spider_state_epoch!=spider_state_capture.observed_epoch ||
+           memcmp(before.bounds,spider_state_capture.meta.bounds,sizeof(before.bounds))){
+            fps_timing_log("SAVESTATE-DIFF: skipped across world lifetime or arena change; no restore");
+            return;
+        }
+        bytes=before.bounds[3]-before.bounds[0];
+        candidate=(BYTE*)HeapAlloc(GetProcessHeap(),0,bytes);
+        if(!candidate){fps_timing_log("SAVESTATE-DIFF: allocation failed");return;}
+        if(!fps_timing_read(before.bounds[0],candidate,bytes) ||
+           !spider_state_meta(&after) || memcmp(&before,&after,sizeof(before)) ||
+           cleanup_epoch!=InterlockedCompareExchange(&spider_state_cleanup_epoch,0,0) ||
+           spider_state_hash(spider_state_capture.data,spider_state_capture.bytes)!=spider_state_capture.hash ||
+           !spider_state_diff(&spider_state_capture.meta,spider_state_capture.data,
+                              &before,candidate,bytes,&diff)){
+            fps_timing_log("SAVESTATE-DIFF: unstable metadata, invalid inventory or integrity failure; no restore");
+        }else{
+            snprintf(line,sizeof(line),"SAVESTATE-DIFF: flip=%ld retained=%u changed_payload=%u resized_or_reused=%u removed=%u added=%u; candidates only, no restore",
+                s->flip,diff.retained,diff.changed_payload,diff.resized_or_reused,diff.removed,diff.added);
+            fps_timing_log(line);
+        }
+        HeapFree(GetProcessHeap(),0,candidate);
     }
 }
 

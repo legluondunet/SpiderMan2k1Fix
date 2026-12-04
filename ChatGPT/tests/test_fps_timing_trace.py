@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=8' in h
+    assert 'trace_version=9' in h
 
 
 
@@ -120,3 +120,15 @@ def test_v8_native_boundary_preserves_original_calls_and_never_restores_data():
     assert "VirtualProtect(" not in execute
     assert "WriteProcessMemory(" not in execute
     assert "cleanup_epoch!=InterlockedCompareExchange" in execute
+
+
+def test_v9_inventory_does_not_infer_lifetime_across_cleanup():
+    m=(ROOT/"savestate_capture.h").read_text()
+    a=(ROOT/"savestate_arena.h").read_text()
+    assert "w->used!=w->meta->used[w->heap]" in a
+    assert "b->size>hi-w->pos-32u" in a
+    assert "x.id==y.id && x.size==y.size" in a
+    assert "spider_state_inventory(&before,candidate,bytes,&inv)" in m
+    assert m.index("SAVESTATE-DIFF: skipped across world lifetime") < m.index("!spider_state_diff(&spider_state_capture.meta")
+    assert "candidates only, no restore" in m
+    assert "WriteProcessMemory(" not in m

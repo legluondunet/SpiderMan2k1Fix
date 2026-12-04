@@ -105,3 +105,38 @@ Validation: verify F3 succeeds, F4 in same world and F4 after normal retry
 without a fresh F3. No need to reach the apartment. Capture still private
 RAM only. If any boundary guard refuses, investigate the log rather than
 weakening the guard. Keep PR draft until field validation.
+
+
+## V9: allocation inventory and differential restore preparation
+
+V8 field evidence, log 20261204-220136: capture at 1680 succeeded
+and same-world compares at 1725 and 1741 passed both integrity checks,
+but root equality changed at 1741. Retry compare at 2033 reused arena
+and TRG addresses despite changed native cleanup and observed epochs.
+
+Rechecked supplied PE SHA-256 and allocator instructions:
+0x457EE0–0x457EFC increments the nonzero 31-bit allocation sequence;
+0x457F03 rounds size to four bytes; 0x457F97–0x457FA5 writes ID and
+heap nibble; 0x457FA7–0x457FBF accounts for payload+32-byte header.
+0x458000–0x458020 does so on whole-block consumption.
+0x4580BF–0x45810A shrinks and returns the tail to the free list;
+0x45822B–0x45825F subtracts header and payload on free. Free list
+membership, not arbitrary stale header bytes, determines free blocks.
+
+V9 walks a private arena image from each native heap start to its end,
+verifies free-list membership, block sizes, allocated IDs, parent heap
+and exact native Used totals. It logs aggregate inventory only.
+F4 takes a second temporary copy, validates both inventories, compares
+same-offset allocations with matching ID/size, counts changed payloads,
+removed/added blocks and resized/reused locations. No raw bytes or
+pointer values logged. Diff skipped across either world epoch or
+changed bounds; no claim that same ID proves resource lifetime.
+Capture retained for diagnosis if physical walk fails. Synthetic C
+tests exercise valid partitions, changed payload, reused ID, removal,
+addition, bad accounting, wrong heap, zero ID and unaligned size.
+
+This is a dry-run inventory, not a restore implementation. Unresolved:
+typed external resource references, allocation recreation policy,
+timer exclusion and coherent simulation-global coverage. Do not copy
+unknown payloads back into the live game. No extra gameplay test
+required solely for the V9 milestone.
