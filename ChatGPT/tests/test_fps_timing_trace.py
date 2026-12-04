@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=9' in h
+    assert 'trace_version=10' in h
 
 
 
@@ -132,3 +132,15 @@ def test_v9_inventory_does_not_infer_lifetime_across_cleanup():
     assert m.index("SAVESTATE-DIFF: skipped across world lifetime") < m.index("!spider_state_diff(&spider_state_capture.meta")
     assert "candidates only, no restore" in m
     assert "WriteProcessMemory(" not in m
+
+
+def test_v10_private_restore_trial_does_not_target_live_game():
+    m=(ROOT/"savestate_capture.h").read_text()
+    a=(ROOT/"savestate_transaction.h").read_text()
+    assert "spider_state_apply_private(candidate,bytes,&plan,&changed_fields)" in m
+    assert "private copy only, NO live restore" in m
+    assert m.index("SAVESTATE-DIFF: skipped across world lifetime") < m.index("spider_state_plan_player(&spider_state_capture.meta")
+    assert a.index("memcmp(scratch+e->off,e->expected,e->len)") < a.index("memcpy(scratch+e->off,e->desired,e->len)")
+    assert "x!=y || a.off!=b.off || a.id!=b.id || a.size!=b.size" in a
+    assert "memcpy(scratch+p->off,p->expected,p->len)" in a
+    assert "WriteProcessMemory(" not in a and "VirtualProtect(" not in a

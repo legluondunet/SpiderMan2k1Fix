@@ -1,6 +1,6 @@
 #ifndef SPIDER_SAVESTATE_CAPTURE_H
 #define SPIDER_SAVESTATE_CAPTURE_H
-#include "savestate_arena.h"
+#include "savestate_transaction.h"
 /* #192 same-process arena capture only. No restoration: external
  * resources and a safe simulation boundary must be established first.
  * Private heap bytes are never written to disk or logged. */
@@ -187,6 +187,17 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
             snprintf(line,sizeof(line),"SAVESTATE-DIFF: flip=%ld retained=%u changed_payload=%u resized_or_reused=%u removed=%u added=%u; candidates only, no restore",
                 s->flip,diff.retained,diff.changed_payload,diff.resized_or_reused,diff.removed,diff.added);
             fps_timing_log(line);
+            {
+                SpiderStatePlayerPlan plan;
+                unsigned changed_fields=0;
+                if(spider_state_plan_player(&spider_state_capture.meta,spider_state_capture.data,
+                                            &before,candidate,bytes,&plan) &&
+                   spider_state_apply_private(candidate,bytes,&plan,&changed_fields)){
+                    snprintf(line,sizeof(line),"SAVESTATE-PRIVATE-RESTORE: flip=%ld fields=%u changed=%u; private copy only, NO live restore",
+                        s->flip,SPIDER_STATE_PLAYER_FIELDS,changed_fields);
+                    fps_timing_log(line);
+                }else fps_timing_log("SAVESTATE-PRIVATE-RESTORE: player identity or transaction preflight refused; NO live restore");
+            }
         }
         HeapFree(GetProcessHeap(),0,candidate);
     }

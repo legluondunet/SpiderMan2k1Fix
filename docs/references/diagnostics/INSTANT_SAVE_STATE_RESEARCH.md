@@ -140,3 +140,40 @@ typed external resource references, allocation recreation policy,
 timer exclusion and coherent simulation-global coverage. Do not copy
 unknown payloads back into the live game. No extra gameplay test
 required solely for the V9 milestone.
+
+
+## V10: first private restore transaction, not live quickload
+
+V9 CI passed (both Windows and unified runs). Rechecked original PE
+SHA-256 and disassembly: retail multimedia callback at 0x511130 uses
+a separate double accumulator at 0xADB440, increment at 0xADB4D0,
+elapsed value in timer info +0xC, and repeatedly calls native tick
+0x4E5CF0 from 0x5111A1 until the integer accumulator is reached.
+Native pause flag 0xADB4D8 is sampled at callback entry. Native
+0x455A66 samples 0x6B4CA0 into ESI, 0x455B4E–0x455B5E compares and
+can wait for a tick. 0x4E5D53 may invoke audio-related 0x4E5C10,
+which can itself call 0x479EE0 or 0x479940. Resetting the tick alone
+would therefore be incorrect. No timer changes in V10.
+
+A first transactional restore exercise is applied exclusively to
+the temporary private F4 arena copy. Resolve the aligned CPlayer
+allocation using the adjustment byte and physical header; require
+same arena, root offset, allocation ID, size, vtable and type, with
+the V9 cross-epoch exclusion still in place. Five scalar field
+ranges, based on reconstructed ob.cpp/spidey.cpp layout checks
+and retail field accesses, are copied: position, angles,
+velocity/acceleration, health, webbing/reserve. Retail 0x4BAFE0–
+0x4BB098 and 0x4BB0A0–0x4BB136 confirm health and webbing/reserve
+access; they also show coupled timer/flags/sound work. These are
+candidate fields for a private proof of concept, NOT a sufficient
+player restore schema. No live data write, no actual movement or
+health change, no F4 quickload. All bounds, expected bytes and
+overlaps checked before copying; expected bytes serve as undo record.
+Private synthetic tests exercise success, unchanged unrelated bytes,
+overlap, out-of-bounds, stale bytes, ID reuse, changed class and bad
+alignment. Native timer synchronization, external resource ownership,
+full actor/mission state and actual live restore still outstanding.
+
+F4 trial log reports only counts, no private pointer values. Do not
+request another field test until there is a specific decision it can
+resolve. Keep the existing draft PR unmerged.

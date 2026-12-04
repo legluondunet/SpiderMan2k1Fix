@@ -51,7 +51,7 @@ static void SpiderFPSTiming_Init(int enabled,void (*logger)(const char *)) {
         return;
     }
     fps_timing_log=logger;fps_timing_enabled=1;
-    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=9; F7 expected release / F8 control regained; F3 arena inventory / F4 allocation diff; no restore");
+    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=10; F7 expected release / F8 control regained; F3 inventory / F4 private restore trial; no live restore");
 }
 
 typedef struct SpiderFPSTimingSample {

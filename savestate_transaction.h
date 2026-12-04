@@ -1,0 +1,119 @@
+#ifndef SPIDER_SAVESTATE_TRANSACTION_H
+#define SPIDER_SAVESTATE_TRANSACTION_H
+#include "savestate_arena.h"
+
+/* Private-buffer proof of concept only. No live object access.
+ * Candidate CPlayer layout corroborated by spidey-decomp and the
+ * supported retail binary. The selected fields are not a complete
+ * player state: collision, camera, animation, script, web bookkeeping
+ * and clocks must be reconciled before any live restoration. */
+#define SPIDER_STATE_PLAYER_BYTES 0xefcu
+#define SPIDER_STATE_PLAYER_FIELDS 5u
+#define SPIDER_STATE_FIELD_MAX 24u
+typedef struct SpiderStateFieldEdit {
+    uint32_t off,len;
+    uint8_t expected[SPIDER_STATE_FIELD_MAX],desired[SPIDER_STATE_FIELD_MAX];
+} SpiderStateFieldEdit;
+typedef struct SpiderStatePlayerPlan {
+    SpiderStateFieldEdit edits[SPIDER_STATE_PLAYER_FIELDS];
+} SpiderStatePlayerPlan;
+
+/* Resolve the native aligned allocation using the byte preceding the
+ * returned pointer, then verify the physical allocated header. */
+static int spider_state_player_block(const SpiderStateMeta *m,const uint8_t *data,
+                                     uint32_t n,SpiderStateBlock *found,uint32_t *off){
+    SpiderStateWalk w;
+    SpiderStateBlock b;
+    SpiderStateInventory inv;
+    uint32_t player,header,adjust;
+    int rc;
+    if(!spider_state_inventory(m,data,n,&inv))return 0;
+    player=m->roots[0];
+    if(player<m->bounds[2] || player>=m->bounds[3] ||
+       m->bounds[3]-player<SPIDER_STATE_PLAYER_BYTES ||
+       (player&31u))return 0;
+    *off=player-m->bounds[0];
+    if(*off<33u)return 0;
+    adjust=data[*off-1u];
+    if(!adjust || adjust>32u || *off<32u+adjust)return 0;
+    header=*off-adjust-32u;
+    spider_state_walk_init(&w,m,data);
+    while((rc=spider_state_walk_next(&w,&b))>0){
+        if(b.off>header)return 0;
+        if(b.off!=header)continue;
+        if(!b.id || b.size<adjust || b.size-adjust<SPIDER_STATE_PLAYER_BYTES)return 0;
+        *found=b;
+        return 1;
+    }
+    return 0;
+}
+
+/* The caller must first reject changed world/cleanup generations.
+ * Compare offset, ID, size, class and type. Even these are not proof
+ * that all referenced resources are alive. Never copy a pointer field. */
+static int spider_state_plan_player(const SpiderStateMeta *saved_m,const uint8_t *saved,
+                                    const SpiderStateMeta *live_m,const uint8_t *current,
+                                    uint32_t n,SpiderStatePlayerPlan *plan){
+    static const uint32_t fields[SPIDER_STATE_PLAYER_FIELDS][2]={
+        {0x08u,12u}, /* position */
+        {0x14u,6u},  /* angles */
+        {0x60u,24u}, /* velocity, acceleration */
+        {0xe2u,2u},  /* health */
+        {0x5d4u,8u}  /* webbing and reserve; timers excluded */
+    };
+    SpiderStateBlock a,b;
+    uint32_t x,y,vt;
+    unsigned i;
+    memset(plan,0,sizeof(*plan));
+    if(memcmp(saved_m->bounds,live_m->bounds,sizeof(saved_m->bounds)) ||
+       !spider_state_player_block(saved_m,saved,n,&a,&x) ||
+       !spider_state_player_block(live_m,current,n,&b,&y) ||
+       x!=y || a.off!=b.off || a.id!=b.id || a.size!=b.size)return 0;
+    vt=spider_state_le32(saved+x);
+    if(!vt || vt!=spider_state_le32(current+y) ||
+       memcmp(saved+x+0x38u,current+y+0x38u,2))return 0;
+    for(i=0;i<SPIDER_STATE_PLAYER_FIELDS;++i){
+        SpiderStateFieldEdit *e=&plan->edits[i];
+        e->off=y+fields[i][0];e->len=fields[i][1];
+        memcpy(e->expected,current+e->off,e->len);
+        memcpy(e->desired,saved+x+fields[i][0],e->len);
+    }
+    return 1;
+}
+
+/* Apply all edits to a caller-owned PRIVATE copy or none. Check the
+ * expected bytes, non-overlap and bounds before the first change.
+ * The expected bytes also form the undo record. No OS calls. */
+static int spider_state_apply_private(uint8_t *scratch,uint32_t n,
+                                      const SpiderStatePlayerPlan *plan,
+                                      unsigned *changed){
+    unsigned i,j;
+    *changed=0;
+    for(i=0;i<SPIDER_STATE_PLAYER_FIELDS;++i){
+        const SpiderStateFieldEdit *e=&plan->edits[i];
+        if(!e->len || e->len>SPIDER_STATE_FIELD_MAX ||
+           e->off>n || e->len>n-e->off ||
+           memcmp(scratch+e->off,e->expected,e->len))return 0;
+        for(j=0;j<i;++j){
+            const SpiderStateFieldEdit *p=&plan->edits[j];
+            if(e->off<p->off+p->len && p->off<e->off+e->len)return 0;
+        }
+    }
+    for(i=0;i<SPIDER_STATE_PLAYER_FIELDS;++i){
+        const SpiderStateFieldEdit *e=&plan->edits[i];
+        if(memcmp(e->expected,e->desired,e->len))++*changed;
+        memcpy(scratch+e->off,e->desired,e->len);
+    }
+    for(i=0;i<SPIDER_STATE_PLAYER_FIELDS;++i){
+        const SpiderStateFieldEdit *e=&plan->edits[i];
+        if(memcmp(scratch+e->off,e->desired,e->len)){
+            for(j=0;j<SPIDER_STATE_PLAYER_FIELDS;++j){
+                const SpiderStateFieldEdit *p=&plan->edits[j];
+                memcpy(scratch+p->off,p->expected,p->len);
+            }
+            *changed=0;return 0;
+        }
+    }
+    return 1;
+}
+#endif
