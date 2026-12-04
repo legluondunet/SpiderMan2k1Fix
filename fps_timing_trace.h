@@ -51,7 +51,7 @@ static void SpiderFPSTiming_Init(int enabled,void (*logger)(const char *)) {
         return;
     }
     fps_timing_log=logger;fps_timing_enabled=1;
-    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=4; F7 expected release / F8 control regained");
+    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=5; F7 expected release / F8 control regained; F3/F4 checkpoint metadata only");
 }
 
 typedef struct SpiderFPSTimingSample {
@@ -146,6 +146,85 @@ static void fps_timing_marker(const SpiderFPSTimingSample *s,int eligible,int va
     }
 }
 
+
+/* Checkpoint reconnaissance for #192, not a save/load implementation.
+ * Candidate TRG globals from spidey-decomp (retail SHA gate inherited).
+ * Safe reads only, bounded inventory, no native function invocation.
+ * F3/F4 deliberately log capture/compare, never claim restoration. */
+typedef struct SpiderCheckpointProbe {
+    uint32_t restart,nodes,table,resource,player;
+    int32_t pos[3];
+    int player_read;
+} SpiderCheckpointProbe;
+static int fps_checkpoint_read(SpiderCheckpointProbe *p,const SpiderFPSTimingSample *s){
+    memset(p,0,sizeof(*p));p->resource=s->resource;
+    if(!fps_timing_read(0x55804cu,&p->restart,4) ||
+       !fps_timing_read(0x6b4670u,&p->nodes,4) ||
+       !fps_timing_read(0x6b466cu,&p->table,4) ||
+       !p->nodes || p->nodes>16384u || p->table<0x10000u ||
+       p->table>UINT32_MAX-p->nodes*4u)return 0;
+    p->player_read=fps_timing_read(0x6a9038u,&p->player,4) &&
+        p->player>=0x10000u && p->player<=UINT32_MAX-0x14u &&
+        fps_timing_read((uintptr_t)p->player+8u,p->pos,sizeof(p->pos));
+    return 1;
+}
+static void fps_checkpoint_probe(const SpiderFPSTimingSample *s,int eligible){
+    static unsigned armed, reports;
+    static int saved_valid;
+    static SpiderCheckpointProbe saved;
+    unsigned held=0,edges,i,count=0,unreadable=0,emitted=0;
+    SpiderCheckpointProbe p;
+    uint32_t node;
+    uint16_t type;
+    char line[320];
+    if(!eligible){armed=0;return;}
+    if(reports>=24u)return;
+    if(GetAsyncKeyState(VK_F3)&0x8000)held|=1u;
+    if(GetAsyncKeyState(VK_F4)&0x8000)held|=2u;
+    edges=held&armed;armed=(~held)&3u;
+    if(!edges)return;
+    ++reports;
+    if(!fps_checkpoint_read(&p,s)){
+        fps_timing_log("CHECKPOINT-PROBE: candidate native metadata unreadable; no capture or restore");
+        return;
+    }
+    snprintf(line,sizeof(line),
+        "CHECKPOINT-PROBE: flip=%ld keymask=%u name=%s restart=%u nodes=%u player_read=%d pos_raw=%ld,%ld,%ld",
+        s->flip,edges,s->name,(unsigned)p.restart,(unsigned)p.nodes,p.player_read,
+        (long)p.pos[0],(long)p.pos[1],(long)p.pos[2]);
+    fps_timing_log(line);
+    if(edges&1u){
+        /* Capture metadata in the diagnostic DLL only, not game state. */
+        saved=p;saved_valid=1;
+        for(i=0;i<p.nodes;++i){
+            if(!fps_timing_read((uintptr_t)p.table+4u*i,&node,4) ||
+               node<0x10000u || !fps_timing_read(node,&type,2)){
+                ++unreadable;continue;
+            }
+            if(type!=8u)continue;
+            ++count;
+            if(emitted<64u){
+                snprintf(line,sizeof(line),"CHECKPOINT-CANDIDATE: flip=%ld node=%u current=%d type=8",
+                    s->flip,i,i==p.restart);
+                fps_timing_log(line);++emitted;
+            }
+        }
+        snprintf(line,sizeof(line),
+            "CHECKPOINT-PROBE: CAPTURE metadata only; flip=%ld restart_candidates=%u unreadable=%u listed=%u; NOT a save state",
+            s->flip,count,unreadable,emitted);
+        fps_timing_log(line);
+    }
+    if(edges&2u){
+        if(!saved_valid){fps_timing_log("CHECKPOINT-PROBE: no prior F3 metadata; no restore");return;}
+        snprintf(line,sizeof(line),
+            "CHECKPOINT-PROBE: COMPARE flip=%ld saved_restart=%u current_restart=%u same_resource_address=%d same_table_address=%d same_player_address=%d saved_pos_raw=%ld,%ld,%ld; no restore",
+            s->flip,(unsigned)saved.restart,(unsigned)p.restart,
+            saved.resource==p.resource,saved.table==p.table,saved.player_read && p.player_read && saved.player==p.player,
+            (long)saved.pos[0],(long)saved.pos[1],(long)saved.pos[2]);
+        fps_timing_log(line);
+    }
+}
+
 static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int pause,int foreground) {
     static SpiderFPSTimingSample prev,last;
     static int valid;
@@ -183,6 +262,8 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
     }else{
         ++d3gap;
     }
+    fps_checkpoint_probe(&now,now.context==0x12u && now.resource &&
+        !now.gate1 && !now.gate2 && !strcmp(now.name,"l5a1_t"));
     fps_timing_marker(&now,foreground && world && !menu && !pause && now.resource &&
         !strcmp(now.name,"l5a1_t"),valid && !changed && flip-last.flip==1 && now.ms-last.ms<=250u);
     fps_obj_onflip(flip,now.context==0x12u && now.resource &&
