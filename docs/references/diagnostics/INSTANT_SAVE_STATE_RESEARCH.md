@@ -79,3 +79,29 @@ writes or raw snapshot export. Do not equate double sampling with
 atomicity. External resource lifecycle, synchronization and verified
 restoration still outstanding. No additional gameplay test requested
 solely for V7.
+
+
+## V8: capture at native update boundary
+
+Verified original bytes directly from the supplied SHA-matching PE32:
+0x455A8B E8 70 F9 FF FF calls 0x455400 before the mode check and
+rendering. 0x443B05 E8 D6 FC FF FF calls 0x4437E0 before trigger
+cleanup 0x443B0A. Both functions take no stack arguments and callers
+do not consume return registers. Both 32-byte contexts checked.
+Existing quick_exit_f12 hook at 0x455BF9 is distinct and untouched.
+
+F3/F4 edges are sampled at eligible Flip and queued for the next native
+update entry, with same-thread, resource, mode, pause, gates, level,
+cleanup epoch and 250 ms freshness checks. Simultaneous edges ignored.
+The original update and cleanup each execute exactly once. Native cleanup
+increments an independent DLL epoch before destroying object lists.
+The captured epoch is compared separately from the V7 observed TRG epoch.
+This is a guard for the observed cleanup path, not a proof of lifetime
+for every asset or resource. No game state write, no actual restore.
+Only the two authenticated CALL instructions are changed. Timer
+concurrency remains unresolved; before/after clock samples are not a lock.
+
+Validation: verify F3 succeeds, F4 in same world and F4 after normal retry
+without a fresh F3. No need to reach the apartment. Capture still private
+RAM only. If any boundary guard refuses, investigate the log rather than
+weakening the guard. Keep PR draft until field validation.

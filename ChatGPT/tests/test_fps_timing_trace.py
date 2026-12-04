@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=7' in h
+    assert 'trace_version=8' in h
 
 
 
@@ -80,7 +80,7 @@ def test_v6_arena_capture_is_private_and_never_restores():
     assert "HeapAlloc(GetProcessHeap(),0,bytes)" in m
     assert "previous capture retained" in m
     assert "NOT restorable yet" in m and "no restore" in m
-    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "SendInput(", "fopen(", "CreateFile", "0x004DEA20", "0x004DE970"):
+    for forbidden in ("WriteProcessMemory(", "SendInput(", "fopen(", "CreateFile", "0x004DEA20", "0x004DE970"):
         assert forbidden not in m
 
 
@@ -97,5 +97,26 @@ def test_v7_global_capture_is_bounded_and_observational():
     assert "NOT a lifetime token" in m
     assert "not atomic" in m
     assert "globals_integrity_ok" in m
-    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "fopen(", "CreateFile"):
+    for forbidden in ("WriteProcessMemory(", "fopen(", "CreateFile"):
         assert forbidden not in m
+
+
+def test_v8_native_boundary_preserves_original_calls_and_never_restores_data():
+    m=(ROOT/"savestate_capture.h").read_text()
+    update=m.split("static void __cdecl spider_state_update_hook(void){",1)[1].split("static void __cdecl spider_state_cleanup_hook(void){",1)[0]
+    cleanup=m.split("static void __cdecl spider_state_cleanup_hook(void){",1)[1].split("static int spider_state_install_hooks",1)[0]
+    assert update.count("spider_state_update_original();")==1
+    assert update.index("spider_state_request=0;") < update.index("spider_state_execute(&s,edges,epoch);")
+    assert update.index("spider_state_execute(&s,edges,epoch);") < update.index("spider_state_update_original();")
+    assert "epoch==spider_state_request_epoch" in update and "GetTickCount()-s.ms<=250u" in update
+    assert "GetCurrentThreadId()==spider_state_owner" in update
+    assert cleanup.index("InterlockedIncrement(&spider_state_cleanup_epoch)") < cleanup.index("spider_state_cleanup_original();")
+    assert "0x455a8bu,0x443b05u" in m
+    assert "fps_timing_sig(sites[i]-16u,original[i],32)" in m
+    assert m.index("++opened;") < m.index("memcpy((void*)sites[i],patch[i],5)")
+    assert "memcpy((void*)sites[i],original[i]+16,5)" in m
+    assert "cleanup_epoch_same=%d" in m
+    execute=m.split("static void spider_state_execute(",1)[1].split("typedef void (__cdecl *SpiderStateNativeCall)",1)[0]
+    assert "VirtualProtect(" not in execute
+    assert "WriteProcessMemory(" not in execute
+    assert "cleanup_epoch!=InterlockedCompareExchange" in execute
