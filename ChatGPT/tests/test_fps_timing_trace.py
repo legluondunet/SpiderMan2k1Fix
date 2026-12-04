@@ -47,3 +47,22 @@ def test_v3_object_observer_is_scoped_and_calls_original_once_per_path():
         assert forbidden not in h
     # Object field access remains read-only. Only authenticated CALL bytes change.
     assert "const volatile uint32_t" in h and "const volatile uint16_t" in h
+
+
+def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
+    h=(ROOT/"fps_timing_trace.h").read_text()
+    m=h.split("static void fps_timing_marker(",1)[1].split("static void SpiderFPSTiming_OnFlip(",1)[0]
+    assert "GetAsyncKeyState(VK_F7)&0x8000" in m
+    assert "GetAsyncKeyState(VK_F8)&0x8000" in m
+    assert "if(!eligible){armed=0;return;}" in m
+    assert "edges=held&armed;" in m
+    assert "armed=(~held)&3u;" in m
+    assert "sequence>=64u" in m
+    assert '"control_regained":"expected_release"' in m
+    assert "fps_timing_read((uintptr_t)owner+0x1a4u,script,sizeof(script))" in m
+    assert "FPS-MARK-OBJECT:" in m and "FPS-OBJECT:" not in m
+    assert "fps_obj_reset(" not in m
+    assert "SendInput(" not in m and "keybd_event(" not in m
+    assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
+    assert 'foreground && world && !menu && !pause && now.resource' in h
+    assert 'trace_version=4' in h

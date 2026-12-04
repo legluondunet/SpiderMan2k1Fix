@@ -51,7 +51,7 @@ static void SpiderFPSTiming_Init(int enabled,void (*logger)(const char *)) {
         return;
     }
     fps_timing_log=logger;fps_timing_enabled=1;
-    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=3");
+    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=4; F7 expected release / F8 control regained");
 }
 
 typedef struct SpiderFPSTimingSample {
@@ -74,6 +74,77 @@ static void fps_timing_name(char dest[9],const char raw[9]) {
 }
 
 #include "fps_object_timing_trace.h"
+
+/* User-observed milestones, independent of automatic window reports.
+ * High bit only; no key injection, key consumption hook or pad changes.
+ * Re-arm after release, and never inherit a held key on context entry. */
+static void fps_timing_marker(const SpiderFPSTimingSample *s,int eligible,int valid_window) {
+    static unsigned armed,sequence;
+    unsigned held=0,edges,i,j;
+    uint32_t owner=0,step=0,ip=0,mode=0;
+    BYTE script[0x18],request=0,space=0;
+    int script_ok,mode_ok,request_ok,space_ok;
+    SYSTEMTIME local;
+    char line[640];
+    if(!eligible){armed=0;return;}
+    if(sequence>=64u)return;
+    if(GetAsyncKeyState(VK_F7)&0x8000)held|=1u;
+    if(GetAsyncKeyState(VK_F8)&0x8000)held|=2u;
+    edges=held&armed;
+    armed=(~held)&3u;
+    if(!edges)return;
+    GetLocalTime(&local);
+    /* Existing SHA-matched script manager fields (quick_exit_f12.c);
+     * candidate state, not proof of actual player control. Read once,
+     * never write or call the script manager. */
+    script_ok=fps_timing_read(0x6a9038u,&owner,sizeof(owner)) &&
+        owner>=0x10000u && owner<=UINT32_MAX-0x1bcu &&
+        fps_timing_read((uintptr_t)owner+0x1a4u,script,sizeof(script));
+    if(script_ok){memcpy(&step,script+4,4);memcpy(&ip,script+0x14,4);}
+    mode_ok=fps_timing_read(0x60cfa4u,&mode,sizeof(mode));
+    request_ok=fps_timing_read(0x60cfc4u,&request,sizeof(request));
+    space_ok=fps_timing_read(0x661200u,&space,sizeof(space));
+    for(i=0;i<2u && sequence<64u;++i){
+        if(!(edges&(1u<<i)))continue;
+        ++sequence;
+        snprintf(line,sizeof(line),
+            "FPS-MARK: id=%u key=F%u event=%s flip=%ld local=%04u-%02u-%02uT%02u:%02u:%02u.%03u ms=%lu "
+            "name=%s context=0x%02X resource=%u ticks=%u,%u,%u gate1=%u gate2=%u "
+            "script_read=%d script_context=%d script_active=%d script_allow=%d script_step=%u script_ip=%08lX "
+            "mode_read=%d mode_request=%u skip_read=%d skip_request=%u action_read=%d space_action_raw=%u",
+            sequence,7u+i,i?"control_regained":"expected_release",s->flip,
+            (unsigned)local.wYear,(unsigned)local.wMonth,(unsigned)local.wDay,
+            (unsigned)local.wHour,(unsigned)local.wMinute,(unsigned)local.wSecond,(unsigned)local.wMilliseconds,
+            (unsigned long)s->ms,s->name,s->context,s->resource!=0u,
+            (unsigned)s->timer[0],(unsigned)s->timer[1],(unsigned)s->timer[2],
+            (unsigned)s->gate1,(unsigned)s->gate2,script_ok,
+            script_ok?(int)script[8]:-1,script_ok?(int)script[0x10]:-1,
+            script_ok?(int)script[0]:-1,(unsigned)step,(unsigned long)ip,
+            mode_ok,(unsigned)mode,request_ok,(unsigned)request,space_ok,(unsigned)space);
+        fps_timing_log(line);
+        /* Snapshot the unfinished object window without resetting it or
+         * duplicating regular FPS-OBJECT records. Explicit invalid flag
+         * when the current Flip changes context or has a long gap. */
+        snprintf(line,sizeof(line),"FPS-MARK-WINDOW: id=%u flip=%ld valid=%d calls=%u frames_before_current=%u dropped=%u class_dropped=%u",
+            sequence,s->flip,valid_window && fps_obj_active,
+            valid_window && fps_obj_active?fps_obj_calls:0u,
+            valid_window && fps_obj_active?fps_obj_frames:0u,
+            valid_window && fps_obj_active?fps_obj_dropped:0u,
+            valid_window && fps_obj_active?fps_obj_class_dropped:0u);
+        fps_timing_log(line);
+        if(valid_window && fps_obj_active)
+            for(j=0;j<FPS_OBJ_SITES;++j){
+                const FPSObjStats *p=&fps_obj_totals[j];
+                if(!p->n)continue;
+                snprintf(line,sizeof(line),
+                    "FPS-MARK-OBJECT: id=%u site=%08lX n=%u init=%u gate=%u race=%u hist=%u,%u,%u,%u,%u,%u,%u,%u,%u stamp_mismatch=%u acc_mismatch=%u",
+                    sequence,(unsigned long)fps_obj_site[j],p->n,p->init,p->gate,p->race,
+                    p->hist[0],p->hist[1],p->hist[2],p->hist[3],p->hist[4],p->hist[5],p->hist[6],p->hist[7],p->hist[8],
+                    p->stamp_mismatch,p->acc_mismatch);
+                fps_timing_log(line);
+            }
+    }
+}
 
 static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int pause,int foreground) {
     static SpiderFPSTimingSample prev,last;
@@ -112,6 +183,8 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
     }else{
         ++d3gap;
     }
+    fps_timing_marker(&now,foreground && world && !menu && !pause && now.resource &&
+        !strcmp(now.name,"l5a1_t"),valid && !changed && flip-last.flip==1 && now.ms-last.ms<=250u);
     fps_obj_onflip(flip,now.context==0x12u && now.resource &&
         !now.gate1 && !now.gate2 && !strcmp(now.name,"l5a1_t"),
         changed || (valid && (flip-last.flip!=1 || now.ms-last.ms>250u)),
