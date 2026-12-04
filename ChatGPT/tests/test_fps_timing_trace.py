@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=6' in h
+    assert 'trace_version=7' in h
 
 
 
@@ -81,4 +81,21 @@ def test_v6_arena_capture_is_private_and_never_restores():
     assert "previous capture retained" in m
     assert "NOT restorable yet" in m and "no restore" in m
     for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "SendInput(", "fopen(", "CreateFile", "0x004DEA20", "0x004DE970"):
+        assert forbidden not in m
+
+
+def test_v7_global_capture_is_bounded_and_observational():
+    m=(ROOT/"savestate_capture.h").read_text()
+    for addr in ("0x6b4214u","0x6b4688u","0x6b4708u","0x55804cu","0x6b4b90u","0x6b4c7cu","0x6b4ca0u","0x6b4cb8u"):
+        assert "fps_timing_read("+addr in m
+    assert "uint32_t trigger_hash[256]" in m
+    assert "uint32_t pending[32]" in m
+    assert "memcmp(&globals_before,&globals_after,sizeof(globals_before))" in m
+    assert m.index("spider_state_observe_world(s);") < m.index("if(!eligible)")
+    assert m.index("spider_state_clock(&clock_before)") < m.index("fps_timing_read(before.bounds[0],candidate,bytes)") < m.index("spider_state_clock(&clock_after)")
+    assert "observed_epoch_same" in m
+    assert "NOT a lifetime token" in m
+    assert "not atomic" in m
+    assert "globals_integrity_ok" in m
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "fopen(", "CreateFile"):
         assert forbidden not in m

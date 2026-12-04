@@ -45,3 +45,37 @@ The copy can perturb frame timing and is not an atomic simulation snapshot.
 
 Native checkpoint 68 was observed to spawn near the apartment, without
 Venom. That path is excluded as a substitute for instant saves.
+
+
+## V7: bounded global state capture (2026-12-04)
+
+V6 field log confirms four captures of 7,208,960 bytes and three
+successful comparisons; allocator ID changed in all three. No comparison
+crossing a Game Over was performed. Re-inspected the original executable
+with objdump, verified SHA-256 above.
+
+* 0x4DE840: clears 256 DWORDs at 0x6B4214, destroys command-point
+  linked list at 0x6B4708, clears 16 eight-byte pending entries at
+  0x6B4688. 0x4DE94B and 0x4DE953 write index and command pointer.
+* 0x4DE978: initializes restart index at 0x55804C.
+* 0x4E5D80 and 0x4E5DA0: three RNG state DWORDs at 0x6B4B90,
+  0x6B4B94 and 0x6B4C7C.
+* 0x4E5CF0..0x4E5D5F: timer callback updates 0x6B4CA0/A4/A8
+  and brackets work with byte at 0x6B4CB8. Samples before/after are
+  observational only, not a synchronization mechanism.
+* 0x455A66 samples clock before buffer prep 0x455A6C and
+  simulation update CALL 0x455A8B; 0x455AA1 renders. This is a
+  candidate native simulation boundary, not yet an installed hook.
+
+V7 adds 1,172 bytes of privately copied global values alongside the arena,
+with double sampling of non-clock globals, independent integrity hash,
+and clock observations around the copy. A changed global refuses the
+capture and preserves the previous slot. F4 compares those values
+without restoring anything. Observed generation changes on a
+level-name or TRG-pointer transition (including unloaded state), even
+outside eligible gameplay. Same generation does not establish
+resource identity: reuse between samples can be missed. No data-file
+writes or raw snapshot export. Do not equate double sampling with
+atomicity. External resource lifecycle, synchronization and verified
+restoration still outstanding. No additional gameplay test requested
+solely for V7.
