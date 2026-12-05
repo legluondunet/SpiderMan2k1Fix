@@ -1,0 +1,243 @@
+"""Static contract for #152 read-only timing reconnaissance."""
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[2]
+
+def test_timing_trace_signature_gated_and_passive():
+    h=(ROOT/"fps_timing_trace.h").read_text()
+    m=(ROOT/"spiderman2k1fix.c").read_text()
+    for addr in ("0x455e62u","0x4de770u","0x4dec2bu","0x4e5d2bu","0x460ed0u"):
+        assert "fps_timing_sig("+addr in h
+    for addr in ("0x68285cu","0x6b4668u","0x6b4ca0u","0x5fae98u","0x60cfb0u"):
+        assert "fps_timing_read("+addr in h
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "VirtualAlloc(", "Sleep(", "SpiderFrameLimiter_"):
+        assert forbidden not in h
+    assert "fps_timing_reports>=FPS_TIMING_LIMIT" in h
+    assert "fps_timing_thread!=GetCurrentThreadId()" in h
+    assert 'GetPrivateProfileIntA("Debug","FPSTimingTrace",0,escape_ini)==1' in m
+    assert "if(fps_timing_enabled && debug_log_enabled)" in m
+    assert m.index("SpiderFPSTiming_OnFlip(count,") < m.index("SpiderFrameLimiter_Wait(&g_frame_limiter);")
+    assert "FPSTimingTrace=" not in (ROOT/"ChatGPT/tests/fixtures/SpiderMan2k1Fix.generated-example.ini").read_text()
+
+def test_trace_never_accepts_arbitrary_strings_or_dereferences_level_resource():
+    h=(ROOT/"fps_timing_trace.h").read_text()
+    assert "raw[6]==0" in h
+    assert 'else memcpy(dest,"unknown",8)' in h
+    assert "now.resource!=0" in h
+    assert "fps_timing_read(now.resource" not in h
+    assert 'changed?"transition":"sample"' in h
+
+
+def test_v3_object_observer_is_scoped_and_calls_original_once_per_path():
+    h=(ROOT/"fps_object_timing_trace.h").read_text()
+    timing=(ROOT/"fps_timing_trace.h").read_text()
+    for site in ("0x460f99u","0x460faeu","0x461111u","0x461126u","0x4f6c19u"):
+        assert site in h
+    assert "fps_timing_sig(fps_obj_site[i]-16u,fps_obj_context[i],32)" in h
+    assert "fps_timing_sig(fps_obj_site[i],fps_obj_expected[i],5)" in h
+    assert h.index("++opened;") < h.index("memcpy((void *)fps_obj_site[i],patch[i],5)")
+    assert "fps_obj_original(obj,edx);return;" in h
+    assert "fps_obj_original(obj,edx);\n    after_tick" in h
+    assert "GetCurrentThreadId()!=fps_obj_thread" in h
+    assert "fps_obj_busy" in h and "FPS_OBJ_CALL_LIMIT" in h
+    assert "FPS_OBJ_WINDOW_LIMIT" in h
+    assert "before_tick!=after_tick" in h
+    assert "now.context==0x12u" in timing and '"l5a1_t"' in timing
+    assert "now.ms-last.ms>250u" in timing
+    for forbidden in ("Sleep(", "WriteProcessMemory(", "SpiderFrameLimiter_"):
+        assert forbidden not in h
+    # Object field access remains read-only. Only authenticated CALL bytes change.
+    assert "const volatile uint32_t" in h and "const volatile uint16_t" in h
+
+
+def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
+    h=(ROOT/"fps_timing_trace.h").read_text()
+    m=h.split("static void fps_timing_marker(",1)[1].split("static void SpiderFPSTiming_OnFlip(",1)[0]
+    assert "GetAsyncKeyState(VK_F7)&0x8000" in m
+    assert "GetAsyncKeyState(VK_F8)&0x8000" in m
+    assert "if(!eligible){armed=0;return;}" in m
+    assert "edges=held&armed;" in m
+    assert "armed=(~held)&3u;" in m
+    assert "sequence>=64u" in m
+    assert '"control_regained":"expected_release"' in m
+    assert "fps_timing_read((uintptr_t)owner+0x1a4u,script,sizeof(script))" in m
+    assert "FPS-MARK-OBJECT:" in m and "FPS-OBJECT:" not in m
+    assert "fps_obj_reset(" not in m
+    assert "SendInput(" not in m and "keybd_event(" not in m
+    assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
+    assert 'foreground && world && !menu && !pause && now.resource' in h
+    assert 'trace_version=15' in h
+
+
+
+def test_v6_arena_capture_is_private_and_never_restores():
+    h=(ROOT/"fps_timing_trace.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    for addr in ("0x60d214u","0x60d118u","0x60d204u","0x60d22cu","0x6b4668u"):
+        assert "fps_timing_read("+addr in m
+    assert "spider_state_probe(&now,now.context==0x12u" in h
+    assert "memcmp(&before,&after,sizeof(before))" in m
+    assert m.index("spider_state_free_lists(&before") < m.index("spider_state_capture.data=candidate")
+    assert "HeapAlloc(GetProcessHeap(),0,bytes)" in m
+    assert "previous capture retained" in m
+    assert "NOT restorable yet" in m and "no restore" in m
+    for forbidden in ("WriteProcessMemory(", "SendInput(", "fopen(", "CreateFile", "0x004DEA20", "0x004DE970"):
+        assert forbidden not in m
+
+
+def test_v7_global_capture_is_bounded_and_observational():
+    m=(ROOT/"savestate_capture.h").read_text()
+    for addr in ("0x6b4214u","0x6b4688u","0x6b4708u","0x55804cu","0x6b4b90u","0x6b4c7cu","0x6b4ca0u","0x6b4cb8u"):
+        assert "fps_timing_read("+addr in m
+    assert "uint32_t trigger_hash[256]" in m
+    assert "uint32_t pending[32]" in m
+    assert "memcmp(&globals_before,&globals_after,sizeof(globals_before))" in m
+    assert m.index("spider_state_observe_world(s);") < m.index("if(!eligible)")
+    assert m.index("spider_state_clock(&clock_before)") < m.index("fps_timing_read(before.bounds[0],candidate,bytes)") < m.index("spider_state_clock(&clock_after)")
+    assert "observed_epoch_same" in m
+    assert "NOT a lifetime token" in m
+    assert "not atomic" in m
+    assert "globals_integrity_ok" in m
+    for forbidden in ("WriteProcessMemory(", "fopen(", "CreateFile"):
+        assert forbidden not in m
+
+
+def test_v8_native_boundary_preserves_original_calls_and_never_restores_data():
+    m=(ROOT/"savestate_capture.h").read_text()
+    update=m.split("static void __cdecl spider_state_update_hook(void){",1)[1].split("static void __cdecl spider_state_cleanup_hook(void){",1)[0]
+    cleanup=m.split("static void __cdecl spider_state_cleanup_hook(void){",1)[1].split("static int spider_state_install_hooks",1)[0]
+    assert update.count("spider_state_update_original();")==1
+    assert update.index("spider_state_request=0;") < update.index("spider_state_execute(&s,edges,epoch);")
+    assert update.index("spider_state_execute(&s,edges,epoch);") < update.index("spider_state_update_original();")
+    assert "epoch==spider_state_request_epoch" in update and "GetTickCount()-s.ms<=250u" in update
+    assert "GetCurrentThreadId()==spider_state_owner" in update
+    assert cleanup.index("InterlockedIncrement(&spider_state_cleanup_epoch)") < cleanup.index("spider_state_cleanup_original();")
+    assert "0x455a8bu,0x443b05u" in m
+    assert "fps_timing_sig(sites[i]-16u,original[i],32)" in m
+    assert m.index("++opened;") < m.index("memcpy((void*)sites[i],patch[i],5)")
+    assert "memcpy((void*)sites[i],original[i]+16,5)" in m
+    assert "cleanup_epoch_same=%d" in m
+    execute=m.split("static void spider_state_execute(",1)[1].split("typedef void (__cdecl *SpiderStateNativeCall)",1)[0]
+    assert "VirtualProtect(" not in execute
+    assert "WriteProcessMemory(" not in execute
+    assert "cleanup_epoch==InterlockedCompareExchange" in m
+
+
+def test_v9_inventory_does_not_infer_lifetime_across_cleanup():
+    m=(ROOT/"savestate_capture.h").read_text()
+    a=(ROOT/"savestate_arena.h").read_text()
+    assert "w->used!=w->meta->used[w->heap]" in a
+    assert "b->size>hi-w->pos-32u" in a
+    assert "x.id==y.id && x.size==y.size" in a
+    assert "spider_state_inventory(&before,candidate,bytes,&inv)" in m
+    assert m.index("SAVESTATE-DIFF: skipped across world lifetime") < m.index("!spider_state_diff(&spider_state_capture.meta")
+    assert "candidates only, no restore" in m
+    assert "WriteProcessMemory(" not in m
+
+
+def test_v10_private_restore_trial_does_not_target_live_game():
+    m=(ROOT/"savestate_capture.h").read_text()
+    a=(ROOT/"savestate_transaction.h").read_text()
+    assert "spider_state_apply_private(candidate,bytes,&plan,&changed_fields)" in m
+    assert "private copy only, NO live restore" in m
+    assert m.index("SAVESTATE-DIFF: skipped across world lifetime") < m.index("spider_state_plan_player(&spider_state_capture.meta")
+    assert a.index("memcmp(scratch+e->off,e->expected,e->len)") < a.index("memcpy(scratch+e->off,e->desired,e->len)")
+    assert "x!=y || a.off!=b.off || a.id!=b.id || a.size!=b.size" in a
+    assert "memcpy(scratch+p->off,p->expected,p->len)" in a
+    assert "WriteProcessMemory(" not in a and "VirtualProtect(" not in a
+
+
+def test_v11_timer_lease_is_explicit_and_never_redirects_running_timer():
+    native=(ROOT/"savestate_timer_native.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    launcher=(ROOT/"installer/spiderman2k1fix_installer.c").read_text()
+    core=(ROOT/"spiderman2k1fix.c").read_text()
+    callback=native.split("static void CALLBACK spider_state_timer_callback(",1)[1].split("static inline void spider_state_timer_early_attach(",1)[0]
+    assert callback.count("spider_state_timer_original(id,msg,user,one,two);")==1
+    assert "spider_timer_callback_begin" in callback and "spider_timer_callback_end" in callback
+    for forbidden in ("Sleep(", "WaitFor", "fps_timing_log(", "HeapAlloc(", "LoadLibrary"):
+        assert forbidden not in callback
+    assert "0x51109au" in native
+    assert "fps_timing_sig(0x51108eu" in native
+    assert "fps_timing_sig(0x511130u" in native
+    assert "fps_timing_sig(0x5110bcu" in native
+    assert "|| timer_id ||" in native and "|| registered)return;" in native
+    assert "spider_state_timer_early_attach();" in core.split("BOOL WINAPI DllMain(",1)[1]
+    assert 'GetPrivateProfileIntW(L"Debug",L"SaveStateTimerGate",0,first_ini)==1' in launcher
+    assert launcher.index('state_gate_changed=1;') < launcher.index('CreateProcessW(path,cmd,NULL,NULL,FALSE,CREATE_SUSPENDED')
+    assert 'had_state_gate?old_state_gate:NULL' in launcher
+    for addr in ("0xadb498u","0xadb440u","0xadb4d0u","0xadb4d8u"):
+        assert "fps_timing_read("+addr in m
+    helper=m.split("static int spider_state_take_image(",1)[1].split("static void spider_state_execute(",1)[0]
+    assert helper.index("spider_timer_capture_begin(") < helper.index("fps_timing_read(before.bounds[0],candidate,bytes)") < helper.index("spider_timer_capture_end(")
+    assert helper.index("spider_timer_capture_end(") < helper.index("snprintf(line,")
+    for forbidden in ("HeapAlloc(", "spider_state_hash(", "spider_state_diff(", "Sleep(", "WriteProcessMemory("):
+        assert forbidden not in helper
+    assert "callbacks_omitted_total" in helper
+    assert "other workers not excluded" in helper
+    assert "if(leased && (!clock_equal || !release_ok))ok=0;" in helper
+
+
+def test_v12_explicit_timer_activation_and_ini_validation():
+    ini=(ROOT/"ini_validation.h").read_text()
+    native=(ROOT/"savestate_timer_native.h").read_text()
+    core=(ROOT/"spiderman2k1fix.c").read_text()
+    launcher=(ROOT/"installer/spiderman2k1fix_installer.c").read_text()
+    assert '"FPSTimingTrace","SaveStateTimerGate"' in ini
+    assert 'GetPrivateProfileIntA("Debug","SaveStateTimerGate",0,escape_ini)==1' in core
+    assert "launcher opt-in=%d" in launcher
+    report=native.split("static void spider_state_timer_report_startup(",1)[1]
+    assert "if(ini_requested)spider_state_timer_requested=1;" in report
+    assert "startup ini_requested=%d early_requested=%d installed=%d ready=%d" in report
+    assert "if(spider_state_timer_requested)" not in report
+    assert "VirtualProtect(" not in report
+
+
+def test_v13_grouped_restore_stays_private_and_checks_actor_identity():
+    a=(ROOT/"savestate_actors.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    for vt in ("0x53c464u","0x53b4bcu","0x53c6b8u"):
+        assert vt in a
+    assert "++hops>256u" in a and "++matches>1u" in a
+    assert "spider_state_le32(data+off+0x34u)!=previous" in a
+    assert "a->block.id==b->block.id" in a
+    assert "age>6u" in a and "*stamp=new_tick-age" in a
+    assert "spider_state_apply_edits(candidate,bytes,actors.edits,actors.count,&changed_fields)" in m
+    assert "rebased stamps; private copy only, NO live restore" in m
+    assert "spider_state_timer_requested &&" in m
+    assert "WriteProcessMemory(" not in a and "VirtualProtect(" not in a
+
+
+def test_v14_venom_script_trial_is_phase_limited():
+    a=(ROOT/"savestate_venom_script.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "i>=SPIDER_STATE_VENOM_COMMAND_MAX" in a
+    assert "out->nodes[k].block.off==b.off" in a
+    assert "words<3u || words>64u" in a
+    assert "script_a!=script_b" in a
+    assert "spider_state_actor_same(&resource_a,&resource_b)" in a
+    assert "memcmp(saved+resource_a.off,current+resource_b.off,SPIDER_STATE_VENOM_TRG_BYTES)" in a
+    assert "spider_state_actor_same(&old.nodes[i],&now.nodes[i])" in a
+    assert "plan->count=initial;" in a
+    assert "spider_state_actor_edit(plan,offb+12u,4u" in a
+    assert "spider_state_actor_edit(plan,b.off+0x350u,4u" in a
+    assert a.count("spider_state_actor_edit(")==2
+    assert m.index("spider_state_extend_venom_plan(") < m.index("spider_state_apply_edits(candidate,bytes,actors.edits")
+    assert "phase-limited private plan only" in m
+    assert "WriteProcessMemory(" not in a and "VirtualProtect(" not in a
+
+
+def test_v15_logical_venom_queue_rebuild_is_detached():
+    a=(ROOT/"savestate_venom_logical.h").read_text()
+    script=(ROOT/"savestate_venom_script.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "words!=spider_state_venom_command_words(op)" in script
+    assert "old.opcode[i]==6u || old.opcode[i]==8u" in script
+    assert "if(op!=6u && op!=8u)return SPIDER_LOGICAL_UNSUPPORTED;" in a
+    assert "out->words[i][4]=i+1u<q->count?i+2u:0u;" in a
+    assert "memset(out,0,sizeof(*out));" in a
+    assert "q->count>SPIDER_STATE_VENOM_COMMAND_MAX" in a
+    assert "spider_state_venom_check_preview(&q,&p)" in a
+    assert "saved_opcodes=%04X" in m and "current_opcodes=%04X" in m
+    assert m.index("old_queue_rc=spider_state_venom_preview(") < m.index("spider_state_plan_actors(&spider_state_capture.meta")
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "0x4581a0u", "0x458210u"):
+        assert forbidden not in a

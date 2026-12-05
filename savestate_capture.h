@@ -1,0 +1,381 @@
+#ifndef SPIDER_SAVESTATE_CAPTURE_H
+#define SPIDER_SAVESTATE_CAPTURE_H
+#include "savestate_venom_logical.h"
+/* #192 same-process arena capture only. No restoration: external
+ * resources and a safe simulation boundary must be established first.
+ * Private heap bytes are never written to disk or logged. */
+/* Retail native globals outside the arena. All ranges are verified
+ * against the SHA-gated PE: TRG reset at 0x4de840, pending queue writes
+ * at 0x4de94b/0x4de953, RNG at 0x4e5d80/0x4e5da0.
+ * Opaque pointers are retained as evidence, never dereferenced/restored. */
+typedef struct SpiderStateGlobals {
+    uint32_t trigger_hash[256];
+    uint32_t pending[32];
+    uint32_t command_head,restart,rng[3];
+} SpiderStateGlobals;
+typedef struct SpiderStateClock {
+    uint32_t ticks[3],timer_info[4],native_paused;
+    BYTE phase[8],increment[8],callback_active;
+} SpiderStateClock;
+static int spider_state_globals(SpiderStateGlobals *g){
+    memset(g,0,sizeof(*g));
+    return fps_timing_read(0x6b4214u,g->trigger_hash,sizeof(g->trigger_hash)) &&
+        fps_timing_read(0x6b4688u,g->pending,sizeof(g->pending)) &&
+        fps_timing_read(0x6b4708u,&g->command_head,4) &&
+        fps_timing_read(0x55804cu,&g->restart,4) &&
+        fps_timing_read(0x6b4b90u,g->rng,8) &&
+        fps_timing_read(0x6b4c7cu,&g->rng[2],4);
+}
+static int spider_state_clock(SpiderStateClock *c){
+    BYTE before=0;
+    memset(c,0,sizeof(*c));
+    if(!fps_timing_read(0x6b4cb8u,&before,1) ||
+       !fps_timing_read(0x6b4ca0u,c->ticks,sizeof(c->ticks)) ||
+       !fps_timing_read(0xadb498u,c->timer_info,sizeof(c->timer_info)) ||
+       !fps_timing_read(0xadb440u,c->phase,sizeof(c->phase)) ||
+       !fps_timing_read(0xadb4d0u,c->increment,sizeof(c->increment)) ||
+       !fps_timing_read(0xadb4d8u,&c->native_paused,4) ||
+       !fps_timing_read(0x6b4cb8u,&c->callback_active,1))return 0;
+    c->callback_active|=before;
+    return 1;
+}
+/* Observation generation only: a reload reusing the same address
+ * between observed Flips may escape detection. NOT a lifetime token. */
+static uint32_t spider_state_epoch,spider_state_last_trg;
+static char spider_state_last_level[9];
+static void spider_state_observe_world(const SpiderFPSTimingSample *s){
+    if(spider_state_last_trg!=s->resource ||
+       strcmp(spider_state_last_level,s->name)){
+        ++spider_state_epoch;
+        spider_state_last_trg=s->resource;
+        memcpy(spider_state_last_level,s->name,sizeof(spider_state_last_level));
+    }
+}
+
+typedef struct SpiderStateCapture {
+    SpiderStateMeta meta;
+    SpiderStateGlobals globals;
+    SpiderStateClock clock_before,clock_after;
+    uint32_t observed_epoch,globals_hash;
+    LONG cleanup_epoch;
+    BYTE *data;
+    uint32_t bytes,hash;
+    long flip;
+} SpiderStateCapture;
+static SpiderStateCapture spider_state_capture;
+static int spider_state_meta(SpiderStateMeta *m){
+    static const uintptr_t roots[]={
+        0x6a9038u,0x56f3b8u,0x56e990u,0x56e994u,0x60daacu,
+        0x56e89cu,0x60fb94u,0x56efe4u,0x60dab4u,0x60dab8u,0x6b55a0u};
+    unsigned i;
+    memset(m,0,sizeof(*m));
+    if(!fps_timing_read(0x60d214u,m->bounds,sizeof(m->bounds)) ||
+       !fps_timing_read(0x60d118u,m->free_head,sizeof(m->free_head)) ||
+       !fps_timing_read(0x60d204u,m->used,sizeof(m->used)) ||
+       !fps_timing_read(0x60d22cu,&m->allocator_id,4) ||
+       !fps_timing_read(0x6b4668u,m->trg,sizeof(m->trg)) ||
+       !fps_timing_read(0x60cfa4u,&m->mode,4))return 0;
+    for(i=0;i<sizeof(roots)/sizeof(roots[0]);++i)
+        if(!fps_timing_read(roots[i],&m->roots[i],4))return 0;
+    return m->mode==0 && m->trg[0] && spider_state_bounds(m) &&
+        m->roots[0]>=m->bounds[2] && m->roots[0]<m->bounds[3];
+}
+/* These counters belong to the diagnostic DLL, not the game.
+ * The cleanup epoch covers the authenticated cleanup call site only.
+ * It is NOT a complete external-resource lifetime tracker. */
+static volatile LONG spider_state_cleanup_epoch;
+static DWORD spider_state_owner;
+static unsigned spider_state_request;
+static LONG spider_state_request_epoch;
+static SpiderFPSTimingSample spider_state_request_sample;
+static int spider_state_hooks_attempted,spider_state_hooks_active;
+
+/* Copy both arena and associated metadata with optional exclusion of the
+ * native multimedia callback. Heap allocation, logging, hashing, free-list
+ * walks and all private restore work remain outside the lease. A lease is
+ * not proof that other external resource workers are quiescent. */
+static int spider_state_take_image(SpiderStateMeta before,SpiderStateGlobals globals_before,
+                                  BYTE *candidate,uint32_t bytes,LONG cleanup_epoch,
+                                  SpiderStateClock *out_before,SpiderStateClock *out_after){
+    SpiderStateMeta after;
+    SpiderStateGlobals globals_after;
+    SpiderStateClock clock_before={0},clock_after={0};
+    int leased=0,ok,clock_equal,release_ok=1;
+    DWORD began=GetTickCount();
+    char line[256];
+    if(spider_state_timer_requested){
+        if(!spider_state_timer_ready()){
+            fps_timing_log("SAVESTATE-TIMER: lease unavailable; copy refused");
+            return 0;
+        }
+        if(!spider_timer_capture_begin(&spider_state_timer_gate)){
+            fps_timing_log("SAVESTATE-TIMER: callback active; copy refused; previous capture retained");
+            return 0;
+        }
+        leased=1;
+    }
+    ok=spider_state_meta(&after) && !memcmp(&before,&after,sizeof(before)) &&
+        spider_state_globals(&globals_after) &&
+        !memcmp(&globals_before,&globals_after,sizeof(globals_before)) &&
+        spider_state_clock(&clock_before) &&
+        fps_timing_read(before.bounds[0],candidate,bytes) &&
+        spider_state_clock(&clock_after) &&
+        spider_state_globals(&globals_after) &&
+        !memcmp(&globals_before,&globals_after,sizeof(globals_before)) &&
+        spider_state_meta(&after) && !memcmp(&before,&after,sizeof(before)) &&
+        cleanup_epoch==InterlockedCompareExchange(&spider_state_cleanup_epoch,0,0);
+    clock_equal=ok && !memcmp(&clock_before,&clock_after,sizeof(clock_before)) &&
+        !clock_before.callback_active && !clock_after.callback_active;
+    if(leased)release_ok=spider_timer_capture_end(&spider_state_timer_gate);
+    if(leased && (!clock_equal || !release_ok))ok=0;
+    *out_before=clock_before;*out_after=clock_after;
+    snprintf(line,sizeof(line),"SAVESTATE-TIMER: lease=%d clock_equal=%d copy_ok=%d elapsed_ms=%lu callbacks_entered=%u callbacks_omitted_total=%u; other workers not excluded",
+        leased,clock_equal,ok,(unsigned long)(GetTickCount()-began),
+        (unsigned)spider_timer_load(&spider_state_timer_gate.entered),
+        (unsigned)spider_timer_load(&spider_state_timer_gate.skipped));
+    fps_timing_log(line);
+    return ok;
+}
+
+static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,LONG cleanup_epoch){
+    unsigned free_count[2];
+    SpiderStateInventory inv;
+    SpiderStateDiff diff;
+    SpiderStateMeta before;
+    SpiderStateGlobals globals_before;
+    SpiderStateClock clock_before,clock_after;
+    BYTE *candidate;
+    uint32_t bytes;
+    char line[512];
+    if(!spider_state_meta(&before) || !spider_state_globals(&globals_before)){
+        fps_timing_log("SAVESTATE-CAPTURE: refused invalid arena or engine context; previous capture retained");
+        return;
+    }
+    if(edges&1u){
+        bytes=before.bounds[3]-before.bounds[0];
+        candidate=(BYTE*)HeapAlloc(GetProcessHeap(),0,bytes);
+        if(!candidate){fps_timing_log("SAVESTATE-CAPTURE: allocation failed; previous capture retained");return;}
+        if(!spider_state_take_image(before,globals_before,candidate,bytes,cleanup_epoch,&clock_before,&clock_after) ||
+           !spider_state_free_lists(&before,candidate,bytes,free_count)){
+            HeapFree(GetProcessHeap(),0,candidate);
+            fps_timing_log("SAVESTATE-CAPTURE: refused unstable metadata or invalid free list; previous capture retained");
+            return;
+        }
+        if(spider_state_capture.data)HeapFree(GetProcessHeap(),0,spider_state_capture.data);
+        spider_state_capture.meta=before;
+        spider_state_capture.globals=globals_before;
+        spider_state_capture.clock_before=clock_before;
+        spider_state_capture.clock_after=clock_after;
+        spider_state_capture.observed_epoch=spider_state_epoch;
+        spider_state_capture.cleanup_epoch=cleanup_epoch;
+        spider_state_capture.globals_hash=spider_state_hash((const BYTE*)&globals_before,sizeof(globals_before));
+        spider_state_capture.data=candidate;
+        spider_state_capture.bytes=bytes;
+        spider_state_capture.hash=spider_state_hash(candidate,bytes);
+        spider_state_capture.flip=s->flip;
+        snprintf(line,sizeof(line),"SAVESTATE-CAPTURE: flip=%ld bytes=%u free_blocks=%u,%u integrity=%08lX; arena captured in RAM; NOT restorable yet",
+            s->flip,(unsigned)bytes,free_count[0],free_count[1],(unsigned long)spider_state_capture.hash);
+        fps_timing_log(line);
+        if(spider_state_inventory(&before,candidate,bytes,&inv)){
+            snprintf(line,sizeof(line),"SAVESTATE-INVENTORY: flip=%ld allocated=%u allocated_bytes=%u free_blocks=%u,%u; private image validated",
+                s->flip,inv.allocated,(unsigned)inv.allocated_bytes,inv.free_blocks[0],inv.free_blocks[1]);
+            fps_timing_log(line);
+        }else fps_timing_log("SAVESTATE-INVENTORY: physical walk refused; capture retained for diagnosis only");
+        snprintf(line,sizeof(line),"SAVESTATE-GLOBALS: flip=%ld bytes=%u observed_epoch=%u cleanup_epoch=%ld integrity=%08lX clock_delta=%u,%u,%u callback_seen=%u; not atomic across all workers",
+            s->flip,(unsigned)sizeof(globals_before),(unsigned)spider_state_epoch,(long)cleanup_epoch,
+            (unsigned long)spider_state_capture.globals_hash,
+            (unsigned)(clock_after.ticks[0]-clock_before.ticks[0]),
+            (unsigned)(clock_after.ticks[1]-clock_before.ticks[1]),
+            (unsigned)(clock_after.ticks[2]-clock_before.ticks[2]),
+            (unsigned)(clock_before.callback_active|clock_after.callback_active));
+        fps_timing_log(line);
+    }
+    if(edges&2u){
+        if(!spider_state_capture.data){fps_timing_log("SAVESTATE-CAPTURE: no capture; no restore");return;}
+        snprintf(line,sizeof(line),"SAVESTATE-COMPARE: flip=%ld captured_flip=%ld arena_same=%d roots_same=%d allocator_id_same=%d trg_same=%d integrity_ok=%d; no restore",
+            s->flip,spider_state_capture.flip,
+            !memcmp(before.bounds,spider_state_capture.meta.bounds,sizeof(before.bounds)),
+            !memcmp(before.roots,spider_state_capture.meta.roots,sizeof(before.roots)),
+            before.allocator_id==spider_state_capture.meta.allocator_id,
+            !memcmp(before.trg,spider_state_capture.meta.trg,sizeof(before.trg)),
+            spider_state_hash(spider_state_capture.data,spider_state_capture.bytes)==spider_state_capture.hash);
+        fps_timing_log(line);
+        snprintf(line,sizeof(line),"SAVESTATE-GLOBAL-COMPARE: flip=%ld captured_flip=%ld observed_epoch_same=%d cleanup_epoch_same=%d trigger_hash_same=%d pending_same=%d command_head_same=%d restart_same=%d rng_same=%d globals_integrity_ok=%d; no restore",
+            s->flip,spider_state_capture.flip,
+            spider_state_epoch==spider_state_capture.observed_epoch,
+            cleanup_epoch==spider_state_capture.cleanup_epoch,
+            !memcmp(globals_before.trigger_hash,spider_state_capture.globals.trigger_hash,sizeof(globals_before.trigger_hash)),
+            !memcmp(globals_before.pending,spider_state_capture.globals.pending,sizeof(globals_before.pending)),
+            globals_before.command_head==spider_state_capture.globals.command_head,
+            globals_before.restart==spider_state_capture.globals.restart,
+            !memcmp(globals_before.rng,spider_state_capture.globals.rng,sizeof(globals_before.rng)),
+            spider_state_hash((const BYTE*)&spider_state_capture.globals,sizeof(spider_state_capture.globals))==spider_state_capture.globals_hash);
+        fps_timing_log(line);
+        /* Never infer allocation identity across a native cleanup. */
+        if(cleanup_epoch!=spider_state_capture.cleanup_epoch ||
+           spider_state_epoch!=spider_state_capture.observed_epoch ||
+           memcmp(before.bounds,spider_state_capture.meta.bounds,sizeof(before.bounds))){
+            fps_timing_log("SAVESTATE-DIFF: skipped across world lifetime or arena change; no restore");
+            return;
+        }
+        bytes=before.bounds[3]-before.bounds[0];
+        candidate=(BYTE*)HeapAlloc(GetProcessHeap(),0,bytes);
+        if(!candidate){fps_timing_log("SAVESTATE-DIFF: allocation failed");return;}
+        if(!spider_state_take_image(before,globals_before,candidate,bytes,cleanup_epoch,&clock_before,&clock_after) ||
+           spider_state_hash(spider_state_capture.data,spider_state_capture.bytes)!=spider_state_capture.hash ||
+           !spider_state_diff(&spider_state_capture.meta,spider_state_capture.data,
+                              &before,candidate,bytes,&diff)){
+            fps_timing_log("SAVESTATE-DIFF: unstable metadata, invalid inventory or integrity failure; no restore");
+        }else{
+            snprintf(line,sizeof(line),"SAVESTATE-DIFF: flip=%ld retained=%u changed_payload=%u resized_or_reused=%u removed=%u added=%u; candidates only, no restore",
+                s->flip,diff.retained,diff.changed_payload,diff.resized_or_reused,diff.removed,diff.added);
+            fps_timing_log(line);
+            {
+                SpiderStatePlayerPlan plan;
+                SpiderStateActorPlan actors;
+                SpiderStateVenomLogicalReport old_queue,new_queue;
+                SpiderStateVenomLogicalResult old_queue_rc,new_queue_rc;
+                unsigned changed_fields=0,commands=0,command_timers=0;
+                SpiderStateVenomResult mission_result=SPIDER_VENOM_ACTOR;
+                int group_ok=0;
+                /* Inspect the complete saved and current command queues
+                 * even if the actor-group plan is later refused. Both
+                 * arenas already passed the same-epoch diff validation.
+                 * The detached preview never touches native links. */
+                old_queue_rc=spider_state_venom_preview(&spider_state_capture.meta,
+                    spider_state_capture.data,bytes,&old_queue);
+                new_queue_rc=spider_state_venom_preview(&before,candidate,bytes,&new_queue);
+                snprintf(line,sizeof(line),"SAVESTATE-VENOM-QUEUE: flip=%ld saved_result=%u saved_count=%u saved_opcodes=%04X saved_rebuilt=%u current_result=%u current_count=%u current_opcodes=%04X current_rebuilt=%u; detached preview only",
+                    s->flip,(unsigned)old_queue_rc,old_queue.count,(unsigned)old_queue.opcode_mask,old_queue.rebuilt,
+                    (unsigned)new_queue_rc,new_queue.count,(unsigned)new_queue.opcode_mask,new_queue.rebuilt);
+                fps_timing_log(line);
+                /* Both copies were taken with the opt-in timer lease.
+                 * If any actor or stamp is ambiguous, keep the old
+                 * player-only private trial as a diagnostic fallback. */
+                if(spider_state_timer_requested &&
+                   !memcmp(&spider_state_capture.clock_before,&spider_state_capture.clock_after,sizeof(SpiderStateClock)) &&
+                   !memcmp(&clock_before,&clock_after,sizeof(SpiderStateClock)) &&
+                   spider_state_plan_actors(&spider_state_capture.meta,spider_state_capture.data,
+                                            spider_state_capture.clock_before.ticks[2],
+                                            &before,candidate,clock_before.ticks[2],bytes,&actors)){
+                    mission_result=spider_state_extend_venom_plan(&spider_state_capture.meta,
+                        spider_state_capture.data,&before,candidate,bytes,&actors,&commands,&command_timers);
+                    snprintf(line,sizeof(line),"SAVESTATE-VENOM-SCRIPT: flip=%ld result=%u commands=%u command_timers=%u planned_fields=%u; phase-limited private plan only",
+                        s->flip,(unsigned)mission_result,commands,command_timers,actors.count);
+                    fps_timing_log(line);
+                    if(spider_state_apply_edits(candidate,bytes,actors.edits,actors.count,&changed_fields)){
+                        group_ok=1;
+                        snprintf(line,sizeof(line),"SAVESTATE-ACTOR-RESTORE: flip=%ld actors=3 fields=%u changed=%u; rebased stamps; private copy only, NO live restore",
+                            s->flip,actors.count,changed_fields);
+                        fps_timing_log(line);
+                    }
+                }
+                if(!group_ok)fps_timing_log("SAVESTATE-ACTOR-RESTORE: grouped preflight refused; NO live restore");
+                if(!group_ok && spider_state_plan_player(&spider_state_capture.meta,spider_state_capture.data,
+                                            &before,candidate,bytes,&plan) &&
+                   spider_state_apply_private(candidate,bytes,&plan,&changed_fields)){
+                    snprintf(line,sizeof(line),"SAVESTATE-PRIVATE-RESTORE: flip=%ld fields=%u changed=%u; private copy only, NO live restore",
+                        s->flip,SPIDER_STATE_PLAYER_FIELDS,changed_fields);
+                    fps_timing_log(line);
+                }else if(!group_ok)fps_timing_log("SAVESTATE-PRIVATE-RESTORE: player identity or transaction preflight refused; NO live restore");
+            }
+        }
+        HeapFree(GetProcessHeap(),0,candidate);
+    }
+}
+
+/* Retail 0x455A8B calls void cdecl 0x455400; its next instruction
+ * compares mode to EBX, not a return value. 0x443B05 calls void
+ * cdecl 0x4437E0, then calls the trigger cleanup. Both original
+ * functions execute once on the native calling thread. */
+typedef void (__cdecl *SpiderStateNativeCall)(void);
+static SpiderStateNativeCall const spider_state_update_original=(SpiderStateNativeCall)(uintptr_t)0x455400u;
+static SpiderStateNativeCall const spider_state_cleanup_original=(SpiderStateNativeCall)(uintptr_t)0x4437e0u;
+static void __cdecl spider_state_update_hook(void){
+    if(GetCurrentThreadId()==spider_state_owner && spider_state_request){
+        unsigned edges=spider_state_request;
+        SpiderFPSTimingSample s=spider_state_request_sample;
+        LONG epoch=InterlockedCompareExchange(&spider_state_cleanup_epoch,0,0);
+        uint32_t mode=1,pause=1,resource=0,gate1=1,gate2=1;
+        char raw[9],name[9];
+        spider_state_request=0;
+        if(epoch==spider_state_request_epoch &&
+           GetTickCount()-s.ms<=250u &&
+           fps_timing_read(0x68285cu,raw,sizeof(raw)) &&
+           fps_timing_read(0x60cfa4u,&mode,4) && !mode &&
+           fps_timing_read(0x682950u,&pause,4) && !pause &&
+           fps_timing_read(0x6b4668u,&resource,4) && resource==s.resource &&
+           fps_timing_read(0x5fae98u,&gate1,4) && !gate1 &&
+           fps_timing_read(0x60cfb0u,&gate2,4) && !gate2){
+            fps_timing_name(name,raw);
+            if(!strcmp(name,s.name)){
+                fps_timing_log("SAVESTATE-BOUNDARY: native update entry; request accepted");
+                spider_state_execute(&s,edges,epoch);
+            }else fps_timing_log("SAVESTATE-BOUNDARY: level changed; request discarded");
+        }else fps_timing_log("SAVESTATE-BOUNDARY: stale or ineligible request discarded");
+    }
+    spider_state_update_original();
+}
+static void __cdecl spider_state_cleanup_hook(void){
+    InterlockedIncrement(&spider_state_cleanup_epoch);
+    spider_state_cleanup_original();
+}
+/* Both exact surrounding signatures checked before touching either page.
+ * Open both pages before writes, rollback both sites if instruction-cache
+ * flush fails. Install once from the already authenticated game thread. */
+static int spider_state_install_hooks(void){
+    static const uintptr_t sites[2]={0x455a8bu,0x443b05u};
+    static const BYTE original[2][32]={
+        {0x00,0x6f,0x01,0x00,0x81,0xe1,0xff,0xff,0xff,0x7f,0x89,0x0d,0x1c,0xcd,0x5f,0x00,0xe8,0x70,0xf9,0xff,0xff,0x39,0x1d,0xa4,0xcf,0x60,0x00,0x0f,0x85,0x57,0x01,0x00},
+        {0x9e,0xd4,0x54,0x00,0x00,0x01,0xe8,0xa0,0x61,0x03,0x00,0xe8,0x4b,0xce,0x02,0x00,0xe8,0xd6,0xfc,0xff,0xff,0xe8,0x31,0xad,0x09,0x00,0x8b,0x0d,0xac,0xae,0x5f,0x00}};
+    const SpiderStateNativeCall wrappers[2]={spider_state_update_hook,spider_state_cleanup_hook};
+    BYTE patch[2][5];
+    DWORD protection[2],ignored;
+    unsigned i,opened=0;
+    int ok=0;
+    if(spider_state_hooks_attempted)return spider_state_hooks_active;
+    spider_state_hooks_attempted=1;
+    for(i=0;i<2;++i){
+        uint32_t rel=(uint32_t)((uintptr_t)wrappers[i]-(sites[i]+5u));
+        if(!fps_timing_sig(sites[i]-16u,original[i],32))goto done;
+        patch[i][0]=0xe8;
+        memcpy(patch[i]+1,&rel,4);
+    }
+    for(i=0;i<2;++i){
+        if(!VirtualProtect((void*)sites[i],5,PAGE_EXECUTE_READWRITE,&protection[i]))goto done;
+        ++opened;
+    }
+    spider_state_owner=GetCurrentThreadId();
+    for(i=0;i<2;++i)memcpy((void*)sites[i],patch[i],5);
+    ok=1;
+    for(i=0;i<2;++i)
+        if(!FlushInstructionCache(GetCurrentProcess(),(void*)sites[i],5))ok=0;
+    if(!ok){
+        for(i=0;i<2;++i)memcpy((void*)sites[i],original[i]+16,5);
+        for(i=0;i<2;++i)FlushInstructionCache(GetCurrentProcess(),(void*)sites[i],5);
+    }
+done:
+    for(i=0;i<opened;++i)
+        if(!VirtualProtect((void*)sites[i],5,protection[i],&ignored))
+            fps_timing_log("SAVESTATE-BOUNDARY: warning: original page protection not restored");
+    spider_state_hooks_active=ok;
+    fps_timing_log(ok?"SAVESTATE-BOUNDARY: two native CALL observers installed":
+                      "SAVESTATE-BOUNDARY: installation refused; capture disabled");
+    return ok;
+}
+static void spider_state_probe(const SpiderFPSTimingSample *s,int eligible){
+    static unsigned armed;
+    unsigned held=0,edges;
+    spider_state_observe_world(s);
+    if(!eligible){armed=0;spider_state_request=0;return;}
+    if(!spider_state_install_hooks())return;
+    if(GetAsyncKeyState(VK_F3)&0x8000)held|=1u;
+    if(GetAsyncKeyState(VK_F4)&0x8000)held|=2u;
+    edges=held&armed;armed=(~held)&3u;
+    if(!edges)return;
+    if(edges==3u){fps_timing_log("SAVESTATE-BOUNDARY: simultaneous F3/F4 ignored");return;}
+    spider_state_request_sample=*s;
+    spider_state_request_epoch=InterlockedCompareExchange(&spider_state_cleanup_epoch,0,0);
+    spider_state_request=edges;
+}
+#endif

@@ -3,7 +3,8 @@
  * architecture stays unchanged while the new installer is developed.
  *
  * The PE loader loads game/fix.dll from the game's import alias. DllMain in
- * the core must stay inert in unified mode. On the game's FIRST actual
+ * the core stays inert except for an explicit, launcher-scoped pre-timer
+ * capture experiment. On the game's FIRST actual
  * DirectDrawCreateEx call (after loader lock), resolve the operating
  * system's genuine DirectDraw implementation and run the authenticated
  * core initialization synchronously. No third-party ddraw.dll is modified.

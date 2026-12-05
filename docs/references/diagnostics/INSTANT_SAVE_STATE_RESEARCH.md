@@ -1,0 +1,399 @@
+# Instant save state research — first arena capture (#192)
+
+Retail source of truth: original PE32, 1,507,328 bytes, SHA-256
+0a11a49f3f63d4bb15650f322d654553fc47234b01885b852a058ff074689dea.
+Inspected with objdump -d -Mintel, not merely reconstructed source.
+
+| Retail address | Observation |
+| --- | --- |
+| 0x46CCC2–0x46CCD0 | Allocates configured arena through 0x505470 and stores pointer at 0x6150DC. |
+| 0x54F034 | Initial configured size 0x6E0000 (7,208,960 bytes). |
+| 0x443C2E–0x443C4A | Four bounds at 0x60D214; first 64 bytes then remaining arena. |
+| 0x457E00 | Initializes allocator; free heads 0x60D118/1C, usage 0x60D204/208. |
+| 0x457C90 | Ordered free list coalescing; packed upper-28-bit size, next at +4, header 0x20. |
+| 0x457EE0 | Allocation sequence counter at 0x60D22C, assigned ID at header +8. |
+| 0x4581A0 / 0x458210 | Aligned allocation and deletion; adjustment byte at returned pointer -1. |
+| 0x455390 | Zero-initialized object allocation through native allocator. |
+| 0x4437E0 | Walks nine object list roots and destroys nonprotected objects; two additional list roots passed to 0x443AA0. |
+| 0x443AD0 | Cleanup also touches audio/graphics/trigger lifecycle; not just arena. |
+| 0x455FE0 | Native mode 6 rebuilds player/camera and executes restart. Does not recreate live pursuit. |
+
+V6 replaces the abandoned checkpoint inventory with an opt-in private RAM
+capture, using the existing #195 debug trace and retail SHA gate.
+F3 copies the authenticated arena into a separate process-heap buffer and
+captures allocator metadata, object-list roots and TRG metadata. Reject
+invalid bounds, unstable metadata and invalid free lists; keep previous
+snapshot on failure. F4 compares metadata only. F7/F8 retained. No writes
+to native data, SPIDRMAN.DAT, or files. No claim that matching metadata
+guarantees a coherent snapshot or that a heap hash proves semantic validity.
+The copy can perturb frame timing and is not an atomic simulation snapshot.
+
+## Remaining restoration work
+
+* Find safe simulation boundary distinct from presentation and confirm no
+  concurrent native allocation/asset mutation. Need global simulation state,
+  pending trigger commands, RNG, clocks and command blocks.
+* Identify external references and resource ownership: ordinary malloc,
+  DirectDraw/Direct3D surfaces, sound buffers, active voices, file handles,
+  cached resource descriptors and patch-owned state. Arena copies alone
+  cannot recreate freed resources; restoring pointers after Game Over is unsafe.
+* Develop selective serialization or an explicit resource reconciliation
+  transaction. Test on synthetic state first, then safe same-world restore,
+  then normal retry and Game Over. Preserve original progress saves.
+* Do not release F4 as a restore shortcut until verified. No new gameplay
+  test requested for this capture-only milestone.
+
+Native checkpoint 68 was observed to spawn near the apartment, without
+Venom. That path is excluded as a substitute for instant saves.
+
+
+## V7: bounded global state capture (2026-12-04)
+
+V6 field log confirms four captures of 7,208,960 bytes and three
+successful comparisons; allocator ID changed in all three. No comparison
+crossing a Game Over was performed. Re-inspected the original executable
+with objdump, verified SHA-256 above.
+
+* 0x4DE840: clears 256 DWORDs at 0x6B4214, destroys command-point
+  linked list at 0x6B4708, clears 16 eight-byte pending entries at
+  0x6B4688. 0x4DE94B and 0x4DE953 write index and command pointer.
+* 0x4DE978: initializes restart index at 0x55804C.
+* 0x4E5D80 and 0x4E5DA0: three RNG state DWORDs at 0x6B4B90,
+  0x6B4B94 and 0x6B4C7C.
+* 0x4E5CF0..0x4E5D5F: timer callback updates 0x6B4CA0/A4/A8
+  and brackets work with byte at 0x6B4CB8. Samples before/after are
+  observational only, not a synchronization mechanism.
+* 0x455A66 samples clock before buffer prep 0x455A6C and
+  simulation update CALL 0x455A8B; 0x455AA1 renders. This is a
+  candidate native simulation boundary, not yet an installed hook.
+
+V7 adds 1,172 bytes of privately copied global values alongside the arena,
+with double sampling of non-clock globals, independent integrity hash,
+and clock observations around the copy. A changed global refuses the
+capture and preserves the previous slot. F4 compares those values
+without restoring anything. Observed generation changes on a
+level-name or TRG-pointer transition (including unloaded state), even
+outside eligible gameplay. Same generation does not establish
+resource identity: reuse between samples can be missed. No data-file
+writes or raw snapshot export. Do not equate double sampling with
+atomicity. External resource lifecycle, synchronization and verified
+restoration still outstanding. No additional gameplay test requested
+solely for V7.
+
+
+## V8: capture at native update boundary
+
+Verified original bytes directly from the supplied SHA-matching PE32:
+0x455A8B E8 70 F9 FF FF calls 0x455400 before the mode check and
+rendering. 0x443B05 E8 D6 FC FF FF calls 0x4437E0 before trigger
+cleanup 0x443B0A. Both functions take no stack arguments and callers
+do not consume return registers. Both 32-byte contexts checked.
+Existing quick_exit_f12 hook at 0x455BF9 is distinct and untouched.
+
+F3/F4 edges are sampled at eligible Flip and queued for the next native
+update entry, with same-thread, resource, mode, pause, gates, level,
+cleanup epoch and 250 ms freshness checks. Simultaneous edges ignored.
+The original update and cleanup each execute exactly once. Native cleanup
+increments an independent DLL epoch before destroying object lists.
+The captured epoch is compared separately from the V7 observed TRG epoch.
+This is a guard for the observed cleanup path, not a proof of lifetime
+for every asset or resource. No game state write, no actual restore.
+Only the two authenticated CALL instructions are changed. Timer
+concurrency remains unresolved; before/after clock samples are not a lock.
+
+Validation: verify F3 succeeds, F4 in same world and F4 after normal retry
+without a fresh F3. No need to reach the apartment. Capture still private
+RAM only. If any boundary guard refuses, investigate the log rather than
+weakening the guard. Keep PR draft until field validation.
+
+
+## V9: allocation inventory and differential restore preparation
+
+V8 field evidence, log 20261204-220136: capture at 1680 succeeded
+and same-world compares at 1725 and 1741 passed both integrity checks,
+but root equality changed at 1741. Retry compare at 2033 reused arena
+and TRG addresses despite changed native cleanup and observed epochs.
+
+Rechecked supplied PE SHA-256 and allocator instructions:
+0x457EE0–0x457EFC increments the nonzero 31-bit allocation sequence;
+0x457F03 rounds size to four bytes; 0x457F97–0x457FA5 writes ID and
+heap nibble; 0x457FA7–0x457FBF accounts for payload+32-byte header.
+0x458000–0x458020 does so on whole-block consumption.
+0x4580BF–0x45810A shrinks and returns the tail to the free list;
+0x45822B–0x45825F subtracts header and payload on free. Free list
+membership, not arbitrary stale header bytes, determines free blocks.
+
+V9 walks a private arena image from each native heap start to its end,
+verifies free-list membership, block sizes, allocated IDs, parent heap
+and exact native Used totals. It logs aggregate inventory only.
+F4 takes a second temporary copy, validates both inventories, compares
+same-offset allocations with matching ID/size, counts changed payloads,
+removed/added blocks and resized/reused locations. No raw bytes or
+pointer values logged. Diff skipped across either world epoch or
+changed bounds; no claim that same ID proves resource lifetime.
+Capture retained for diagnosis if physical walk fails. Synthetic C
+tests exercise valid partitions, changed payload, reused ID, removal,
+addition, bad accounting, wrong heap, zero ID and unaligned size.
+
+This is a dry-run inventory, not a restore implementation. Unresolved:
+typed external resource references, allocation recreation policy,
+timer exclusion and coherent simulation-global coverage. Do not copy
+unknown payloads back into the live game. No extra gameplay test
+required solely for the V9 milestone.
+
+
+## V10: first private restore transaction, not live quickload
+
+V9 CI passed (both Windows and unified runs). Rechecked original PE
+SHA-256 and disassembly: retail multimedia callback at 0x511130 uses
+a separate double accumulator at 0xADB440, increment at 0xADB4D0,
+elapsed value in timer info +0xC, and repeatedly calls native tick
+0x4E5CF0 from 0x5111A1 until the integer accumulator is reached.
+Native pause flag 0xADB4D8 is sampled at callback entry. Native
+0x455A66 samples 0x6B4CA0 into ESI, 0x455B4E–0x455B5E compares and
+can wait for a tick. 0x4E5D53 may invoke audio-related 0x4E5C10,
+which can itself call 0x479EE0 or 0x479940. Resetting the tick alone
+would therefore be incorrect. No timer changes in V10.
+
+A first transactional restore exercise is applied exclusively to
+the temporary private F4 arena copy. Resolve the aligned CPlayer
+allocation using the adjustment byte and physical header; require
+same arena, root offset, allocation ID, size, vtable and type, with
+the V9 cross-epoch exclusion still in place. Five scalar field
+ranges, based on reconstructed ob.cpp/spidey.cpp layout checks
+and retail field accesses, are copied: position, angles,
+velocity/acceleration, health, webbing/reserve. Retail 0x4BAFE0–
+0x4BB098 and 0x4BB0A0–0x4BB136 confirm health and webbing/reserve
+access; they also show coupled timer/flags/sound work. These are
+candidate fields for a private proof of concept, NOT a sufficient
+player restore schema. No live data write, no actual movement or
+health change, no F4 quickload. All bounds, expected bytes and
+overlaps checked before copying; expected bytes serve as undo record.
+Private synthetic tests exercise success, unchanged unrelated bytes,
+overlap, out-of-bounds, stale bytes, ID reuse, changed class and bad
+alignment. Native timer synchronization, external resource ownership,
+full actor/mission state and actual live restore still outstanding.
+
+F4 trial log reports only counts, no private pointer values. Do not
+request another field test until there is a specific decision it can
+resolve. Keep the existing draft PR unmerged.
+
+
+## V11: opt-in native timer callback exclusion, capture only
+
+V10 unified workflow 47436107221 completed successfully, including
+the native Windows synthetic job. An independent Windows workflow
+was not returned by the later commit-run lookup.
+
+Actual supplied retail PE SHA-256 verified locally:
+0a11a49f3f63d4bb15650f322d654553fc47234b01885b852a058ff074689dea.
+Disassembly and raw-byte scan show exactly one immediate occurrence of
+0x511130 in .text at 0x51109A. 0x511094 assigns that address to
+0xADB4A8, 0x5110CC calls the verified WINMM timeSetEvent import at
+0x53B1D8, then stores its ID at 0xADB498. 0x511130 uses stdcall five
+arguments (RET 0x14). It advances timer-info +0xC, the double phase at
+0xADB440 and increment at 0xADB4D0; 0xADB4D8 is native pause. The only
+direct CALL to 0x4E5CF0 found in the disassembly is 0x5111A1 inside
+that callback (this does not rule out indirect calls). At 0x515BA4,
+the native timer initializes before 0x515BAD initializes DirectDraw.
+The ordinary core init at first DirectDrawCreateEx is therefore too
+late to safely replace a registered callback.
+
+V11 is a deliberate opt-in exception to the inert unified DLL attach
+policy: the verified launcher supplies a child-only environment marker
+only when [Debug] Log=1, FPSTimingTrace=1, SaveStateTimerGate=1. The
+new INI setting defaults to 0; it is not inserted into user INIs.
+The launcher restores its original environment on success/failure.
+The minimal attach handler checks three exact 32-byte signatures and
+zero native timer ID and callback pointer. It changes only the
+four-byte immediate operand before registration; it performs no
+file I/O, logging, loading libraries, spawning threads or waits.
+Legacy mode and ordinary default startup are unchanged. The native
+callback is not replaced after registration. This early path has not
+yet been field-tested; the normal static import keeps fix.dll loaded
+for the process lifetime.
+
+The gate uses interlocked CAS: nonnegative state counts active
+callbacks; -1 exclusively owns a private-copy operation. Callback
+entry while exclusive omits that timer notification, explicitly
+pausing native time for that notification. No waiting, no catch-up
+replay, no timer-counter writes. Outside capture every accepted
+callback invokes original exactly once. Acquisition fails immediately
+if a callback is active. Only the bounded copy and double metadata
+read are performed inside the lease; allocation, logging, hashing,
+inventory and private-restore transactions are outside it.
+If enabled but registration or lease is unavailable, the capture
+is refused instead of falling back silently. Clock image now also
+includes raw accumulator, interval, timer info and native pause flag.
+Under lease, differing complete clock samples refuse the copy.
+Cumulative omitted callback count is logged; capture operations may
+therefore perturb timing and must not be used as evidence for the
+30 FPS timing defect. No claim that all external workers are excluded.
+
+The exact portable lease implementation and pthread stress test were
+compiled locally with GCC -std=c99 -O2 -Wall -Wextra -Werror -pthread.
+Sequential tests and 300,000 callback / 100,000 exclusive attempts
+passed. Added CI portable test and static integration contracts.
+Real Windows/Wine early-attach and capture validation still pending.
+No live restore, no persistent snapshots, no changed timer values.
+F4 remains the V10 private trial; no field test requested until the
+single V11 build is checked. Full restoration still requires
+resource lifetime, typed object state, camera/scripts and clock
+reconciliation. Do not equate timer exclusion with a complete save state.
+
+
+## V12: clarify timer opt-in and recognize INI option
+
+V11 Wine 11.19 field log 20261205-084644 (runtime 2.0.0-79cb6de,
+30 FPS) confirmed native boundary installed, F3 at request Flip 2244
+with 7,208,960 bytes, 1115 allocated blocks and 4,753,004 allocated
+bytes; F4 at 2304 same epoch, integrity good, 1087 retained,
+29 changed payload, 17 resized/reused, 11 removed, 54 added.
+Private CPlayer transaction passed, 5 ranges, 2 changed. Both copies
+report lease=0 and zero callbacks entered; no timer startup status.
+This establishes inventory and private transaction, not live restore
+or timer exclusion. The log does not establish why opt-in was absent.
+Source review found SaveStateTimerGate missing from the INI whitelist
+(unknown keys normally kept on disk); do not claim that omission
+caused the disabled lease. V12 recognizes the existing manual
+boolean and logs launcher effective opt-in plus runtime INI intent,
+early attach intent, installation and readiness. Any runtime opt-in
+without an early lease now refuses a copy rather than silently
+falling back; no late patch. No change to native callback hook,
+timing values, or actual game data. One diagnostic build only;
+same short field test with [Debug] Log=1, FPSTimingTrace=1,
+SaveStateTimerGate=1 in root INI beside launcher. If needed collect
+launcher log as well. F4 remains private.
+
+
+## V13: typed three-actor private trial and relative tick stamps
+
+V12 Wine field test (20261205-100734) validated timer lease on all five
+copies, equal clock samples, 0–2 reported ms copy interval, one omitted
+callback, three successful player-only private transactions. Rechecked
+the actual supplied PE SHA and disassembly, not only reconstructed
+sources: player allocation 0x442131 size 0xEFC, vtable assignment
+0x4BA2A9; camera 0x442185 size 0x2F4, vtable 0x4161EB, type 99
+0x416211 and CameraList attachment 0x416258; Venom allocation
+0x4E7DB0 size 0x468, vtable 0x4E969E, type 313 and BaddyList
+attachment 0x4E973B–0x4E9748. Linked-list layout next +0x20 and
+previous +0x34 at 0x460260. Reconstructed camera.h corroborates
+tripod +0xFC and mode +0x2A0. CBody::EveryFrame at 0x460ED0 reads
+current third tick minus last stamp +0x7C; bit 4 at +0x46 controls
+initialization. No whole-clock rewind planned in this trial.
+
+V13 discovers exactly one camera and Venom by walking the appropriate
+validated native lists in private copies, checking bounds, heap identity,
+type, vtable, backlinks, max 256 hops and uniqueness. Requires camera
+tracking player and unchanged camera mode; same block identity for
+all three actors; initialized actors with stamp ages 0–6. Plans
+15 scalar edits across the three actors, including three rebased
+last-update stamps (saved relative age under current third clock).
+Uses the V10 transaction preflight with bounded edit count and applies
+only to temporary private F4 image, never live objects. Timer lease
+must have been requested and both complete clock brackets equal.
+If grouped trial refuses, prior player-only trial remains available.
+Synthetic tests cover success, unrelated bytes unchanged, cyclic list,
+reused ID, changed camera target/mode, init flag, stale stamp and
+unsigned tick wrap. No external reference values, scripts, AI state,
+collision or pose buffers, time accumulators, allocator or audio
+resources restored. Camera and Venom identification, relative time
+and transaction composition are preparation only, NOT sufficient
+for real Catch Venom restoration. No new gameplay test requested
+solely for the milestone; keep draft PR unmerged.
+
+
+## V14: Venom-specific scripted command queue and countdown trial
+
+V13 unified and Windows x86 workflows completed successfully
+(47509436364, 47509436338); grouped actor discovery has not yet been
+field-tested. Re-examined the supplied 1,507,328-byte PE with objdump
+and verified SHA-256 0a11a49f3f63d4bb15650f322d654553fc47234b01885b852a058ff074689dea.
+The original L5A1_T.trg is 13,434 bytes, SHA-256
+148728a450eda9b95212c8842a13f3ad156eeadab5e0bd0b73e0d3c40f2445f5.
+
+Native CVenom behavior at 0x4E9B00 is more informative than the partial
+reconstruction in venom.cpp:
+* 0x4E9B23–31 adds CBody delta (+0x80) to elapsed (+0x350).
+* 0x4E9BCB reads +0x354; 0x4E9BE5–0x4E9C2F fetches 16-bit
+  delay/opcode through +0x358 (script cursor), compares elapsed, resets
+  elapsed and advances cursor. 0x4E9C3C sets +0x364 from a script word.
+* 0x4E99A5–0x4E99DD follows/frees command blocks from +0x35C:
+  opcode at +0, DWORD count at +4, next pointer in last DWORD.
+  0x4581A0 returns aligned allocations; 0x458210 deletes them.
+* 0x4E9C71–0x4E9CC6 creates 20-byte opcode-8 command, length 5,
+  node argument +8 and relative remaining time +0xC. Dispatch table
+  at 0x4EB464 sends opcode 8 to 0x4EA67A: subtracts current object
+  delta, sets +0x360 from node argument, frees command if expired.
+  0x4EC88A uses that node with Trig_GetPosition.
+* 0x60F768 is NOT established as the pursuit loss timer: 0x4EA4C0
+  and 0x407875 set 300, 0x463D40–0x463DD7 uses it for color modulation
+  and decreases by two. Do not restore it as a mission deadline.
+
+V14 extends the PRIVATE grouped plan only when both TRG allocations
+match, the 13,434-byte resource extent is identical, node count is
+344, script cursor is same/aligned/in bounds, phase bytes, state/
+substate and target/restart node fields match. Bounded queue walker
+validates real allocated blocks, no cycles, max 64 commands, 3–64
+DWORDs each, valid native dispatch IDs and exact length for opcode 8.
+Matching topology requires identical allocation IDs, sizes, offsets,
+opcode and count. Only elapsed and opcode-8 relative duration are
+added to grouped edits; any other command payload change refuses
+mission extension. No pointer copy, no command reconstruction.
+Plan count rolls back on refusal and V13 private trial still runs.
+Result codes in SAVESTATE-VENOM-SCRIPT: 0=accepted, 1=actor,
+2=resource, 3=phase, 4=invalid chain, 5=changed topology,
+6=unsupported payload change, 7=capacity. A successful result is
+not proof of full AI consistency. Test fixtures cover positive
+transaction, resource/cursor change, cycle, invalid length, reused
+ID, node change, negative duration and capacity rollback.
+
+No live restore or new setting; no need to test yet solely for this
+intermediate work. Unresolved are changed script phases, command
+recreation, complete animation/collision states, other resource
+lifetimes and mission-specific globals. Keep draft PR unmerged.
+
+
+## V15: pointer-free timed-command reconstruction preview
+
+V14 unified and Windows x86 CI passed (47510357907, 47510357906).
+Reverified original PE and L5A1_T.trg SHA-256 locally.
+Re-read dispatch table at 0x4EB464 and the native constructors:
+2=5 DWORDs (0x4E9F3B), 5=7 (0x4EA381), 6=5 (0x4EA40F),
+8=5 (0x4E9CAE), 10=6 (0x4E9FFD), 11=6 (0x4EA130),
+12=5 (0x4EA2B8), 13=3 (0x4E9DEA), 14=3 (0x4E9E5D),
+15=3 (0x4E9D1B). The 13/14 length uses EBP=3 in interpreter.
+Default dispatch IDs 3,4,7,9 are refused. Exact known lengths now
+checked. Opcode 6 handler 0x4EA5E5 subtracts current CBody delta from
+remaining +0xC, uses +8 as animation selector, and releases on expiry.
+Its constructor sign-extends 16-bit script arguments, adds current
+object delta to duration. Opcode 8 similarly controls target node.
+V14 same-phase timer plan now supports both, with conservative
+nonnegative argument and duration bounds. Opcode 12 handler at
+0x4EA9FC depends on actor's +0x390 path buffer and +0x394 index;
+it is not independently reconstructible just from five DWORDs.
+
+V15 encodes a validated saved queue into ordered scalar records
+(opcode, argument, remaining), only when every command is 6 or 8.
+A separate detached preview reconstructs the five-DWORD records,
+with one-based slot indices replacing native links, and verifies
+the entire sequence. Empty queue supported. No native addresses or
+old allocation IDs enter the logical records. Other opcodes cause
+an explicit unsupported result, never a partial serialization.
+No actual native allocations, game writes, or persistence. This is
+a private prototype of reconstruction independent of old links.
+Both saved and current private images are inspected after V9
+same-epoch diff, before grouped actor checks. Log
+SAVESTATE-VENOM-QUEUE includes counts, opcode bitmasks, detached
+rebuild result and status (0=accepted, 1=actor, 2=chain,
+3=unsupported, 4=argument, 5=preview verification).
+Even if V13 group refuses, the queue evidence is available.
+Synthetic tests cover two commands, an empty current queue,
+logical reconstruction of saved order, corrupt link, unknown
+semantics, invalid argument and exact-size rejection. A native
+allocator adapter and coherent mission restoration remain undone.
+
+Next: validate consolidated V15 in a short existing-level field test
+after CI. V13/V14 have not yet been field-tested; these observations
+are needed before selecting additional command schemas or attempting
+native reconstruction. Do not request reaching the apartment yet.
