@@ -177,3 +177,66 @@ full actor/mission state and actual live restore still outstanding.
 F4 trial log reports only counts, no private pointer values. Do not
 request another field test until there is a specific decision it can
 resolve. Keep the existing draft PR unmerged.
+
+
+## V11: opt-in native timer callback exclusion, capture only
+
+V10 unified workflow 47436107221 completed successfully, including
+the native Windows synthetic job. An independent Windows workflow
+was not returned by the later commit-run lookup.
+
+Actual supplied retail PE SHA-256 verified locally:
+0a11a49f3f63d4bb15650f322d654553fc47234b01885b852a058ff074689dea.
+Disassembly and raw-byte scan show exactly one immediate occurrence of
+0x511130 in .text at 0x51109A. 0x511094 assigns that address to
+0xADB4A8, 0x5110CC calls the verified WINMM timeSetEvent import at
+0x53B1D8, then stores its ID at 0xADB498. 0x511130 uses stdcall five
+arguments (RET 0x14). It advances timer-info +0xC, the double phase at
+0xADB440 and increment at 0xADB4D0; 0xADB4D8 is native pause. The only
+direct CALL to 0x4E5CF0 found in the disassembly is 0x5111A1 inside
+that callback (this does not rule out indirect calls). At 0x515BA4,
+the native timer initializes before 0x515BAD initializes DirectDraw.
+The ordinary core init at first DirectDrawCreateEx is therefore too
+late to safely replace a registered callback.
+
+V11 is a deliberate opt-in exception to the inert unified DLL attach
+policy: the verified launcher supplies a child-only environment marker
+only when [Debug] Log=1, FPSTimingTrace=1, SaveStateTimerGate=1. The
+new INI setting defaults to 0; it is not inserted into user INIs.
+The launcher restores its original environment on success/failure.
+The minimal attach handler checks three exact 32-byte signatures and
+zero native timer ID and callback pointer. It changes only the
+four-byte immediate operand before registration; it performs no
+file I/O, logging, loading libraries, spawning threads or waits.
+Legacy mode and ordinary default startup are unchanged. The native
+callback is not replaced after registration. This early path has not
+yet been field-tested; the normal static import keeps fix.dll loaded
+for the process lifetime.
+
+The gate uses interlocked CAS: nonnegative state counts active
+callbacks; -1 exclusively owns a private-copy operation. Callback
+entry while exclusive omits that timer notification, explicitly
+pausing native time for that notification. No waiting, no catch-up
+replay, no timer-counter writes. Outside capture every accepted
+callback invokes original exactly once. Acquisition fails immediately
+if a callback is active. Only the bounded copy and double metadata
+read are performed inside the lease; allocation, logging, hashing,
+inventory and private-restore transactions are outside it.
+If enabled but registration or lease is unavailable, the capture
+is refused instead of falling back silently. Clock image now also
+includes raw accumulator, interval, timer info and native pause flag.
+Under lease, differing complete clock samples refuse the copy.
+Cumulative omitted callback count is logged; capture operations may
+therefore perturb timing and must not be used as evidence for the
+30 FPS timing defect. No claim that all external workers are excluded.
+
+The exact portable lease implementation and pthread stress test were
+compiled locally with GCC -std=c99 -O2 -Wall -Wextra -Werror -pthread.
+Sequential tests and 300,000 callback / 100,000 exclusive attempts
+passed. Added CI portable test and static integration contracts.
+Real Windows/Wine early-attach and capture validation still pending.
+No live restore, no persistent snapshots, no changed timer values.
+F4 remains the V10 private trial; no field test requested until the
+single V11 build is checked. Full restoration still requires
+resource lifetime, typed object state, camera/scripts and clock
+reconciliation. Do not equate timer exclusion with a complete save state.

@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=10' in h
+    assert 'trace_version=11' in h
 
 
 
@@ -119,7 +119,7 @@ def test_v8_native_boundary_preserves_original_calls_and_never_restores_data():
     execute=m.split("static void spider_state_execute(",1)[1].split("typedef void (__cdecl *SpiderStateNativeCall)",1)[0]
     assert "VirtualProtect(" not in execute
     assert "WriteProcessMemory(" not in execute
-    assert "cleanup_epoch!=InterlockedCompareExchange" in execute
+    assert "cleanup_epoch==InterlockedCompareExchange" in m
 
 
 def test_v9_inventory_does_not_infer_lifetime_across_cleanup():
@@ -144,3 +144,34 @@ def test_v10_private_restore_trial_does_not_target_live_game():
     assert "x!=y || a.off!=b.off || a.id!=b.id || a.size!=b.size" in a
     assert "memcpy(scratch+p->off,p->expected,p->len)" in a
     assert "WriteProcessMemory(" not in a and "VirtualProtect(" not in a
+
+
+def test_v11_timer_lease_is_explicit_and_never_redirects_running_timer():
+    native=(ROOT/"savestate_timer_native.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    launcher=(ROOT/"installer/spiderman2k1fix_installer.c").read_text()
+    core=(ROOT/"spiderman2k1fix.c").read_text()
+    callback=native.split("static void CALLBACK spider_state_timer_callback(",1)[1].split("static inline void spider_state_timer_early_attach(",1)[0]
+    assert callback.count("spider_state_timer_original(id,msg,user,one,two);")==1
+    assert "spider_timer_callback_begin" in callback and "spider_timer_callback_end" in callback
+    for forbidden in ("Sleep(", "WaitFor", "fps_timing_log(", "HeapAlloc(", "LoadLibrary"):
+        assert forbidden not in callback
+    assert "0x51109au" in native
+    assert "fps_timing_sig(0x51108eu" in native
+    assert "fps_timing_sig(0x511130u" in native
+    assert "fps_timing_sig(0x5110bcu" in native
+    assert "|| timer_id ||" in native and "|| registered)return;" in native
+    assert "spider_state_timer_early_attach();" in core.split("BOOL WINAPI DllMain(",1)[1]
+    assert 'GetPrivateProfileIntW(L"Debug",L"SaveStateTimerGate",0,first_ini)==1' in launcher
+    assert launcher.index('state_gate_changed=1;') < launcher.index('CreateProcessW(path,cmd,NULL,NULL,FALSE,CREATE_SUSPENDED')
+    assert 'had_state_gate?old_state_gate:NULL' in launcher
+    for addr in ("0xadb498u","0xadb440u","0xadb4d0u","0xadb4d8u"):
+        assert "fps_timing_read("+addr in m
+    helper=m.split("static int spider_state_take_image(",1)[1].split("static void spider_state_execute(",1)[0]
+    assert helper.index("spider_timer_capture_begin(") < helper.index("fps_timing_read(before.bounds[0],candidate,bytes)") < helper.index("spider_timer_capture_end(")
+    assert helper.index("spider_timer_capture_end(") < helper.index("snprintf(line,")
+    for forbidden in ("HeapAlloc(", "spider_state_hash(", "spider_state_diff(", "Sleep(", "WriteProcessMemory("):
+        assert forbidden not in helper
+    assert "callbacks_omitted_total" in helper
+    assert "other workers not excluded" in helper
+    assert "if(leased && (!clock_equal || !release_ok))ok=0;" in helper

@@ -1603,12 +1603,15 @@ static int launch_unified_game(int verify_exe) {
   wchar_t runtime_log[SPIDER_INSTALLER_PATH],first_ini[SPIDER_INSTALLER_PATH];
   wchar_t old_launcher[SPIDER_INSTALLER_PATH];
   wchar_t old_compat[SPIDER_INSTALLER_PATH],child_compat[SPIDER_INSTALLER_PATH];
+  wchar_t old_state_gate[SPIDER_INSTALLER_PATH];
   STARTUPINFOW si;PROCESS_INFORMATION pi;
   WIN32_FILE_ATTRIBUTE_DATA log_before;
   DWORD exit_code=1,old_len=0,previous_last_error=0,compat_len=0;
   int had_launcher=0,had_prior_log=0,launched=0,ok=0;
   int had_compat=0,compat_changed=0;
   int first_run_auto_log=0;
+  int had_state_gate=0,state_gate_changed=0;
+  DWORD state_gate_len=0;
   (void)verify_exe; /* Authenticated game EXE is always mandatory in unified mode. */
   if(!combine(path,SPIDER_INSTALLER_PATH,game_dir,L"SpideyPC.exe") ||
      !combine(runtime_log,SPIDER_INSTALLER_PATH,launcher_dir,
@@ -1694,6 +1697,22 @@ static int launch_unified_game(int verify_exe) {
     }
     message(L"FIRST-RUN-LOG: first game session; diagnostic log automatic, subsequent sessions use user INI Log value");
   }
+  /* Experimental timer lease: explicitly opt in, only in the authenticated
+   * unified child. Overwrite inherited values even when disabled. */
+  SetLastError(ERROR_SUCCESS);
+  state_gate_len=GetEnvironmentVariableW(L"SPIDERMAN2K1FIX_STATE_TIMER_GATE",
+                                        old_state_gate,SPIDER_INSTALLER_PATH);
+  previous_last_error=GetLastError();
+  if(state_gate_len>=SPIDER_INSTALLER_PATH)goto restore_environment;
+  had_state_gate=state_gate_len>0 || previous_last_error!=ERROR_ENVVAR_NOT_FOUND;
+  if(!state_gate_len)old_state_gate[0]=0;
+  if(!SetEnvironmentVariableW(L"SPIDERMAN2K1FIX_STATE_TIMER_GATE",
+        GetPrivateProfileIntW(L"Debug",L"Log",0,first_ini)==1 &&
+        GetPrivateProfileIntW(L"Debug",L"FPSTimingTrace",0,first_ini)==1 &&
+        GetPrivateProfileIntW(L"Debug",L"SaveStateTimerGate",0,first_ini)==1?L"1":L"0")){
+    message(L"UNIFIED: could not set child timer experiment marker");goto restore_environment;
+  }
+  state_gate_changed=1;
   /* The first resumed game instruction may only see a fully prepared in-
    * memory import alias plus exact signature-gated No-CD patch. */
   if(!CreateProcessW(path,cmd,NULL,NULL,FALSE,CREATE_SUSPENDED,
@@ -1703,6 +1722,11 @@ static int launch_unified_game(int verify_exe) {
     goto restore_environment;
   }
   launched=1;
+  if(state_gate_changed){
+    if(SetEnvironmentVariableW(L"SPIDERMAN2K1FIX_STATE_TIMER_GATE",had_state_gate?old_state_gate:NULL))
+      state_gate_changed=0;
+    else message(L"UNIFIED: warning cannot restore parent timer experiment marker");
+  }
   /* The child inherited its environment at CreateProcessW. Do NOT leave a
    * modified __COMPAT_LAYER active in the long-lived parent launcher. */
   if(compat_changed) {
@@ -1748,6 +1772,8 @@ static int launch_unified_game(int verify_exe) {
   if(pi.hThread)CloseHandle(pi.hThread);
   if(pi.hProcess)CloseHandle(pi.hProcess);
  restore_environment:
+  if(state_gate_changed)
+    SetEnvironmentVariableW(L"SPIDERMAN2K1FIX_STATE_TIMER_GATE",had_state_gate?old_state_gate:NULL);
   if(compat_changed)
     SetEnvironmentVariableW(L"__COMPAT_LAYER",had_compat?old_compat:NULL);
   if(had_launcher)

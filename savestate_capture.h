@@ -14,8 +14,8 @@ typedef struct SpiderStateGlobals {
     uint32_t command_head,restart,rng[3];
 } SpiderStateGlobals;
 typedef struct SpiderStateClock {
-    uint32_t ticks[3];
-    BYTE callback_active;
+    uint32_t ticks[3],timer_info[4],native_paused;
+    BYTE phase[8],increment[8],callback_active;
 } SpiderStateClock;
 static int spider_state_globals(SpiderStateGlobals *g){
     memset(g,0,sizeof(*g));
@@ -31,6 +31,10 @@ static int spider_state_clock(SpiderStateClock *c){
     memset(c,0,sizeof(*c));
     if(!fps_timing_read(0x6b4cb8u,&before,1) ||
        !fps_timing_read(0x6b4ca0u,c->ticks,sizeof(c->ticks)) ||
+       !fps_timing_read(0xadb498u,c->timer_info,sizeof(c->timer_info)) ||
+       !fps_timing_read(0xadb440u,c->phase,sizeof(c->phase)) ||
+       !fps_timing_read(0xadb4d0u,c->increment,sizeof(c->increment)) ||
+       !fps_timing_read(0xadb4d8u,&c->native_paused,4) ||
        !fps_timing_read(0x6b4cb8u,&c->callback_active,1))return 0;
     c->callback_active|=before;
     return 1;
@@ -86,12 +90,59 @@ static LONG spider_state_request_epoch;
 static SpiderFPSTimingSample spider_state_request_sample;
 static int spider_state_hooks_attempted,spider_state_hooks_active;
 
+/* Copy both arena and associated metadata with optional exclusion of the
+ * native multimedia callback. Heap allocation, logging, hashing, free-list
+ * walks and all private restore work remain outside the lease. A lease is
+ * not proof that other external resource workers are quiescent. */
+static int spider_state_take_image(SpiderStateMeta before,SpiderStateGlobals globals_before,
+                                  BYTE *candidate,uint32_t bytes,LONG cleanup_epoch,
+                                  SpiderStateClock *out_before,SpiderStateClock *out_after){
+    SpiderStateMeta after;
+    SpiderStateGlobals globals_after;
+    SpiderStateClock clock_before={0},clock_after={0};
+    int leased=0,ok,clock_equal,release_ok=1;
+    DWORD began=GetTickCount();
+    char line[256];
+    if(spider_state_timer_requested){
+        if(!spider_state_timer_ready()){
+            fps_timing_log("SAVESTATE-TIMER: lease unavailable; copy refused");
+            return 0;
+        }
+        if(!spider_timer_capture_begin(&spider_state_timer_gate)){
+            fps_timing_log("SAVESTATE-TIMER: callback active; copy refused; previous capture retained");
+            return 0;
+        }
+        leased=1;
+    }
+    ok=spider_state_meta(&after) && !memcmp(&before,&after,sizeof(before)) &&
+        spider_state_globals(&globals_after) &&
+        !memcmp(&globals_before,&globals_after,sizeof(globals_before)) &&
+        spider_state_clock(&clock_before) &&
+        fps_timing_read(before.bounds[0],candidate,bytes) &&
+        spider_state_clock(&clock_after) &&
+        spider_state_globals(&globals_after) &&
+        !memcmp(&globals_before,&globals_after,sizeof(globals_before)) &&
+        spider_state_meta(&after) && !memcmp(&before,&after,sizeof(before)) &&
+        cleanup_epoch==InterlockedCompareExchange(&spider_state_cleanup_epoch,0,0);
+    clock_equal=ok && !memcmp(&clock_before,&clock_after,sizeof(clock_before)) &&
+        !clock_before.callback_active && !clock_after.callback_active;
+    if(leased)release_ok=spider_timer_capture_end(&spider_state_timer_gate);
+    if(leased && (!clock_equal || !release_ok))ok=0;
+    *out_before=clock_before;*out_after=clock_after;
+    snprintf(line,sizeof(line),"SAVESTATE-TIMER: lease=%d clock_equal=%d copy_ok=%d elapsed_ms=%lu callbacks_entered=%u callbacks_omitted_total=%u; other workers not excluded",
+        leased,clock_equal,ok,(unsigned long)(GetTickCount()-began),
+        (unsigned)spider_timer_load(&spider_state_timer_gate.entered),
+        (unsigned)spider_timer_load(&spider_state_timer_gate.skipped));
+    fps_timing_log(line);
+    return ok;
+}
+
 static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,LONG cleanup_epoch){
     unsigned free_count[2];
     SpiderStateInventory inv;
     SpiderStateDiff diff;
-    SpiderStateMeta before,after;
-    SpiderStateGlobals globals_before,globals_after;
+    SpiderStateMeta before;
+    SpiderStateGlobals globals_before;
     SpiderStateClock clock_before,clock_after;
     BYTE *candidate;
     uint32_t bytes;
@@ -104,13 +155,7 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
         bytes=before.bounds[3]-before.bounds[0];
         candidate=(BYTE*)HeapAlloc(GetProcessHeap(),0,bytes);
         if(!candidate){fps_timing_log("SAVESTATE-CAPTURE: allocation failed; previous capture retained");return;}
-        if(!spider_state_clock(&clock_before) ||
-           !fps_timing_read(before.bounds[0],candidate,bytes) ||
-           !spider_state_clock(&clock_after) ||
-           !spider_state_globals(&globals_after) ||
-           memcmp(&globals_before,&globals_after,sizeof(globals_before)) ||
-           !spider_state_meta(&after) || memcmp(&before,&after,sizeof(before)) ||
-           cleanup_epoch!=InterlockedCompareExchange(&spider_state_cleanup_epoch,0,0) ||
+        if(!spider_state_take_image(before,globals_before,candidate,bytes,cleanup_epoch,&clock_before,&clock_after) ||
            !spider_state_free_lists(&before,candidate,bytes,free_count)){
             HeapFree(GetProcessHeap(),0,candidate);
             fps_timing_log("SAVESTATE-CAPTURE: refused unstable metadata or invalid free list; previous capture retained");
@@ -136,7 +181,7 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                 s->flip,inv.allocated,(unsigned)inv.allocated_bytes,inv.free_blocks[0],inv.free_blocks[1]);
             fps_timing_log(line);
         }else fps_timing_log("SAVESTATE-INVENTORY: physical walk refused; capture retained for diagnosis only");
-        snprintf(line,sizeof(line),"SAVESTATE-GLOBALS: flip=%ld bytes=%u observed_epoch=%u cleanup_epoch=%ld integrity=%08lX clock_delta=%u,%u,%u callback_seen=%u; not atomic",
+        snprintf(line,sizeof(line),"SAVESTATE-GLOBALS: flip=%ld bytes=%u observed_epoch=%u cleanup_epoch=%ld integrity=%08lX clock_delta=%u,%u,%u callback_seen=%u; not atomic across all workers",
             s->flip,(unsigned)sizeof(globals_before),(unsigned)spider_state_epoch,(long)cleanup_epoch,
             (unsigned long)spider_state_capture.globals_hash,
             (unsigned)(clock_after.ticks[0]-clock_before.ticks[0]),
@@ -176,9 +221,7 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
         bytes=before.bounds[3]-before.bounds[0];
         candidate=(BYTE*)HeapAlloc(GetProcessHeap(),0,bytes);
         if(!candidate){fps_timing_log("SAVESTATE-DIFF: allocation failed");return;}
-        if(!fps_timing_read(before.bounds[0],candidate,bytes) ||
-           !spider_state_meta(&after) || memcmp(&before,&after,sizeof(before)) ||
-           cleanup_epoch!=InterlockedCompareExchange(&spider_state_cleanup_epoch,0,0) ||
+        if(!spider_state_take_image(before,globals_before,candidate,bytes,cleanup_epoch,&clock_before,&clock_after) ||
            spider_state_hash(spider_state_capture.data,spider_state_capture.bytes)!=spider_state_capture.hash ||
            !spider_state_diff(&spider_state_capture.meta,spider_state_capture.data,
                               &before,candidate,bytes,&diff)){

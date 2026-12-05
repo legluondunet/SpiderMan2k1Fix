@@ -6357,7 +6357,9 @@ BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID reserved) {
 #else
     /* Unified import-alias mode: the launcher loads fix.dll before the
      * original game starts. All expensive initialization happens on the
-     * first DirectDrawCreateEx call AFTER loader lock, not in DllMain. */
+     * first DirectDrawCreateEx call AFTER loader lock. The sole optional
+     * exception is the tiny, pre-registration timer signature gate. */
+    spider_state_timer_early_attach();
 #endif
   }
   return TRUE;

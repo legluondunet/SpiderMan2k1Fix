@@ -27,6 +27,8 @@ static int fps_timing_sig(uintptr_t address,const BYTE *bytes,SIZE_T length) {
       && !memcmp(found,bytes,length);
 }
 
+#include "savestate_timer_native.h"
+
 static void SpiderFPSTiming_Init(int enabled,void (*logger)(const char *)) {
     static const BYTE level_copy[]={
         0x8d,0x0c,0x80,0x6a,0x09,0x68,0x5c,0x28,0x68,0x00,
@@ -51,7 +53,8 @@ static void SpiderFPSTiming_Init(int enabled,void (*logger)(const char *)) {
         return;
     }
     fps_timing_log=logger;fps_timing_enabled=1;
-    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=10; F7 expected release / F8 control regained; F3 inventory / F4 private restore trial; no live restore");
+    spider_state_timer_report_startup();
+    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=11; F7 expected release / F8 control regained; F3/F4 private capture; optional timer lease; no live restore");
 }
 
 typedef struct SpiderFPSTimingSample {

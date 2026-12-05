@@ -15,3 +15,15 @@ def test_native_arena_validator(tmp_path):
     subprocess.run([cc,"-std=c99","-Wall","-Wextra","-Werror","-I",str(ROOT),
                     str(ROOT/"ChatGPT/tests/savestate_arena_test.c"),"-o",str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
+
+
+def test_native_timer_lease(tmp_path):
+    cc=shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        pytest.skip("No host C compiler")
+    exe=tmp_path/("timer-lease.exe" if os.name=="nt" else "timer-lease")
+    flags=[] if os.name=="nt" else ["-pthread"]
+    subprocess.run([cc,"-std=c99","-O2","-Wall","-Wextra","-Werror",*flags,
+                    "-I",str(ROOT),str(ROOT/"ChatGPT/tests/savestate_timer_lease_test.c"),
+                    "-o",str(exe)],check=True)
+    subprocess.run([str(exe)],check=True)
