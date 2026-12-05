@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=11' in h
+    assert 'trace_version=12' in h
 
 
 
@@ -175,3 +175,18 @@ def test_v11_timer_lease_is_explicit_and_never_redirects_running_timer():
     assert "callbacks_omitted_total" in helper
     assert "other workers not excluded" in helper
     assert "if(leased && (!clock_equal || !release_ok))ok=0;" in helper
+
+
+def test_v12_explicit_timer_activation_and_ini_validation():
+    ini=(ROOT/"ini_validation.h").read_text()
+    native=(ROOT/"savestate_timer_native.h").read_text()
+    core=(ROOT/"spiderman2k1fix.c").read_text()
+    launcher=(ROOT/"installer/spiderman2k1fix_installer.c").read_text()
+    assert '"FPSTimingTrace","SaveStateTimerGate"' in ini
+    assert 'GetPrivateProfileIntA("Debug","SaveStateTimerGate",0,escape_ini)==1' in core
+    assert "launcher opt-in=%d" in launcher
+    report=native.split("static void spider_state_timer_report_startup(",1)[1]
+    assert "if(ini_requested)spider_state_timer_requested=1;" in report
+    assert "startup ini_requested=%d early_requested=%d installed=%d ready=%d" in report
+    assert "if(spider_state_timer_requested)" not in report
+    assert "VirtualProtect(" not in report

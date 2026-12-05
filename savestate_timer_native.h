@@ -73,10 +73,17 @@ static int spider_state_timer_ready(void){
         registered==(uint32_t)(uintptr_t)spider_state_timer_callback &&
         spider_timer_load(&spider_state_timer_gate.entered)!=0;
 }
-static void spider_state_timer_report_startup(void){
-    if(spider_state_timer_requested)
-        fps_timing_log(spider_state_timer_ready()?
-          "SAVESTATE-TIMER: early callback lease active; capture-only; notifications may be omitted":
-          "SAVESTATE-TIMER: requested lease unavailable; guarded captures will be refused");
+/* Compare launcher/attach intent against the validated runtime INI.
+ * A request from either side forbids silent fallback to an unleased
+ * copy. Startup reporting is observational; never install a late hook. */
+static void spider_state_timer_report_startup(int ini_requested){
+    char line[256];
+    int early_requested=spider_state_timer_requested;
+    if(ini_requested)spider_state_timer_requested=1;
+    snprintf(line,sizeof(line),
+        "SAVESTATE-TIMER: startup ini_requested=%d early_requested=%d installed=%d ready=%d; %s",
+        ini_requested,early_requested,spider_state_timer_installed,spider_state_timer_ready(),
+        spider_state_timer_requested?"guarded copies require active lease":"unleased diagnostic copies only");
+    fps_timing_log(line);
 }
 #endif

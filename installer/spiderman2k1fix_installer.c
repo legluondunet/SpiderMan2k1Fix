@@ -1610,7 +1610,7 @@ static int launch_unified_game(int verify_exe) {
   int had_launcher=0,had_prior_log=0,launched=0,ok=0;
   int had_compat=0,compat_changed=0;
   int first_run_auto_log=0;
-  int had_state_gate=0,state_gate_changed=0;
+  int had_state_gate=0,state_gate_changed=0,state_gate_enabled=0;
   DWORD state_gate_len=0;
   (void)verify_exe; /* Authenticated game EXE is always mandatory in unified mode. */
   if(!combine(path,SPIDER_INSTALLER_PATH,game_dir,L"SpideyPC.exe") ||
@@ -1706,10 +1706,11 @@ static int launch_unified_game(int verify_exe) {
   if(state_gate_len>=SPIDER_INSTALLER_PATH)goto restore_environment;
   had_state_gate=state_gate_len>0 || previous_last_error!=ERROR_ENVVAR_NOT_FOUND;
   if(!state_gate_len)old_state_gate[0]=0;
-  if(!SetEnvironmentVariableW(L"SPIDERMAN2K1FIX_STATE_TIMER_GATE",
-        GetPrivateProfileIntW(L"Debug",L"Log",0,first_ini)==1 &&
+  state_gate_enabled=GetPrivateProfileIntW(L"Debug",L"Log",0,first_ini)==1 &&
         GetPrivateProfileIntW(L"Debug",L"FPSTimingTrace",0,first_ini)==1 &&
-        GetPrivateProfileIntW(L"Debug",L"SaveStateTimerGate",0,first_ini)==1?L"1":L"0")){
+        GetPrivateProfileIntW(L"Debug",L"SaveStateTimerGate",0,first_ini)==1;
+  message(L"SAVESTATE-TIMER: launcher opt-in=%d (requires Log=1, FPSTimingTrace=1, SaveStateTimerGate=1)",state_gate_enabled);
+  if(!SetEnvironmentVariableW(L"SPIDERMAN2K1FIX_STATE_TIMER_GATE",state_gate_enabled?L"1":L"0")){
     message(L"UNIFIED: could not set child timer experiment marker");goto restore_environment;
   }
   state_gate_changed=1;

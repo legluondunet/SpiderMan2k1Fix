@@ -240,3 +240,27 @@ F4 remains the V10 private trial; no field test requested until the
 single V11 build is checked. Full restoration still requires
 resource lifetime, typed object state, camera/scripts and clock
 reconciliation. Do not equate timer exclusion with a complete save state.
+
+
+## V12: clarify timer opt-in and recognize INI option
+
+V11 Wine 11.19 field log 20261205-084644 (runtime 2.0.0-79cb6de,
+30 FPS) confirmed native boundary installed, F3 at request Flip 2244
+with 7,208,960 bytes, 1115 allocated blocks and 4,753,004 allocated
+bytes; F4 at 2304 same epoch, integrity good, 1087 retained,
+29 changed payload, 17 resized/reused, 11 removed, 54 added.
+Private CPlayer transaction passed, 5 ranges, 2 changed. Both copies
+report lease=0 and zero callbacks entered; no timer startup status.
+This establishes inventory and private transaction, not live restore
+or timer exclusion. The log does not establish why opt-in was absent.
+Source review found SaveStateTimerGate missing from the INI whitelist
+(unknown keys normally kept on disk); do not claim that omission
+caused the disabled lease. V12 recognizes the existing manual
+boolean and logs launcher effective opt-in plus runtime INI intent,
+early attach intent, installation and readiness. Any runtime opt-in
+without an early lease now refuses a copy rather than silently
+falling back; no late patch. No change to native callback hook,
+timing values, or actual game data. One diagnostic build only;
+same short field test with [Debug] Log=1, FPSTimingTrace=1,
+SaveStateTimerGate=1 in root INI beside launcher. If needed collect
+launcher log as well. F4 remains private.
