@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=14' in h
+    assert 'trace_version=15' in h
 
 
 
@@ -224,3 +224,20 @@ def test_v14_venom_script_trial_is_phase_limited():
     assert m.index("spider_state_extend_venom_plan(") < m.index("spider_state_apply_edits(candidate,bytes,actors.edits")
     assert "phase-limited private plan only" in m
     assert "WriteProcessMemory(" not in a and "VirtualProtect(" not in a
+
+
+def test_v15_logical_venom_queue_rebuild_is_detached():
+    a=(ROOT/"savestate_venom_logical.h").read_text()
+    script=(ROOT/"savestate_venom_script.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "words!=spider_state_venom_command_words(op)" in script
+    assert "old.opcode[i]==6u || old.opcode[i]==8u" in script
+    assert "if(op!=6u && op!=8u)return SPIDER_LOGICAL_UNSUPPORTED;" in a
+    assert "out->words[i][4]=i+1u<q->count?i+2u:0u;" in a
+    assert "memset(out,0,sizeof(*out));" in a
+    assert "q->count>SPIDER_STATE_VENOM_COMMAND_MAX" in a
+    assert "spider_state_venom_check_preview(&q,&p)" in a
+    assert "saved_opcodes=%04X" in m and "current_opcodes=%04X" in m
+    assert m.index("old_queue_rc=spider_state_venom_preview(") < m.index("spider_state_plan_actors(&spider_state_capture.meta")
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "0x4581a0u", "0x458210u"):
+        assert forbidden not in a

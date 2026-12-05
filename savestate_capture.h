@@ -1,6 +1,6 @@
 #ifndef SPIDER_SAVESTATE_CAPTURE_H
 #define SPIDER_SAVESTATE_CAPTURE_H
-#include "savestate_venom_script.h"
+#include "savestate_venom_logical.h"
 /* #192 same-process arena capture only. No restoration: external
  * resources and a safe simulation boundary must be established first.
  * Private heap bytes are never written to disk or logged. */
@@ -233,9 +233,22 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
             {
                 SpiderStatePlayerPlan plan;
                 SpiderStateActorPlan actors;
+                SpiderStateVenomLogicalReport old_queue,new_queue;
+                SpiderStateVenomLogicalResult old_queue_rc,new_queue_rc;
                 unsigned changed_fields=0,commands=0,command_timers=0;
                 SpiderStateVenomResult mission_result=SPIDER_VENOM_ACTOR;
                 int group_ok=0;
+                /* Inspect the complete saved and current command queues
+                 * even if the actor-group plan is later refused. Both
+                 * arenas already passed the same-epoch diff validation.
+                 * The detached preview never touches native links. */
+                old_queue_rc=spider_state_venom_preview(&spider_state_capture.meta,
+                    spider_state_capture.data,bytes,&old_queue);
+                new_queue_rc=spider_state_venom_preview(&before,candidate,bytes,&new_queue);
+                snprintf(line,sizeof(line),"SAVESTATE-VENOM-QUEUE: flip=%ld saved_result=%u saved_count=%u saved_opcodes=%04X saved_rebuilt=%u current_result=%u current_count=%u current_opcodes=%04X current_rebuilt=%u; detached preview only",
+                    s->flip,(unsigned)old_queue_rc,old_queue.count,(unsigned)old_queue.opcode_mask,old_queue.rebuilt,
+                    (unsigned)new_queue_rc,new_queue.count,(unsigned)new_queue.opcode_mask,new_queue.rebuilt);
+                fps_timing_log(line);
                 /* Both copies were taken with the opt-in timer lease.
                  * If any actor or stamp is ambiguous, keep the old
                  * player-only private trial as a diagnostic fallback. */

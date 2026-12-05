@@ -352,3 +352,48 @@ No live restore or new setting; no need to test yet solely for this
 intermediate work. Unresolved are changed script phases, command
 recreation, complete animation/collision states, other resource
 lifetimes and mission-specific globals. Keep draft PR unmerged.
+
+
+## V15: pointer-free timed-command reconstruction preview
+
+V14 unified and Windows x86 CI passed (47510357907, 47510357906).
+Reverified original PE and L5A1_T.trg SHA-256 locally.
+Re-read dispatch table at 0x4EB464 and the native constructors:
+2=5 DWORDs (0x4E9F3B), 5=7 (0x4EA381), 6=5 (0x4EA40F),
+8=5 (0x4E9CAE), 10=6 (0x4E9FFD), 11=6 (0x4EA130),
+12=5 (0x4EA2B8), 13=3 (0x4E9DEA), 14=3 (0x4E9E5D),
+15=3 (0x4E9D1B). The 13/14 length uses EBP=3 in interpreter.
+Default dispatch IDs 3,4,7,9 are refused. Exact known lengths now
+checked. Opcode 6 handler 0x4EA5E5 subtracts current CBody delta from
+remaining +0xC, uses +8 as animation selector, and releases on expiry.
+Its constructor sign-extends 16-bit script arguments, adds current
+object delta to duration. Opcode 8 similarly controls target node.
+V14 same-phase timer plan now supports both, with conservative
+nonnegative argument and duration bounds. Opcode 12 handler at
+0x4EA9FC depends on actor's +0x390 path buffer and +0x394 index;
+it is not independently reconstructible just from five DWORDs.
+
+V15 encodes a validated saved queue into ordered scalar records
+(opcode, argument, remaining), only when every command is 6 or 8.
+A separate detached preview reconstructs the five-DWORD records,
+with one-based slot indices replacing native links, and verifies
+the entire sequence. Empty queue supported. No native addresses or
+old allocation IDs enter the logical records. Other opcodes cause
+an explicit unsupported result, never a partial serialization.
+No actual native allocations, game writes, or persistence. This is
+a private prototype of reconstruction independent of old links.
+Both saved and current private images are inspected after V9
+same-epoch diff, before grouped actor checks. Log
+SAVESTATE-VENOM-QUEUE includes counts, opcode bitmasks, detached
+rebuild result and status (0=accepted, 1=actor, 2=chain,
+3=unsupported, 4=argument, 5=preview verification).
+Even if V13 group refuses, the queue evidence is available.
+Synthetic tests cover two commands, an empty current queue,
+logical reconstruction of saved order, corrupt link, unknown
+semantics, invalid argument and exact-size rejection. A native
+allocator adapter and coherent mission restoration remain undone.
+
+Next: validate consolidated V15 in a short existing-level field test
+after CI. V13/V14 have not yet been field-tested; these observations
+are needed before selecting additional command schemas or attempting
+native reconstruction. Do not request reaching the apartment yet.

@@ -18,6 +18,22 @@ typedef enum SpiderStateVenomResult {
     SPIDER_VENOM_PAYLOAD,SPIDER_VENOM_CAPACITY
 } SpiderStateVenomResult;
 
+/* Exact lengths from constructors in 0x4E9C71..0x4EA427.
+ * Unsupported/default dispatch entries have no accepted layout. */
+static unsigned spider_state_venom_command_words(uint32_t op){
+    switch(op){
+    case 2u: case 6u: case 8u: case 12u:return 5u;
+    case 5u:return 7u;
+    case 10u: case 11u:return 6u;
+    case 13u: case 14u: case 15u:return 3u;
+    default:return 0u;
+    }
+}
+static int spider_state_venom_timed_args(uint32_t op,uint32_t arg,uint32_t remaining,uint32_t nodes){
+    return remaining<=0x7fffffffu &&
+        ((op==6u && arg<=0x7fffu) || (op==8u && arg<nodes));
+}
+
 /* 0x4EA444-0x4EA452 dispatches command IDs 2..15; default entries
  * 3,4,7,9 point to the assertion path. 0x4E99A5 reads length at +4,
  * then follows the last DWORD. 0x4E99DD releases with aligned delete.
@@ -36,8 +52,7 @@ static int spider_state_venom_commands(const SpiderStateMeta *m,const uint8_t *d
             if(out->nodes[k].block.off==b.off)return 0;
         op=spider_state_le32(data+off);
         words=spider_state_le32(data+off+4u);
-        if(op<2u || op>15u || op==3u || op==4u || op==7u || op==9u ||
-           words<3u || words>64u || (op==8u && words!=5u))return 0;
+        if(words<3u || words>64u || words!=spider_state_venom_command_words(op))return 0;
         bytes=words*4u;
         if(!spider_state_block_at(m,data,n,p,bytes,&b,&off))return 0;
         out->nodes[i].block=b;out->nodes[i].off=off;
@@ -53,7 +68,9 @@ static int spider_state_venom_commands(const SpiderStateMeta *m,const uint8_t *d
  * compares elapsed, resets it and advances that cursor. 0x4E9CAA
  * constructs command 8, five DWORDs: opcode,length,node,remaining,next.
  * 0x4EA67A subtracts delta from remaining, sets actor +0x360 from
- * the node, or removes the command when expired. 0x4EC88A consumes
+ * the node, or removes the command when expired. Opcode 6 at
+ * 0x4EA5E5 similarly decrements a duration and selects an animation.
+ * 0x4EC88A consumes
  * +0x360 via Trig_GetPosition. Only elapsed and remaining durations
  * are edited; script pointer, current phase, flags and nodes must
  * already agree. All other command bytes must agree, not be copied.
@@ -108,14 +125,15 @@ static SpiderStateVenomResult spider_state_extend_venom_plan(
             rc=SPIDER_VENOM_TOPOLOGY;goto refuse;
         }
         offa=old.nodes[i].off;offb=now.nodes[i].off;bytes=old.words[i]*4u;
-        if(old.opcode[i]==8u){
-            /* The target is a native node index, not an address.
-             * Timer values with sign bit set are not accepted. */
+        if(old.opcode[i]==6u || old.opcode[i]==8u){
+            /* 6: animation number; 8: native node index.
+             * Neither argument is a pointer. Reject negative durations. */
             if(memcmp(saved+offa,current+offb,12u) ||
                memcmp(saved+offa+16u,current+offb+16u,4u) ||
-               spider_state_le32(saved+offa+8u)>=saved_m->trg[2] ||
-               spider_state_le32(saved+offa+12u)>0x7fffffffu ||
-               spider_state_le32(current+offb+12u)>0x7fffffffu){
+               !spider_state_venom_timed_args(old.opcode[i],spider_state_le32(saved+offa+8u),
+                                              spider_state_le32(saved+offa+12u),saved_m->trg[2]) ||
+               !spider_state_venom_timed_args(now.opcode[i],spider_state_le32(current+offb+8u),
+                                              spider_state_le32(current+offb+12u),live_m->trg[2])){
                 rc=SPIDER_VENOM_PAYLOAD;goto refuse;
             }
             if(!spider_state_actor_edit(plan,offb+12u,4u,current+offb+12u,saved+offa+12u)){

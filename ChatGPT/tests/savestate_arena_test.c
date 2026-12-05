@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <string.h>
-#include "savestate_venom_script.h"
+#include "savestate_venom_logical.h"
 static void put(uint8_t *b,unsigned off,uint32_t v){
     unsigned i; for(i=0;i<4;i++) b[off+i]=(uint8_t)(v>>(i*8));
 }
@@ -224,6 +224,57 @@ int main(void){
         memcpy(now,original,sizeof(now));plan.count=31;
         assert(spider_state_extend_venom_plan(&m,old,&m,now,16384,&plan,&commands,&timers)==SPIDER_VENOM_CAPACITY);
         assert(plan.count==31 && timers==0 && !memcmp(now,original,sizeof(now)));
+        {
+            SpiderStateVenomLogical q;
+            SpiderStateVenomPreview preview;
+            SpiderStateVenomLogicalReport report;
+            const unsigned cmd2=15072u;
+            SpiderStateMeta m2=m;
+            /* Two typed commands, allocated at different positions.
+             * The new block splits the former free tail. */
+            m2.free_head[1]=0x10000+15136u;
+            m2.used[1]+=128u;
+            put(old,15008,(96u<<4)|1u);put(old,15016,21);
+            put(old,15136,(16384u-15136u-32u)<<4);
+            old[cmd2-1]=32;
+            put(old,cmd+16,m2.bounds[0]+cmd2);
+            put(old,cmd2,6);put(old,cmd2+4,5);put(old,cmd2+8,12);put(old,cmd2+12,30);
+            assert(spider_state_venom_encode(&m2,old,16384,&q,&report)==SPIDER_LOGICAL_OK);
+            assert(q.count==2 && report.opcode_mask==((1u<<6)|(1u<<8)));
+            assert(q.commands[0].argument==68 && q.commands[1].argument==12);
+            assert(spider_state_venom_build_preview(&q,344,&preview));
+            assert(preview.words[0][4]==2 && preview.words[1][4]==0);
+            assert(spider_state_venom_check_preview(&q,&preview));
+            preview.words[0][4]=m2.bounds[0]+cmd2;
+            assert(!spider_state_venom_check_preview(&q,&preview));
+            /* Recreate the saved logical queue after the current one
+             * has become empty. No native allocator operation. */
+            memcpy(now,old,sizeof(now));put(now,v+0x35c,0);
+            assert(spider_state_venom_preview(&m2,now,16384,&report)==SPIDER_LOGICAL_OK);
+            assert(report.count==0 && report.rebuilt==1);
+            assert(spider_state_venom_build_preview(&q,344,&preview));
+            assert(spider_state_venom_check_preview(&q,&preview));
+            assert(preview.count==2);
+            /* The additional timed-animation field is restored only
+             * in a phase-matched private arena trial. */
+            memcpy(now,old,sizeof(now));put(now,cmd2+12,20);plan.count=0;
+            assert(spider_state_extend_venom_plan(&m2,old,&m2,now,16384,&plan,&commands,&timers)==SPIDER_VENOM_OK);
+            assert(plan.count==3 && timers==2);
+            assert(spider_state_apply_edits(now,16384,plan.edits,plan.count,&changed));
+            assert(changed==1 && !memcmp(now,old,sizeof(now)));
+            /* Unknown semantics are refused, never partially encoded. */
+            memcpy(now,old,sizeof(now));put(now,cmd2,12);
+            assert(spider_state_venom_encode(&m2,now,16384,&q,&report)==SPIDER_LOGICAL_UNSUPPORTED);
+            assert(q.count==0 && report.count==2 && report.opcode_mask==((1u<<8)|(1u<<12)));
+            memcpy(now,old,sizeof(now));put(now,cmd2+8,0x10000);
+            assert(spider_state_venom_encode(&m2,now,16384,&q,&report)==SPIDER_LOGICAL_ARGUMENT);
+            assert(q.count==0);
+            memcpy(now,old,sizeof(now));put(now,cmd2+4,6);
+            assert(spider_state_venom_encode(&m2,now,16384,&q,&report)==SPIDER_LOGICAL_CHAIN);
+            q.count=SPIDER_STATE_VENOM_COMMAND_MAX+1;
+            assert(!spider_state_venom_build_preview(&q,344,&preview));
+            assert(preview.count==0);
+        }
     }
     return 0;
 }
