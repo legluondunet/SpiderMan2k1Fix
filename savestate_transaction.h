@@ -20,17 +20,17 @@ typedef struct SpiderStatePlayerPlan {
 
 /* Resolve the native aligned allocation using the byte preceding the
  * returned pointer, then verify the physical allocated header. */
-static int spider_state_player_block(const SpiderStateMeta *m,const uint8_t *data,
-                                     uint32_t n,SpiderStateBlock *found,uint32_t *off){
+static int spider_state_block_at(const SpiderStateMeta *m,const uint8_t *data,
+                                 uint32_t n,uint32_t player,uint32_t min_size,
+                                 SpiderStateBlock *found,uint32_t *off){
     SpiderStateWalk w;
     SpiderStateBlock b;
     SpiderStateInventory inv;
-    uint32_t player,header,adjust;
+    uint32_t header,adjust;
     int rc;
     if(!spider_state_inventory(m,data,n,&inv))return 0;
-    player=m->roots[0];
     if(player<m->bounds[2] || player>=m->bounds[3] ||
-       m->bounds[3]-player<SPIDER_STATE_PLAYER_BYTES ||
+       m->bounds[3]-player<min_size ||
        (player&31u))return 0;
     *off=player-m->bounds[0];
     if(*off<33u)return 0;
@@ -41,11 +41,16 @@ static int spider_state_player_block(const SpiderStateMeta *m,const uint8_t *dat
     while((rc=spider_state_walk_next(&w,&b))>0){
         if(b.off>header)return 0;
         if(b.off!=header)continue;
-        if(!b.id || b.size<adjust || b.size-adjust<SPIDER_STATE_PLAYER_BYTES)return 0;
+        if(!b.id || b.size<adjust || b.size-adjust<min_size)return 0;
         *found=b;
         return 1;
     }
     return 0;
+}
+
+static int spider_state_player_block(const SpiderStateMeta *m,const uint8_t *data,
+                                     uint32_t n,SpiderStateBlock *found,uint32_t *off){
+    return spider_state_block_at(m,data,n,m->roots[0],SPIDER_STATE_PLAYER_BYTES,found,off);
 }
 
 /* The caller must first reject changed world/cleanup generations.
@@ -84,36 +89,42 @@ static int spider_state_plan_player(const SpiderStateMeta *saved_m,const uint8_t
 /* Apply all edits to a caller-owned PRIVATE copy or none. Check the
  * expected bytes, non-overlap and bounds before the first change.
  * The expected bytes also form the undo record. No OS calls. */
-static int spider_state_apply_private(uint8_t *scratch,uint32_t n,
-                                      const SpiderStatePlayerPlan *plan,
-                                      unsigned *changed){
+static int spider_state_apply_edits(uint8_t *scratch,uint32_t n,
+                                    const SpiderStateFieldEdit *edits,unsigned count,
+                                    unsigned *changed){
     unsigned i,j;
     *changed=0;
-    for(i=0;i<SPIDER_STATE_PLAYER_FIELDS;++i){
-        const SpiderStateFieldEdit *e=&plan->edits[i];
+    if(!count || count>32u)return 0;
+    for(i=0;i<count;++i){
+        const SpiderStateFieldEdit *e=&edits[i];
         if(!e->len || e->len>SPIDER_STATE_FIELD_MAX ||
            e->off>n || e->len>n-e->off ||
            memcmp(scratch+e->off,e->expected,e->len))return 0;
         for(j=0;j<i;++j){
-            const SpiderStateFieldEdit *p=&plan->edits[j];
+            const SpiderStateFieldEdit *p=&edits[j];
             if(e->off<p->off+p->len && p->off<e->off+e->len)return 0;
         }
     }
-    for(i=0;i<SPIDER_STATE_PLAYER_FIELDS;++i){
-        const SpiderStateFieldEdit *e=&plan->edits[i];
+    for(i=0;i<count;++i){
+        const SpiderStateFieldEdit *e=&edits[i];
         if(memcmp(e->expected,e->desired,e->len))++*changed;
         memcpy(scratch+e->off,e->desired,e->len);
     }
-    for(i=0;i<SPIDER_STATE_PLAYER_FIELDS;++i){
-        const SpiderStateFieldEdit *e=&plan->edits[i];
+    for(i=0;i<count;++i){
+        const SpiderStateFieldEdit *e=&edits[i];
         if(memcmp(scratch+e->off,e->desired,e->len)){
-            for(j=0;j<SPIDER_STATE_PLAYER_FIELDS;++j){
-                const SpiderStateFieldEdit *p=&plan->edits[j];
+            for(j=0;j<count;++j){
+                const SpiderStateFieldEdit *p=&edits[j];
                 memcpy(scratch+p->off,p->expected,p->len);
             }
             *changed=0;return 0;
         }
     }
     return 1;
+}
+static int spider_state_apply_private(uint8_t *scratch,uint32_t n,
+                                      const SpiderStatePlayerPlan *plan,
+                                      unsigned *changed){
+    return spider_state_apply_edits(scratch,n,plan->edits,SPIDER_STATE_PLAYER_FIELDS,changed);
 }
 #endif

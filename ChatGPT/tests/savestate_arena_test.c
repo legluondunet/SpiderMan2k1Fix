@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <string.h>
-#include "savestate_transaction.h"
+#include "savestate_actors.h"
 static void put(uint8_t *b,unsigned off,uint32_t v){
     unsigned i; for(i=0;i<4;i++) b[off+i]=(uint8_t)(v>>(i*8));
 }
@@ -115,6 +115,63 @@ int main(void){
         assert(!spider_state_plan_player(&saved_m,saved,&current_m,current,8192,&plan));
         put(current,p,0x53b000);current[p-1]=0;
         assert(!spider_state_plan_player(&saved_m,saved,&current_m,current,8192,&plan));
+    }
+    {
+        SpiderStateMeta oldm={0},newm;
+        SpiderStateActorPlan group;
+        uint8_t saved[8192]={0},now[8192],original[8192];
+        unsigned changed=0,i,j,selected;
+        uint32_t rebased=0;
+        const unsigned p=128u,cam=4256u,v=5216u;
+        oldm.bounds[0]=0x10000;oldm.bounds[1]=0x10040;
+        oldm.bounds[2]=0x10040;oldm.bounds[3]=0x12000;
+        oldm.free_head[0]=0x10000;oldm.free_head[1]=0x10000+6400u;
+        oldm.used[1]=6400u-64u;
+        oldm.roots[0]=0x10000+p;oldm.roots[1]=0x10000+cam;oldm.roots[2]=0x10000+v;
+        put(saved,0,32u<<4);
+        put(saved,64,(4096u<<4)|1u);put(saved,72,17u);
+        put(saved,4192,(928u<<4)|1u);put(saved,4200,18u);
+        put(saved,5152,(1216u<<4)|1u);put(saved,5160,19u);
+        put(saved,6400,(8192u-6400u-32u)<<4);
+        saved[p-1]=saved[cam-1]=saved[v-1]=32;
+        put(saved,p,0x53c464);put(saved,cam,0x53b4bc);put(saved,v,0x53c6b8);
+        put(saved,p+0x38,3);put(saved,cam+0x38,99);put(saved,v+0x38,313);
+        put(saved,cam+0xfc,oldm.roots[0]);put(saved,cam+0x2a0,1);
+        put(saved,p+0x7c,98);put(saved,cam+0x7c,99);put(saved,v+0x7c,97);
+        put(saved,p+8,123);put(saved,cam+8,456);put(saved,v+8,789);
+        newm=oldm;memcpy(now,saved,sizeof(now));
+        put(now,p+8,888);put(now,cam+8,999);put(now,v+8,1000);
+        put(now,p+0x7c,198);put(now,cam+0x7c,198);put(now,v+0x7c,198);
+        put(now,v+0x334,0xdeadbeef);
+        memcpy(original,now,sizeof(now));
+        assert(spider_state_plan_actors(&oldm,saved,100,&newm,now,200,8192,&group));
+        assert(group.count==15);
+        assert(spider_state_apply_edits(now,8192,group.edits,group.count,&changed));
+        assert(changed==5);
+        assert(spider_state_le32(now+p+8)==123 && spider_state_le32(now+cam+8)==456 &&
+               spider_state_le32(now+v+8)==789);
+        assert(spider_state_le32(now+p+0x7c)==198 && spider_state_le32(now+cam+0x7c)==199 &&
+               spider_state_le32(now+v+0x7c)==197);
+        for(i=0;i<8192;++i){
+            selected=0;
+            for(j=0;j<group.count;++j)if(i>=group.edits[j].off && i-group.edits[j].off<group.edits[j].len)selected=1;
+            if(!selected)assert(now[i]==original[i]);
+        }
+        memcpy(now,original,sizeof(now));put(now,v+0x20,newm.roots[2]);
+        assert(!spider_state_plan_actors(&oldm,saved,100,&newm,now,200,8192,&group));
+        memcpy(now,original,sizeof(now));put(now,5160,20);
+        assert(!spider_state_plan_actors(&oldm,saved,100,&newm,now,200,8192,&group));
+        memcpy(now,original,sizeof(now));put(now,cam+0xfc,0);
+        assert(!spider_state_plan_actors(&oldm,saved,100,&newm,now,200,8192,&group));
+        memcpy(now,original,sizeof(now));put(now,cam+0x2a0,2);
+        assert(!spider_state_plan_actors(&oldm,saved,100,&newm,now,200,8192,&group));
+        memcpy(now,original,sizeof(now));now[v+0x46]=4;
+        assert(!spider_state_plan_actors(&oldm,saved,100,&newm,now,200,8192,&group));
+        memcpy(now,original,sizeof(now));put(now,v+0x7c,180);
+        assert(!spider_state_plan_actors(&oldm,saved,100,&newm,now,200,8192,&group));
+        assert(spider_state_rebase_stamp(1u,0xffffffffu,100u,&rebased) && rebased==98u);
+        assert(!spider_state_rebase_stamp(100u,101u,200u,&rebased));
+        assert(!spider_state_rebase_stamp(100u,90u,200u,&rebased));
     }
     return 0;
 }

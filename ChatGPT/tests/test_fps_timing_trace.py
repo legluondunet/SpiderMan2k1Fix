@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=12' in h
+    assert 'trace_version=13' in h
 
 
 
@@ -190,3 +190,18 @@ def test_v12_explicit_timer_activation_and_ini_validation():
     assert "startup ini_requested=%d early_requested=%d installed=%d ready=%d" in report
     assert "if(spider_state_timer_requested)" not in report
     assert "VirtualProtect(" not in report
+
+
+def test_v13_grouped_restore_stays_private_and_checks_actor_identity():
+    a=(ROOT/"savestate_actors.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    for vt in ("0x53c464u","0x53b4bcu","0x53c6b8u"):
+        assert vt in a
+    assert "++hops>256u" in a and "++matches>1u" in a
+    assert "spider_state_le32(data+off+0x34u)!=previous" in a
+    assert "a->block.id==b->block.id" in a
+    assert "age>6u" in a and "*stamp=new_tick-age" in a
+    assert "spider_state_apply_edits(candidate,bytes,actors.edits,actors.count,&changed_fields)" in m
+    assert "rebased stamps; private copy only, NO live restore" in m
+    assert "spider_state_timer_requested &&" in m
+    assert "WriteProcessMemory(" not in a and "VirtualProtect(" not in a

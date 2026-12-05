@@ -264,3 +264,40 @@ timing values, or actual game data. One diagnostic build only;
 same short field test with [Debug] Log=1, FPSTimingTrace=1,
 SaveStateTimerGate=1 in root INI beside launcher. If needed collect
 launcher log as well. F4 remains private.
+
+
+## V13: typed three-actor private trial and relative tick stamps
+
+V12 Wine field test (20261205-100734) validated timer lease on all five
+copies, equal clock samples, 0–2 reported ms copy interval, one omitted
+callback, three successful player-only private transactions. Rechecked
+the actual supplied PE SHA and disassembly, not only reconstructed
+sources: player allocation 0x442131 size 0xEFC, vtable assignment
+0x4BA2A9; camera 0x442185 size 0x2F4, vtable 0x4161EB, type 99
+0x416211 and CameraList attachment 0x416258; Venom allocation
+0x4E7DB0 size 0x468, vtable 0x4E969E, type 313 and BaddyList
+attachment 0x4E973B–0x4E9748. Linked-list layout next +0x20 and
+previous +0x34 at 0x460260. Reconstructed camera.h corroborates
+tripod +0xFC and mode +0x2A0. CBody::EveryFrame at 0x460ED0 reads
+current third tick minus last stamp +0x7C; bit 4 at +0x46 controls
+initialization. No whole-clock rewind planned in this trial.
+
+V13 discovers exactly one camera and Venom by walking the appropriate
+validated native lists in private copies, checking bounds, heap identity,
+type, vtable, backlinks, max 256 hops and uniqueness. Requires camera
+tracking player and unchanged camera mode; same block identity for
+all three actors; initialized actors with stamp ages 0–6. Plans
+15 scalar edits across the three actors, including three rebased
+last-update stamps (saved relative age under current third clock).
+Uses the V10 transaction preflight with bounded edit count and applies
+only to temporary private F4 image, never live objects. Timer lease
+must have been requested and both complete clock brackets equal.
+If grouped trial refuses, prior player-only trial remains available.
+Synthetic tests cover success, unrelated bytes unchanged, cyclic list,
+reused ID, changed camera target/mode, init flag, stale stamp and
+unsigned tick wrap. No external reference values, scripts, AI state,
+collision or pose buffers, time accumulators, allocator or audio
+resources restored. Camera and Venom identification, relative time
+and transaction composition are preparation only, NOT sufficient
+for real Catch Venom restoration. No new gameplay test requested
+solely for the milestone; keep draft PR unmerged.
