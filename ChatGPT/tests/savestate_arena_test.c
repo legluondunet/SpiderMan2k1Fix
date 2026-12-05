@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <string.h>
-#include "savestate_actors.h"
+#include "savestate_venom_script.h"
 static void put(uint8_t *b,unsigned off,uint32_t v){
     unsigned i; for(i=0;i<4;i++) b[off+i]=(uint8_t)(v>>(i*8));
 }
@@ -172,6 +172,58 @@ int main(void){
         assert(spider_state_rebase_stamp(1u,0xffffffffu,100u,&rebased) && rebased==98u);
         assert(!spider_state_rebase_stamp(100u,101u,200u,&rebased));
         assert(!spider_state_rebase_stamp(100u,90u,200u,&rebased));
+    }
+    {
+        SpiderStateMeta m={0};
+        SpiderStateActorPlan plan={0};
+        SpiderStateVenomCommands chain;
+        uint8_t old[16384]={0},now[16384],original[16384];
+        unsigned commands=0,timers=0,changed=0;
+        const unsigned v=128u,trg=1344u,cmd=14944u;
+        /* Native aligned allocations: Venom, actual-size TRG,
+         * and one 5-DWORD command. Free remainder. */
+        m.bounds[0]=0x10000;m.bounds[1]=0x10040;
+        m.bounds[2]=0x10040;m.bounds[3]=0x14000;
+        m.free_head[0]=0x10000;m.free_head[1]=0x10000+15008u;
+        m.used[1]=15008u-64u;
+        m.roots[2]=0x10000+v;m.trg[0]=0x10000+trg;
+        m.trg[1]=m.trg[0]+12;m.trg[2]=344;
+        put(old,0,32u<<4);
+        put(old,64,(1184u<<4)|1u);put(old,72,17u);
+        put(old,1280,(13568u<<4)|1u);put(old,1288,18u);
+        put(old,14880,(96u<<4)|1u);put(old,14888,19u);
+        put(old,15008,(16384u-15008u-32u)<<4);
+        old[v-1]=old[trg-1]=old[cmd-1]=32;
+        put(old,v,0x53c6b8);put(old,v+0x38,313);
+        put(old,trg,0x4752545f);put(old,v+0x358,m.trg[0]+1024u);
+        old[v+0x354]=1;put(old,v+0x350,18);
+        put(old,v+0x35c,0x10000+cmd);
+        put(old,cmd,8);put(old,cmd+4,5);put(old,cmd+8,68);put(old,cmd+12,100);
+        memcpy(now,old,sizeof(now));put(now,v+0x350,23);put(now,cmd+12,75);
+        memcpy(original,now,sizeof(now));
+        assert(spider_state_venom_commands(&m,old,16384,m.bounds[0]+cmd,&chain));
+        assert(chain.count==1 && chain.opcode[0]==8);
+        assert(spider_state_extend_venom_plan(&m,old,&m,now,16384,&plan,&commands,&timers)==SPIDER_VENOM_OK);
+        assert(plan.count==2 && commands==1 && timers==1);
+        assert(spider_state_apply_edits(now,16384,plan.edits,plan.count,&changed));
+        assert(changed==2 && !memcmp(now,old,sizeof(now)));
+        memcpy(now,original,sizeof(now));plan.count=0;put(now,v+0x358,m.trg[0]+1026u);
+        assert(spider_state_extend_venom_plan(&m,old,&m,now,16384,&plan,&commands,&timers)==SPIDER_VENOM_PHASE);
+        memcpy(now,original,sizeof(now));now[trg+800]^=1;
+        assert(spider_state_extend_venom_plan(&m,old,&m,now,16384,&plan,&commands,&timers)==SPIDER_VENOM_RESOURCE);
+        memcpy(now,original,sizeof(now));put(now,cmd+16,m.bounds[0]+cmd);
+        assert(spider_state_extend_venom_plan(&m,old,&m,now,16384,&plan,&commands,&timers)==SPIDER_VENOM_CHAIN);
+        memcpy(now,original,sizeof(now));put(now,cmd+4,0xffffffffu);
+        assert(spider_state_extend_venom_plan(&m,old,&m,now,16384,&plan,&commands,&timers)==SPIDER_VENOM_CHAIN);
+        memcpy(now,original,sizeof(now));put(now,14888,20u);
+        assert(spider_state_extend_venom_plan(&m,old,&m,now,16384,&plan,&commands,&timers)==SPIDER_VENOM_TOPOLOGY);
+        memcpy(now,original,sizeof(now));put(now,cmd+8,69);
+        assert(spider_state_extend_venom_plan(&m,old,&m,now,16384,&plan,&commands,&timers)==SPIDER_VENOM_PAYLOAD);
+        memcpy(now,original,sizeof(now));put(now,cmd+12,0xffffffffu);
+        assert(spider_state_extend_venom_plan(&m,old,&m,now,16384,&plan,&commands,&timers)==SPIDER_VENOM_PAYLOAD);
+        memcpy(now,original,sizeof(now));plan.count=31;
+        assert(spider_state_extend_venom_plan(&m,old,&m,now,16384,&plan,&commands,&timers)==SPIDER_VENOM_CAPACITY);
+        assert(plan.count==31 && timers==0 && !memcmp(now,original,sizeof(now)));
     }
     return 0;
 }

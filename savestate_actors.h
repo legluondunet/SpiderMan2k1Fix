@@ -5,7 +5,7 @@
  * player 0x53c464 (0xefc), camera 0x53b4bc (0x2f4/type 99),
  * Venom 0x53c6b8 (0x468/type 313). No native method calls. */
 #define SPIDER_STATE_ACTOR_COUNT 3u
-#define SPIDER_STATE_ACTOR_EDITS 20u
+#define SPIDER_STATE_ACTOR_EDITS 32u
 typedef struct SpiderStateActor {
     SpiderStateBlock block;
     uint32_t off;

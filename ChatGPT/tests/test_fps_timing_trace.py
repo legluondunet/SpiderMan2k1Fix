@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=13' in h
+    assert 'trace_version=14' in h
 
 
 
@@ -204,4 +204,23 @@ def test_v13_grouped_restore_stays_private_and_checks_actor_identity():
     assert "spider_state_apply_edits(candidate,bytes,actors.edits,actors.count,&changed_fields)" in m
     assert "rebased stamps; private copy only, NO live restore" in m
     assert "spider_state_timer_requested &&" in m
+    assert "WriteProcessMemory(" not in a and "VirtualProtect(" not in a
+
+
+def test_v14_venom_script_trial_is_phase_limited():
+    a=(ROOT/"savestate_venom_script.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "i>=SPIDER_STATE_VENOM_COMMAND_MAX" in a
+    assert "out->nodes[k].block.off==b.off" in a
+    assert "words<3u || words>64u" in a
+    assert "script_a!=script_b" in a
+    assert "spider_state_actor_same(&resource_a,&resource_b)" in a
+    assert "memcmp(saved+resource_a.off,current+resource_b.off,SPIDER_STATE_VENOM_TRG_BYTES)" in a
+    assert "spider_state_actor_same(&old.nodes[i],&now.nodes[i])" in a
+    assert "plan->count=initial;" in a
+    assert "spider_state_actor_edit(plan,offb+12u,4u" in a
+    assert "spider_state_actor_edit(plan,b.off+0x350u,4u" in a
+    assert a.count("spider_state_actor_edit(")==2
+    assert m.index("spider_state_extend_venom_plan(") < m.index("spider_state_apply_edits(candidate,bytes,actors.edits")
+    assert "phase-limited private plan only" in m
     assert "WriteProcessMemory(" not in a and "VirtualProtect(" not in a

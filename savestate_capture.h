@@ -1,6 +1,6 @@
 #ifndef SPIDER_SAVESTATE_CAPTURE_H
 #define SPIDER_SAVESTATE_CAPTURE_H
-#include "savestate_actors.h"
+#include "savestate_venom_script.h"
 /* #192 same-process arena capture only. No restoration: external
  * resources and a safe simulation boundary must be established first.
  * Private heap bytes are never written to disk or logged. */
@@ -233,7 +233,8 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
             {
                 SpiderStatePlayerPlan plan;
                 SpiderStateActorPlan actors;
-                unsigned changed_fields=0;
+                unsigned changed_fields=0,commands=0,command_timers=0;
+                SpiderStateVenomResult mission_result=SPIDER_VENOM_ACTOR;
                 int group_ok=0;
                 /* Both copies were taken with the opt-in timer lease.
                  * If any actor or stamp is ambiguous, keep the old
@@ -243,13 +244,20 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                    !memcmp(&clock_before,&clock_after,sizeof(SpiderStateClock)) &&
                    spider_state_plan_actors(&spider_state_capture.meta,spider_state_capture.data,
                                             spider_state_capture.clock_before.ticks[2],
-                                            &before,candidate,clock_before.ticks[2],bytes,&actors) &&
-                   spider_state_apply_edits(candidate,bytes,actors.edits,actors.count,&changed_fields)){
-                    group_ok=1;
-                    snprintf(line,sizeof(line),"SAVESTATE-ACTOR-RESTORE: flip=%ld actors=3 fields=%u changed=%u; rebased stamps; private copy only, NO live restore",
-                        s->flip,actors.count,changed_fields);
+                                            &before,candidate,clock_before.ticks[2],bytes,&actors)){
+                    mission_result=spider_state_extend_venom_plan(&spider_state_capture.meta,
+                        spider_state_capture.data,&before,candidate,bytes,&actors,&commands,&command_timers);
+                    snprintf(line,sizeof(line),"SAVESTATE-VENOM-SCRIPT: flip=%ld result=%u commands=%u command_timers=%u planned_fields=%u; phase-limited private plan only",
+                        s->flip,(unsigned)mission_result,commands,command_timers,actors.count);
                     fps_timing_log(line);
-                }else fps_timing_log("SAVESTATE-ACTOR-RESTORE: grouped preflight refused; NO live restore");
+                    if(spider_state_apply_edits(candidate,bytes,actors.edits,actors.count,&changed_fields)){
+                        group_ok=1;
+                        snprintf(line,sizeof(line),"SAVESTATE-ACTOR-RESTORE: flip=%ld actors=3 fields=%u changed=%u; rebased stamps; private copy only, NO live restore",
+                            s->flip,actors.count,changed_fields);
+                        fps_timing_log(line);
+                    }
+                }
+                if(!group_ok)fps_timing_log("SAVESTATE-ACTOR-RESTORE: grouped preflight refused; NO live restore");
                 if(!group_ok && spider_state_plan_player(&spider_state_capture.meta,spider_state_capture.data,
                                             &before,candidate,bytes,&plan) &&
                    spider_state_apply_private(candidate,bytes,&plan,&changed_fields)){

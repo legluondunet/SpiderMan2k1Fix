@@ -301,3 +301,54 @@ resources restored. Camera and Venom identification, relative time
 and transaction composition are preparation only, NOT sufficient
 for real Catch Venom restoration. No new gameplay test requested
 solely for the milestone; keep draft PR unmerged.
+
+
+## V14: Venom-specific scripted command queue and countdown trial
+
+V13 unified and Windows x86 workflows completed successfully
+(47509436364, 47509436338); grouped actor discovery has not yet been
+field-tested. Re-examined the supplied 1,507,328-byte PE with objdump
+and verified SHA-256 0a11a49f3f63d4bb15650f322d654553fc47234b01885b852a058ff074689dea.
+The original L5A1_T.trg is 13,434 bytes, SHA-256
+148728a450eda9b95212c8842a13f3ad156eeadab5e0bd0b73e0d3c40f2445f5.
+
+Native CVenom behavior at 0x4E9B00 is more informative than the partial
+reconstruction in venom.cpp:
+* 0x4E9B23–31 adds CBody delta (+0x80) to elapsed (+0x350).
+* 0x4E9BCB reads +0x354; 0x4E9BE5–0x4E9C2F fetches 16-bit
+  delay/opcode through +0x358 (script cursor), compares elapsed, resets
+  elapsed and advances cursor. 0x4E9C3C sets +0x364 from a script word.
+* 0x4E99A5–0x4E99DD follows/frees command blocks from +0x35C:
+  opcode at +0, DWORD count at +4, next pointer in last DWORD.
+  0x4581A0 returns aligned allocations; 0x458210 deletes them.
+* 0x4E9C71–0x4E9CC6 creates 20-byte opcode-8 command, length 5,
+  node argument +8 and relative remaining time +0xC. Dispatch table
+  at 0x4EB464 sends opcode 8 to 0x4EA67A: subtracts current object
+  delta, sets +0x360 from node argument, frees command if expired.
+  0x4EC88A uses that node with Trig_GetPosition.
+* 0x60F768 is NOT established as the pursuit loss timer: 0x4EA4C0
+  and 0x407875 set 300, 0x463D40–0x463DD7 uses it for color modulation
+  and decreases by two. Do not restore it as a mission deadline.
+
+V14 extends the PRIVATE grouped plan only when both TRG allocations
+match, the 13,434-byte resource extent is identical, node count is
+344, script cursor is same/aligned/in bounds, phase bytes, state/
+substate and target/restart node fields match. Bounded queue walker
+validates real allocated blocks, no cycles, max 64 commands, 3–64
+DWORDs each, valid native dispatch IDs and exact length for opcode 8.
+Matching topology requires identical allocation IDs, sizes, offsets,
+opcode and count. Only elapsed and opcode-8 relative duration are
+added to grouped edits; any other command payload change refuses
+mission extension. No pointer copy, no command reconstruction.
+Plan count rolls back on refusal and V13 private trial still runs.
+Result codes in SAVESTATE-VENOM-SCRIPT: 0=accepted, 1=actor,
+2=resource, 3=phase, 4=invalid chain, 5=changed topology,
+6=unsupported payload change, 7=capacity. A successful result is
+not proof of full AI consistency. Test fixtures cover positive
+transaction, resource/cursor change, cycle, invalid length, reused
+ID, node change, negative duration and capacity rollback.
+
+No live restore or new setting; no need to test yet solely for this
+intermediate work. Unresolved are changed script phases, command
+recreation, complete animation/collision states, other resource
+lifetimes and mission-specific globals. Keep draft PR unmerged.
