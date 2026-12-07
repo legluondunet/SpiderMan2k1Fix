@@ -397,3 +397,45 @@ Next: validate consolidated V15 in a short existing-level field test
 after CI. V13/V14 have not yet been field-tested; these observations
 are needed before selecting additional command schemas or attempting
 native reconstruction. Do not request reaching the apartment yet.
+
+
+## V16: path-backed command subset observed in V15 field test
+
+V15 field log 20261207-173051: 2 F3 captures, 3 successful private
+three-actor transactions, all five leased copies stable. All three
+phase extensions refused (result 3); actual single-command queues
+were opcode 11 and 12, not 6 or 8. Reverified supplied PE and TRG
+SHA-256. Dispatch table at 0x4EB464 identifies handlers 11=0x4EAF0D,
+12=0x4EA9FC. Constructor 0x4EA130 creates opcode 11 with X/Z fixed
+point coordinates at +8/+C and completion flag +0x10. It starts
+animation 7 and uses a path of 32/48/64 samples (0x4EA0A2..E8).
+Handler tests animation/frame, advances index by object delta,
+copies XYZ, releases path at end and marks completion until
+animation ends (0x4EB031..0x4EB0DA).
+Opcode 12 constructor 0x4EA2B8 uses two TRG node IDs and a 48
+sample path. Handler advances index, releases path at completion
+(0x4EAB18), then uses separate actor-owned helper +0x398 in its
+zero-index branch (0x4EAD63). Shared path constructor 0x4ECD80
+stores count +0x38C, allocates count*12 bytes at +0x390,
+writes fixed-point XYZ records, resets index +0x394.
+
+V16 adds independent single-command detached preview for active
+paths (and opcode 11 completed animation phase without a path).
+Requires supported count/index, native allocation extent and
+distinct owner/resource/command allocation, no helper object,
+validated TRG extent and in-bounds aligned script cursor. Encodes
+script offset instead of pointer, elapsed, enabled, animation/frame,
+command scalars and trajectory samples; rebuilds detached command
+and path arrays, verifies them; no game calls or writes. For opcode
+11 completed phase stale count/index normalized in detached copy
+only. Reject opcode 12 zero-index/helper phase, multiple commands,
+unknown semantics. Existing V15 6/8 path stays unchanged.
+SAVESTATE-VENOM-PATH reports both images including cursor offsets,
+animation/frame, count/index, helper presence and rebuild outcome.
+Status 0 accepted, 1 actor, 2 chain, 3 not single, 4 other opcode,
+5 phase/resource, 6 arguments, 7 secondary dependency, 8 buffer,
+9 preview. Synthetic tests include active 11, completed 11, active
+12, corrupt index/pointer/cursor, helper and bad node. Cross-phase
+restoration still not implemented; script offset and trajectory
+are necessary but insufficient without animation and helper state.
+No real quickload, no new settings. Do not merge draft PR.

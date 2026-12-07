@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=15' in h
+    assert 'trace_version=16' in h
 
 
 
@@ -239,5 +239,22 @@ def test_v15_logical_venom_queue_rebuild_is_detached():
     assert "spider_state_venom_check_preview(&q,&p)" in a
     assert "saved_opcodes=%04X" in m and "current_opcodes=%04X" in m
     assert m.index("old_queue_rc=spider_state_venom_preview(") < m.index("spider_state_plan_actors(&spider_state_capture.meta")
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "0x4581a0u", "0x458210u"):
+        assert forbidden not in a
+
+
+def test_v16_path_preview_is_detached_and_bounded():
+    a=(ROOT/"savestate_venom_path.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "chain.count!=1u" in a
+    assert "s.opcode!=11u && s.opcode!=12u" in a
+    assert "s->count==48u" in a and "s->index<s->count" in a
+    assert "report->helper_present || (s.opcode==12u && !raw_index)" in a
+    assert "s.count*12u,&path.block,&off" in a
+    assert "path.block.off==chain.nodes[0].block.off" in a
+    assert "ptr-m->trg[0]" in a
+    assert "spider_venom_path_check(&s,&p)" in a
+    assert "SAVESTATE-VENOM-PATH:" in m
+    assert m.index("old_path_rc=spider_venom_path_preview(") < m.index("spider_state_plan_actors(&spider_state_capture.meta")
     for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "0x4581a0u", "0x458210u"):
         assert forbidden not in a

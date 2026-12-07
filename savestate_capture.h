@@ -1,6 +1,6 @@
 #ifndef SPIDER_SAVESTATE_CAPTURE_H
 #define SPIDER_SAVESTATE_CAPTURE_H
-#include "savestate_venom_logical.h"
+#include "savestate_venom_path.h"
 /* #192 same-process arena capture only. No restoration: external
  * resources and a safe simulation boundary must be established first.
  * Private heap bytes are never written to disk or logged. */
@@ -235,6 +235,8 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                 SpiderStateActorPlan actors;
                 SpiderStateVenomLogicalReport old_queue,new_queue;
                 SpiderStateVenomLogicalResult old_queue_rc,new_queue_rc;
+                SpiderVenomPathReport old_path,new_path;
+                SpiderVenomPathResult old_path_rc,new_path_rc;
                 unsigned changed_fields=0,commands=0,command_timers=0;
                 SpiderStateVenomResult mission_result=SPIDER_VENOM_ACTOR;
                 int group_ok=0;
@@ -248,6 +250,13 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                 snprintf(line,sizeof(line),"SAVESTATE-VENOM-QUEUE: flip=%ld saved_result=%u saved_count=%u saved_opcodes=%04X saved_rebuilt=%u current_result=%u current_count=%u current_opcodes=%04X current_rebuilt=%u; detached preview only",
                     s->flip,(unsigned)old_queue_rc,old_queue.count,(unsigned)old_queue.opcode_mask,old_queue.rebuilt,
                     (unsigned)new_queue_rc,new_queue.count,(unsigned)new_queue.opcode_mask,new_queue.rebuilt);
+                fps_timing_log(line);
+                old_path_rc=spider_venom_path_preview(&spider_state_capture.meta,
+                    spider_state_capture.data,bytes,&old_path);
+                new_path_rc=spider_venom_path_preview(&before,candidate,bytes,&new_path);
+                snprintf(line,sizeof(line),"SAVESTATE-VENOM-PATH: flip=%ld saved=%u op=%u points=%u index=%u finished=%u cursor_offset=%u anim=%u frame=%u helper=%u rebuilt=%u current=%u op=%u points=%u index=%u finished=%u cursor_offset=%u anim=%u frame=%u helper=%u rebuilt=%u; detached only",
+                    s->flip,(unsigned)old_path_rc,old_path.opcode,old_path.points,old_path.index,old_path.finished,old_path.script_offset,old_path.anim,old_path.frame,old_path.helper_present,old_path.rebuilt,
+                    (unsigned)new_path_rc,new_path.opcode,new_path.points,new_path.index,new_path.finished,new_path.script_offset,new_path.anim,new_path.frame,new_path.helper_present,new_path.rebuilt);
                 fps_timing_log(line);
                 /* Both copies were taken with the opt-in timer lease.
                  * If any actor or stamp is ambiguous, keep the old
