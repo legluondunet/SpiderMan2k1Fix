@@ -439,3 +439,43 @@ Status 0 accepted, 1 actor, 2 chain, 3 not single, 4 other opcode,
 restoration still not implemented; script offset and trajectory
 are necessary but insufficient without animation and helper state.
 No real quickload, no new settings. Do not merge draft PR.
+
+
+## V17: opcode-12 post-path helper dependency inventory
+
+V16 both CI workflows passed (47880764680, 47880764705), not yet
+field-tested. Reverified original PE and TRG hashes using sha256sum
+on maintainer's files, disassembled 0x4EA9FC..0x4EAF0D,
+0x4F6F00..0x4F754A, 0x4F8E20..0x4F90ED, 0x4088A0,
+0x412350 and 0x40DA90. At path completion, 0x4EACF9 allocates
+0x190 bytes and calls 0x4F6F00, stores helper at Venom+0x398,
+starts animation 15. Helper class vtable 0x53C784; constructor
+creates child size 0x78/vtable 0x53C758 at +0x17C. Child has
+1..40 points (count +0x3C), array +0x40 stride16, records +0x64
+stride28 with individually owned effect pointer +0x14 (size 0x68,
+vtable 0x53B39C), strip +0x68 size 0x58/vtable 0x53B420 with 2x
+point count and its own stride16 array. Constructor consumes RNG
+and inserts effects/strip into global lists; destructor frees
+strip, each effect, record array and base points (0x4F9060).
+0x4F7270 computes position using span +0x108, origin +0x10C and
+direction +0x170. 0x4F7310 updates phase +0x180 by step +0x184
+times elapsed third tick, then updates stamp +0x7C; phase starts
+0x800 and completion checked at 0x1000 by 0x4F72F0.
+
+V17 checks only single opcode 12 post-path phase, node arguments,
+distinct typed aligned allocations, bounds/extent, point count,
+strip shape, effect vtables, TRG signature and relative clock age.
+Extracts pointer-free subset of helper scalar fields and both
+point arrays; no complete effect/segment serializer, native
+allocation, list reconstruction or geometry application. Rebases
+stamp in detached arithmetic under stable leased clock samples.
+Conservative rejection of phase outside 0x800..0x1000, age >6,
+missing/aliased graph blocks; not proof of graph lifetime outside
+private image. SAVESTATE-VENOM-HELPER codes: 0 accepted, 1 actor,
+2 command, 3 phase, 4 object, 5 graph, 6 clock. Report includes
+phase, age, point count, allocation count (including actor,
+command, TRG), stamp preview. Tests positive synthetic graph,
+stale stamp, count overflow, alias, bad class/strip and active
+path refusal. No live restore, no default change. Next consolidate
+V16/V17 field evidence with short Catch Venom F3/F4 test after CI;
+no claim that helper phase will be encountered on every run.

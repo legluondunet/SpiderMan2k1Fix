@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <string.h>
-#include "savestate_venom_path.h"
+#include "savestate_venom_helper.h"
 static void put(uint8_t *b,unsigned off,uint32_t v){
     unsigned i; for(i=0;i<4;i++) b[off+i]=(uint8_t)(v>>(i*8));
 }
@@ -328,6 +328,62 @@ int main(void){
         assert(spider_venom_path_preview(&m,now,16384,&report)==SPIDER_PATH_DEPENDENCY);
         put(now,v+0x398,0);put(now,cmd+12,344);
         assert(spider_venom_path_preview(&m,now,16384,&report)==SPIDER_PATH_ARGUMENT);
+    }
+    {
+        SpiderStateMeta m={0};
+        SpiderVenomHelperState s;
+        SpiderVenomHelperReport r;
+        uint8_t old[32768]={0},now[32768];
+        /* Ten native aligned allocations; one point/effect is enough
+         * to exercise the exact owned graph and alias checks. */
+        const unsigned sizes[]={0x468,13434,20,0x190,0x78,16,28,0x58,32,0x68};
+        unsigned ptr[10],p=64u,i,payload;
+        m.bounds[0]=0x10000;m.bounds[1]=0x10040;
+        m.bounds[2]=0x10040;m.bounds[3]=0x18000;
+        m.free_head[0]=0x10000;put(old,0,32u<<4);
+        for(i=0;i<10u;++i){
+            payload=(sizes[i]+32u+31u)&~31u;
+            put(old,p,(payload<<4)|1u);put(old,p+8,i+1u);
+            ptr[i]=p+64u;old[ptr[i]-1]=32;
+            p+=32u+payload;
+        }
+        m.free_head[1]=m.bounds[0]+p;m.used[1]=p-64u;
+        put(old,p,(32768u-p-32u)<<4);
+        m.roots[2]=m.bounds[0]+ptr[0];
+        m.trg[0]=m.bounds[0]+ptr[1];m.trg[2]=344;
+        put(old,ptr[0],0x53c6b8);put(old,ptr[0]+0x38,313);
+        put(old,ptr[1],0x4752545f);
+        put(old,ptr[0]+0x35c,m.bounds[0]+ptr[2]);
+        put(old,ptr[2],12);put(old,ptr[2]+4,5);put(old,ptr[2]+8,68);put(old,ptr[2]+12,69);
+        put(old,ptr[0]+0x398,m.bounds[0]+ptr[3]);
+        put(old,ptr[3],0x53c784);put(old,ptr[3]+0x7c,98);
+        put(old,ptr[3]+0x180,0x900);put(old,ptr[3]+0x184,16);
+        put(old,ptr[3]+0x17c,m.bounds[0]+ptr[4]);
+        put(old,ptr[4],0x53c758);put(old,ptr[4]+0x3c,1);
+        put(old,ptr[4]+0x40,m.bounds[0]+ptr[5]);
+        put(old,ptr[4]+0x64,m.bounds[0]+ptr[6]);
+        put(old,ptr[4]+0x68,m.bounds[0]+ptr[7]);
+        put(old,ptr[5],123);
+        put(old,ptr[7],0x53b420);put(old,ptr[7]+0x3c,2);
+        put(old,ptr[7]+0x40,m.bounds[0]+ptr[8]);
+        put(old,ptr[8]+16,456);
+        put(old,ptr[6]+20,m.bounds[0]+ptr[9]);put(old,ptr[9],0x53b39c);
+        assert(spider_venom_helper_encode(&m,old,32768,100,&s,&r)==SPIDER_HELPER_OK);
+        assert(s.age==2 && s.phase==0x900 && s.count==1 && r.blocks==10);
+        assert(s.points[0][0]==123 && s.strip[1][0]==456);
+        assert(spider_venom_helper_preview(&m,old,32768,100,200,&r)==SPIDER_HELPER_OK && r.stamp_preview);
+        memcpy(now,old,sizeof(now));put(now,ptr[3]+0x7c,80);
+        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r)==SPIDER_HELPER_CLOCK);
+        memcpy(now,old,sizeof(now));put(now,ptr[4]+0x3c,41);
+        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r)==SPIDER_HELPER_GRAPH);
+        memcpy(now,old,sizeof(now));put(now,ptr[6]+20,m.bounds[0]+ptr[3]);
+        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r)==SPIDER_HELPER_GRAPH);
+        memcpy(now,old,sizeof(now));put(now,ptr[9],0);
+        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r)==SPIDER_HELPER_GRAPH);
+        memcpy(now,old,sizeof(now));put(now,ptr[7]+0x3c,3);
+        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r)==SPIDER_HELPER_GRAPH);
+        memcpy(now,old,sizeof(now));put(now,ptr[0]+0x394,1);
+        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r)==SPIDER_HELPER_PHASE);
     }
     return 0;
 }

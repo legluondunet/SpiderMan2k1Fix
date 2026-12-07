@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=16' in h
+    assert 'trace_version=17' in h
 
 
 
@@ -256,5 +256,20 @@ def test_v16_path_preview_is_detached_and_bounded():
     assert "spider_venom_path_check(&s,&p)" in a
     assert "SAVESTATE-VENOM-PATH:" in m
     assert m.index("old_path_rc=spider_venom_path_preview(") < m.index("spider_state_plan_actors(&spider_state_capture.meta")
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "0x4581a0u", "0x458210u"):
+        assert forbidden not in a
+
+
+def test_v17_helper_inventory_is_private_and_clock_guarded():
+    a=(ROOT/"savestate_venom_helper.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    for vt in ("0x53c784u","0x53c758u","0x53b420u","0x53b39cu"):
+        assert vt in a
+    assert "g->blocks[i].off==b.off" in a
+    assert "r->points>SPIDER_VENOM_WEB_MAX" in a
+    assert "r->points*28u" in a and "records+28u*i+20u" in a
+    assert "s.age>6u" in a and "new_tick-stamp!=s.age" in a
+    assert "SAVESTATE-VENOM-HELPER:" in m and "dependency inventory only" in m
+    assert "spider_venom_helper_preview(&spider_state_capture.meta" in m
     for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "0x4581a0u", "0x458210u"):
         assert forbidden not in a

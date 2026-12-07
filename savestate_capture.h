@@ -1,6 +1,6 @@
 #ifndef SPIDER_SAVESTATE_CAPTURE_H
 #define SPIDER_SAVESTATE_CAPTURE_H
-#include "savestate_venom_path.h"
+#include "savestate_venom_helper.h"
 /* #192 same-process arena capture only. No restoration: external
  * resources and a safe simulation boundary must be established first.
  * Private heap bytes are never written to disk or logged. */
@@ -237,6 +237,8 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                 SpiderStateVenomLogicalResult old_queue_rc,new_queue_rc;
                 SpiderVenomPathReport old_path,new_path;
                 SpiderVenomPathResult old_path_rc,new_path_rc;
+                SpiderVenomHelperReport old_helper,new_helper;
+                SpiderVenomHelperResult old_helper_rc,new_helper_rc;
                 unsigned changed_fields=0,commands=0,command_timers=0;
                 SpiderStateVenomResult mission_result=SPIDER_VENOM_ACTOR;
                 int group_ok=0;
@@ -258,6 +260,18 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                     s->flip,(unsigned)old_path_rc,old_path.opcode,old_path.points,old_path.index,old_path.finished,old_path.script_offset,old_path.anim,old_path.frame,old_path.helper_present,old_path.rebuilt,
                     (unsigned)new_path_rc,new_path.opcode,new_path.points,new_path.index,new_path.finished,new_path.script_offset,new_path.anim,new_path.frame,new_path.helper_present,new_path.rebuilt);
                 fps_timing_log(line);
+                if(spider_state_timer_requested &&
+                   !memcmp(&spider_state_capture.clock_before,&spider_state_capture.clock_after,sizeof(SpiderStateClock)) &&
+                   !memcmp(&clock_before,&clock_after,sizeof(SpiderStateClock))){
+                    old_helper_rc=spider_venom_helper_preview(&spider_state_capture.meta,
+                        spider_state_capture.data,bytes,spider_state_capture.clock_before.ticks[2],clock_before.ticks[2],&old_helper);
+                    new_helper_rc=spider_venom_helper_preview(&before,candidate,bytes,
+                        clock_before.ticks[2],clock_before.ticks[2],&new_helper);
+                    snprintf(line,sizeof(line),"SAVESTATE-VENOM-HELPER: flip=%ld saved=%u phase=%u age=%u points=%u blocks=%u stamp_preview=%u current=%u phase=%u age=%u points=%u blocks=%u stamp_preview=%u; dependency inventory only",
+                        s->flip,(unsigned)old_helper_rc,old_helper.phase,old_helper.age,old_helper.points,old_helper.blocks,old_helper.stamp_preview,
+                        (unsigned)new_helper_rc,new_helper.phase,new_helper.age,new_helper.points,new_helper.blocks,new_helper.stamp_preview);
+                    fps_timing_log(line);
+                }
                 /* Both copies were taken with the opt-in timer lease.
                  * If any actor or stamp is ambiguous, keep the old
                  * player-only private trial as a diagnostic fallback. */
