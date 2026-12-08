@@ -36,6 +36,7 @@
 #include "fov_aspect.h"
 #include "fov_aspect_win.h"
 #include "input_focus_trace.h"
+#include "keyboard_cooperative.h"
 #include "wine_focus_autostart.h"
 #include "gamepad_ui_profile.h"
 #include "input_notacquired_retry.h"
@@ -6027,6 +6028,7 @@ static DWORD initialize_body(LPVOID unused) {
   if(focus_timeline_enabled)
     log_line("FOCUS-TIMELINE: ENABLED read-only Blt/Flip samples + local wall-clock timestamps; requires separate FOCUS_PASSIVE=1 for WndProc events");
   install_null_fclose_guard(); /* Default ON only for SHA-verified EXE and exact native opcode signature. */
+  SpiderKeyboardCooperative_Install(log_line); /* Issue #196: preserve OS multimedia keys. */
   /* Generate complete defaults once, before any GetPrivateProfile... reads. */
   SpiderCfg_EnsureDefaultIni(log_line);
   /* Repair invalid/unknown INI entries before reading any game settings. */
