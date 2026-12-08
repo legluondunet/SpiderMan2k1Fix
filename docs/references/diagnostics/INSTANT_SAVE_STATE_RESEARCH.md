@@ -514,3 +514,47 @@ clamp/finish, both loop directions, stopped animation, invalid
 inputs and rejection without modifying output. Keep V13–V17 trials
 unchanged. Consolidate next field test in one build; no additional
 user test required for V17 separately. No actual quickload yet.
+
+
+## V19: detached cross-phase subset plan
+
+V18 both CI runs passed (48060678658, 48060678674); no post-V15
+field log available. Reverified supplied PE and TRG SHA256 locally.
+Confirmed TRG loader 0x4DEC8D records node count at 0x6B4670,
+0x4DECB6 records table at 0x6B466C, and 0x4DECBE..0x4DECD6
+adds resource base to each node offset in place. Original file
+has signature _TRG, version 0x00010002, 344 entries, first offset
+1388, last 13432 and end marker 255. V19 checks relocated table
+bounds, strict ordering and end marker; compares normalized
+relative offsets and remaining resource bytes. This is equality
+of two captured runtime resources, not full authentication of
+all resource mutations against the CD. Same actor allocation
+and arena bounds required for the phase trial.
+Confirmed script delay read 0x4E9BEB, sentinel -1 and unsigned
+elapsed comparison 0x4E9BEE..0x4E9BF9, elapsed reset and opcode
+read 0x4E9BFF..0x4E9C1B. V19 reports bounded cursor-relative
+offset and the phase differences that previously caused a
+generic V14 refusal. No claim of instruction-boundary validation.
+
+Compose V15 typed timed queues / V16 path-backed single commands
+with V18 animation scalars into detached source and destination
+bundles. Build a fresh detached replacement plan from the source
+bundle, with original animation accumulator (not next frame),
+logical command links, path samples and relative script cursor.
+Require both subsets to be understood; refuse helper-backed
+phases (V17 is inventory only), bad resource, unsupported
+commands/animation. No native allocator/list/pose/global
+restoration or actual quickload. Phase state/substate and flags
+are recorded scalar values, not replayed into native object.
+SAVESTATE-VENOM-PHASE result 0 detached subset accepted, 1 actor,
+2 resource, 3 cursor, 4 chain, 5 dependency, 6 animation,
+7 reconstruction. Difference mask: 01 cursor, 02 enable,
+04 flags 34C/34D, 08 state/substate, 10 target/restart,
+20 count/opcode mask, 40 path/helper presence, 80 elapsed.
+Mask is not exhaustive equality of all payloads. Kinds 1 timed
+(including empty), 2 path. Synthetic tests simulate opcode 11
+saved / opcode 12 current, current empty queue, relocated table,
+malformed resource/cursor, helper and animation rejection,
+unchanged input image. The original V14 actual private edits
+remain phase limited. No new settings; one consolidated field
+test for V16–V19 needed before further reconstruction work.

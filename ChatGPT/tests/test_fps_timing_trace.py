@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=18' in h
+    assert 'trace_version=19' in h
 
 
 
@@ -285,5 +285,20 @@ def test_v18_animation_step_is_detached():
     assert "a.fraction=(uint32_t)(fixed-frame*65536)" in a
     assert "SAVESTATE-VENOM-ANIM:" in m and "detached step only" in m
     assert "spider_animation_venom_preview(&spider_state_capture.meta" in m
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_actor_edit(", "spider_state_apply_edits("):
+        assert forbidden not in a
+
+
+def test_v19_cross_phase_subset_is_detached():
+    a=(ROOT/"savestate_venom_phase.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "relative=ptr-base" in a
+    assert "relative<=previous" in a and "m->trg[1]!=base+12u" in a
+    assert "spider_venom_resource_equal(saved,&av,current,&bv)" in a
+    assert "if(phase->helper)return SPIDER_PHASE_DEPENDENCY" in a
+    assert "spider_venom_phase_build(&source,&plan)" in a
+    assert "p.animation=b->animation" in a
+    assert "SAVESTATE-VENOM-PHASE:" in m and "subset only, NO live restore" in m
+    assert m.index("phase_rc=spider_venom_phase_trial(") < m.index("spider_state_plan_actors(&spider_state_capture.meta")
     for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_actor_edit(", "spider_state_apply_edits("):
         assert forbidden not in a

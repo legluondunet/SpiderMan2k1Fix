@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <string.h>
-#include "savestate_animation.h"
+#include "savestate_venom_phase.h"
 static void put(uint8_t *b,unsigned off,uint32_t v){
     unsigned i; for(i=0;i<4;i++) b[off+i]=(uint8_t)(v>>(i*8));
 }
@@ -424,6 +424,76 @@ int main(void){
         a.length=0;assert(!spider_animation_step(&a,&b));
         a.length=10;a.delta=7;assert(!spider_animation_step(&a,&b));
         a.delta=2;a.speed=0xffffffffu;assert(!spider_animation_step(&a,&b));
+    }
+    {
+        SpiderStateMeta m={0};
+        SpiderVenomPhaseReport r;
+        SpiderVenomResourceView av,bv;
+        uint8_t old[16384]={0},now[16384],original[16384];
+        const unsigned v=128u,trg=1344u,cmd=14944u,path=15072u;
+        unsigned i;
+        m.bounds[0]=0x10000;m.bounds[1]=0x10040;
+        m.bounds[2]=0x10040;m.bounds[3]=0x14000;
+        m.free_head[0]=0x10000;m.free_head[1]=0x10000+15840u;
+        m.used[1]=15840u-64u;m.roots[2]=0x10000+v;
+        m.trg[0]=0x10000+trg;m.trg[1]=m.trg[0]+12;m.trg[2]=344;
+        put(old,0,32u<<4);
+        put(old,64,(1184u<<4)|1u);put(old,72,17u);
+        put(old,1280,(13568u<<4)|1u);put(old,1288,18u);
+        put(old,14880,(96u<<4)|1u);put(old,14888,19u);
+        put(old,15008,(800u<<4)|1u);put(old,15016,20u);
+        put(old,15840,(16384u-15840u-32u)<<4);
+        old[v-1]=old[trg-1]=old[cmd-1]=old[path-1]=32;
+        put(old,v,0x53c6b8);put(old,v+0x38,313);
+        put(old,trg,0x4752545f);put(old,trg+4,0x10002);put(old,trg+8,344);
+        /* Synthetic relocated node table with an end marker. */
+        for(i=0;i<344u;++i)put(old,trg+12u+4u*i,m.trg[0]+1388u+4u*i);
+        old[trg+1388u+4u*343u]=255;
+        put(old,v+0x358,m.trg[0]+3000u);
+        put(old,v+0x128,(7u<<16)|5u);
+        put(old,v+0x140,0x100);put(old,v+0x144,9);
+        put(old,v+0x148,10);put(old,v+0x14c,0x10000);put(old,v+0x80,2);
+        put(old,v+0x350,18);put(old,v+0x35c,m.bounds[0]+cmd);
+        put(old,v+0x38c,64);put(old,v+0x390,m.bounds[0]+path);
+        put(old,v+0x394,12);
+        put(old,cmd,11);put(old,cmd+4,6);put(old,cmd+8,0xfff00000u);put(old,cmd+12,0x01000000u);
+        for(i=0;i<64u*3u;++i)put(old,path+4u*i,100u+i);
+        memcpy(now,old,sizeof(now));
+        put(now,v+0x358,m.trg[0]+3004u);put(now,v+0x350,25);
+        put(now,v+0x128,(15u<<16)|2u);
+        put(now,v+0x38c,48);put(now,v+0x394,24);
+        put(now,cmd,12);put(now,cmd+4,5);put(now,cmd+8,68);put(now,cmd+12,69);
+        memcpy(original,now,sizeof(now));
+        assert(spider_venom_phase_trial(&m,old,&m,now,16384,&r)==SPIDER_PHASE_OK);
+        assert(r.detached==1 && r.old_kind==SPIDER_PHASE_PATH && r.new_kind==SPIDER_PHASE_PATH);
+        assert(r.differences==(1u|32u|128u));
+        assert(r.old_mask==(1u<<11) && r.new_mask==(1u<<12));
+        assert(!memcmp(now,original,sizeof(now)));
+        assert(spider_venom_resource_view(&m,old,16384,&av));
+        /* Relocated resource table comparison normalizes pointers. */
+        { SpiderStateMeta moved=m;
+          memcpy(now,old,sizeof(now));for(i=0;i<4u;++i)moved.bounds[i]+=0x20000u;
+          moved.trg[0]+=0x20000u;moved.trg[1]+=0x20000u;
+          moved.free_head[0]+=0x20000u;moved.free_head[1]+=0x20000u;
+          for(i=0;i<344u;++i)put(now,trg+12u+4u*i,moved.trg[0]+1388u+4u*i);
+          assert(spider_venom_resource_view(&moved,now,16384,&bv));
+          assert(spider_venom_resource_equal(old,&av,now,&bv));
+        }
+        memcpy(now,original,sizeof(now));now[trg+4000]^=1;
+        assert(spider_venom_phase_trial(&m,old,&m,now,16384,&r)==SPIDER_PHASE_RESOURCE);
+        memcpy(now,original,sizeof(now));put(now,trg+12,m.trg[0]+4u);
+        assert(spider_venom_phase_trial(&m,old,&m,now,16384,&r)==SPIDER_PHASE_RESOURCE);
+        memcpy(now,original,sizeof(now));put(now,v+0x358,m.trg[0]+2u);
+        assert(spider_venom_phase_trial(&m,old,&m,now,16384,&r)==SPIDER_PHASE_CURSOR);
+        memcpy(now,original,sizeof(now));put(now,v+0x398,0x1234);
+        assert(spider_venom_phase_trial(&m,old,&m,now,16384,&r)==SPIDER_PHASE_DEPENDENCY);
+        assert(!r.detached && r.old_status==SPIDER_PHASE_OK && r.new_status==SPIDER_PHASE_DEPENDENCY);
+        memcpy(now,original,sizeof(now));put(now,v+0x148,0);
+        assert(spider_venom_phase_trial(&m,old,&m,now,16384,&r)==SPIDER_PHASE_ANIMATION);
+        /* Replace a later empty queue with saved active path subset. */
+        memcpy(now,original,sizeof(now));put(now,v+0x35c,0);put(now,v+0x390,0);
+        assert(spider_venom_phase_trial(&m,old,&m,now,16384,&r)==SPIDER_PHASE_OK);
+        assert(r.old_kind==SPIDER_PHASE_PATH && r.new_kind==SPIDER_PHASE_TIMED && r.new_count==0 && r.detached);
     }
     return 0;
 }
