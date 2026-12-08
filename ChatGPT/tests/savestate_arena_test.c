@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <string.h>
-#include "savestate_venom_helper.h"
+#include "savestate_animation.h"
 static void put(uint8_t *b,unsigned off,uint32_t v){
     unsigned i; for(i=0;i<4;i++) b[off+i]=(uint8_t)(v>>(i*8));
 }
@@ -306,6 +306,19 @@ int main(void){
         for(i=0;i<64u*3u;++i)put(old,path+4u*i,100u+i);
         assert(spider_venom_path_encode(&m,old,16384,&s,&report)==SPIDER_PATH_OK);
         assert(s.count==64 && s.index==12 && s.xyz[63][2]==291 && s.script_offset==1024);
+        {
+            SpiderStateAnimationReport ar;
+            memcpy(now,old,sizeof(now));
+            put(now,v+0x140,0x100); /* mode 0, forward, not completed */
+            put(now,v+0x144,(0x8000u<<16)|9u);
+            put(now,v+0x148,10);put(now,v+0x14c,0x10000);
+            put(now,v+0x80,1);
+            assert(spider_animation_venom_preview(&m,now,16384,&ar)==SPIDER_ANIM_OK);
+            assert(ar.saved.animation==7 && ar.saved.frame==5 && ar.saved.fraction==0x8000);
+            assert(ar.next.frame==6 && ar.next.fraction==0);
+            put(now,v+0x148,0);
+            assert(spider_animation_venom_preview(&m,now,16384,&ar)==SPIDER_ANIM_SHAPE);
+        }
         assert(spider_venom_path_build(&s,344,&p) && spider_venom_path_check(&s,&p));
         assert(p.length==6 && p.words[4]==0 && p.words[5]==0);
         p.xyz[63][2]^=1;assert(!spider_venom_path_check(&s,&p));
@@ -384,6 +397,33 @@ int main(void){
         assert(spider_venom_helper_preview(&m,now,32768,100,200,&r)==SPIDER_HELPER_GRAPH);
         memcpy(now,old,sizeof(now));put(now,ptr[0]+0x394,1);
         assert(spider_venom_helper_preview(&m,now,32768,100,200,&r)==SPIDER_HELPER_PHASE);
+    }
+    {
+        SpiderStateAnimation a={0},b={0},unchanged;
+        a.animation=7;a.resource=1;a.length=10;a.end=9;
+        a.frame=3;a.fraction=0x8000;a.direction=1;a.speed=0x10000;a.delta=1;
+        assert(spider_animation_step(&a,&b));
+        assert(b.frame==4 && b.fraction==0 && !b.finished);
+        a.delta=0;assert(spider_animation_step(&a,&b));
+        assert(b.delta==2 && b.frame==4 && b.fraction==0x8000);
+        a.frame=8;a.fraction=0xc000;a.delta=2;
+        assert(spider_animation_step(&a,&b));
+        assert(b.frame==9 && b.fraction==0xc000 && b.finished==1);
+        a.mode=1;a.frame=9;a.finished=0;a.fraction=0xc000;
+        assert(spider_animation_step(&a,&b));
+        assert(b.frame==0 && b.fraction==0xc000 && !b.finished);
+        a.direction=255;a.frame=0;a.fraction=0x4000;
+        assert(spider_animation_step(&a,&b));
+        assert(b.frame==9 && b.fraction==0x4000);
+        a.mode=0;a.end=0;assert(spider_animation_step(&a,&b));
+        assert(b.frame==0 && b.fraction==0x4000 && b.finished);
+        a.direction=0;a.frame=3;assert(spider_animation_step(&a,&b));
+        assert(b.frame==3 && b.fraction==0x4000);
+        a.mode=1;a.direction=1;a.length=2;a.frame=1;a.delta=6;a.speed=0x100000;
+        unchanged=b;assert(!spider_animation_step(&a,&b));assert(!memcmp(&b,&unchanged,sizeof(b)));
+        a.length=0;assert(!spider_animation_step(&a,&b));
+        a.length=10;a.delta=7;assert(!spider_animation_step(&a,&b));
+        a.delta=2;a.speed=0xffffffffu;assert(!spider_animation_step(&a,&b));
     }
     return 0;
 }

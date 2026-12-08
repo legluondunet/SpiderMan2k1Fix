@@ -1,6 +1,6 @@
 #ifndef SPIDER_SAVESTATE_CAPTURE_H
 #define SPIDER_SAVESTATE_CAPTURE_H
-#include "savestate_venom_helper.h"
+#include "savestate_animation.h"
 /* #192 same-process arena capture only. No restoration: external
  * resources and a safe simulation boundary must be established first.
  * Private heap bytes are never written to disk or logged. */
@@ -239,6 +239,8 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                 SpiderVenomPathResult old_path_rc,new_path_rc;
                 SpiderVenomHelperReport old_helper,new_helper;
                 SpiderVenomHelperResult old_helper_rc,new_helper_rc;
+                SpiderStateAnimationReport old_anim,new_anim;
+                SpiderStateAnimationResult old_anim_rc,new_anim_rc;
                 unsigned changed_fields=0,commands=0,command_timers=0;
                 SpiderStateVenomResult mission_result=SPIDER_VENOM_ACTOR;
                 int group_ok=0;
@@ -272,6 +274,13 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                         (unsigned)new_helper_rc,new_helper.phase,new_helper.age,new_helper.points,new_helper.blocks,new_helper.stamp_preview);
                     fps_timing_log(line);
                 }
+                old_anim_rc=spider_animation_venom_preview(&spider_state_capture.meta,
+                    spider_state_capture.data,bytes,&old_anim);
+                new_anim_rc=spider_animation_venom_preview(&before,candidate,bytes,&new_anim);
+                snprintf(line,sizeof(line),"SAVESTATE-VENOM-ANIM: flip=%ld saved=%u res=%u anim=%u frame=%u frac=%u len=%u end=%u mode=%u dir=%u done=%u speed=%u delta=%u next=%u,%u,%u current=%u res=%u anim=%u frame=%u frac=%u len=%u end=%u mode=%u dir=%u done=%u speed=%u delta=%u next=%u,%u,%u; detached step only",
+                    s->flip,(unsigned)old_anim_rc,old_anim.saved.resource,old_anim.saved.animation,old_anim.saved.frame,old_anim.saved.fraction,old_anim.saved.length,old_anim.saved.end,old_anim.saved.mode,old_anim.saved.direction,old_anim.saved.finished,old_anim.saved.speed,old_anim.saved.delta,old_anim.next.frame,old_anim.next.fraction,old_anim.next.finished,
+                    (unsigned)new_anim_rc,new_anim.saved.resource,new_anim.saved.animation,new_anim.saved.frame,new_anim.saved.fraction,new_anim.saved.length,new_anim.saved.end,new_anim.saved.mode,new_anim.saved.direction,new_anim.saved.finished,new_anim.saved.speed,new_anim.saved.delta,new_anim.next.frame,new_anim.next.fraction,new_anim.next.finished);
+                fps_timing_log(line);
                 /* Both copies were taken with the opt-in timer lease.
                  * If any actor or stamp is ambiguous, keep the old
                  * player-only private trial as a diagnostic fallback. */

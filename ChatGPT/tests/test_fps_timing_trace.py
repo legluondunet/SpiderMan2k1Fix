@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=17' in h
+    assert 'trace_version=18' in h
 
 
 
@@ -272,4 +272,18 @@ def test_v17_helper_inventory_is_private_and_clock_guarded():
     assert "SAVESTATE-VENOM-HELPER:" in m and "dependency inventory only" in m
     assert "spider_venom_helper_preview(&spider_state_capture.meta" in m
     for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "0x4581a0u", "0x458210u"):
+        assert forbidden not in a
+
+
+def test_v18_animation_step_is_detached():
+    a=(ROOT/"savestate_animation.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    for off in ("0x128u","0x12au","0x140u","0x141u","0x142u","0x144u","0x146u","0x148u","0x14cu","0x80u"):
+        assert off in a
+    assert "if(!a.delta)a.delta=2u" in a
+    assert "frame-=a.length" in a and "frame+=a.length" in a
+    assert "a.fraction=(uint32_t)(fixed-frame*65536)" in a
+    assert "SAVESTATE-VENOM-ANIM:" in m and "detached step only" in m
+    assert "spider_animation_venom_preview(&spider_state_capture.meta" in m
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_actor_edit(", "spider_state_apply_edits("):
         assert forbidden not in a

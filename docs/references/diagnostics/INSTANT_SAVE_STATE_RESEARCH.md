@@ -479,3 +479,38 @@ stale stamp, count overflow, alias, bad class/strip and active
 path refusal. No live restore, no default change. Next consolidate
 V16/V17 field evidence with short Catch Venom F3/F4 test after CI;
 no claim that helper phase will be encountered on every run.
+
+
+## V18: detached animation accumulator model
+
+V17 CI passed (47887535615, 47887535604); no new runtime log
+provided yet. Verified original PE SHA256 and L5A1_T.trg again
+locally. Disassembled 0x460C10–0x460E7D and 0x4EAF0D–0x4EB0DE.
+Animation setup selects resource using actor byte +0x1F and the
+68-byte-stride table rooted at 0x6B245C; checks animation index
+against the resource count and reads length from entry+8.
+The native update at 0x460DA0 uses signed frame +0x128,
+fraction +0x146 (16.16), speed +0x14C, delta +0x80 (substitute 2
+if zero), direction byte +0x141 (1 forward, FF reverse, others
+no increment), mode +0x140 (0 clamp, 1 wrap once), end +0x144,
+cached length +0x148 and completion +0x142. It preserves fractional
+remainder even when clamping to the end. Opcode 11 handler checks
+animation 7 and completion byte; frame and animation alone do not
+suffice to represent its progression.
+
+V18 adds a detached scalar representation and single-update
+reference model restricted to valid nonnegative frames/speed,
+rate <=0x100000, delta <=6, length <=32767, known mode/direction.
+Rejects any result still out of bounds after the native single
+wrap. No live edits, no native calls or resource pointer replay.
+Reports the saved/current scalar snapshots and one modeled update
+(SAVESTATE-VENOM-ANIM). This is an offline model based on cached
+length, NOT authentication of the external animation resource,
+actual next-frame observation, complete pose state or cross-phase
+restore. Status: 0 modeled, 1 actor absent/invalid, 2 shape outside
+supported subset, 3 unsupported resulting frame.
+Synthetic fixtures cover capture, subframe carry, default delta,
+clamp/finish, both loop directions, stopped animation, invalid
+inputs and rejection without modifying output. Keep V13–V17 trials
+unchanged. Consolidate next field test in one build; no additional
+user test required for V17 separately. No actual quickload yet.
