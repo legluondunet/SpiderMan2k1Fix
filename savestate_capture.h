@@ -1,6 +1,6 @@
 #ifndef SPIDER_SAVESTATE_CAPTURE_H
 #define SPIDER_SAVESTATE_CAPTURE_H
-#include "savestate_venom_phase.h"
+#include "savestate_helper_geometry.h"
 /* #192 same-process arena capture only. No restoration: external
  * resources and a safe simulation boundary must be established first.
  * Private heap bytes are never written to disk or logged. */
@@ -243,6 +243,9 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                 SpiderStateAnimationResult old_anim_rc,new_anim_rc;
                 SpiderVenomPhaseReport phase;
                 SpiderVenomPhaseResult phase_rc;
+                SpiderGeometryReport old_geo,new_geo;
+                SpiderActorPreflight actor_report;
+                int old_geo_ok,new_geo_ok;
                 unsigned changed_fields=0,commands=0,command_timers=0;
                 SpiderStateVenomResult mission_result=SPIDER_VENOM_ACTOR;
                 int group_ok=0;
@@ -274,6 +277,14 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                     snprintf(line,sizeof(line),"SAVESTATE-VENOM-HELPER: flip=%ld saved=%u phase=%u age=%u points=%u blocks=%u stamp_preview=%u current=%u phase=%u age=%u points=%u blocks=%u stamp_preview=%u; dependency inventory only",
                         s->flip,(unsigned)old_helper_rc,old_helper.phase,old_helper.age,old_helper.points,old_helper.blocks,old_helper.stamp_preview,
                         (unsigned)new_helper_rc,new_helper.phase,new_helper.age,new_helper.points,new_helper.blocks,new_helper.stamp_preview);
+                    fps_timing_log(line);
+                    old_geo_ok=spider_geometry_preview(&spider_state_capture.meta,
+                        spider_state_capture.data,bytes,spider_state_capture.clock_before.ticks[2],clock_before.ticks[2],&old_geo);
+                    new_geo_ok=spider_geometry_preview(&before,candidate,bytes,
+                        clock_before.ticks[2],clock_before.ticks[2],&new_geo);
+                    snprintf(line,sizeof(line),"SAVESTATE-VENOM-GEOMETRY: flip=%ld saved_ok=%d bytes=%u points=%u strip=%u unresolved_effects=%u age=%u current_ok=%d bytes=%u points=%u strip=%u unresolved_effects=%u age=%u; geometry roundtrip only",
+                        s->flip,old_geo_ok,old_geo.bytes,old_geo.points,old_geo.strip_points,old_geo.effect_slots,old_geo.rebased_age,
+                        new_geo_ok,new_geo.bytes,new_geo.points,new_geo.strip_points,new_geo.effect_slots,new_geo.rebased_age);
                     fps_timing_log(line);
                 }
                 old_anim_rc=spider_animation_venom_preview(&spider_state_capture.meta,
@@ -311,7 +322,21 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                         fps_timing_log(line);
                     }
                 }
-                if(!group_ok)fps_timing_log("SAVESTATE-ACTOR-RESTORE: grouped preflight refused; NO live restore");
+                if(!group_ok){
+                    fps_timing_log("SAVESTATE-ACTOR-RESTORE: grouped preflight refused; NO live restore");
+                    if(spider_state_timer_requested &&
+                       !memcmp(&spider_state_capture.clock_before,&spider_state_capture.clock_after,sizeof(SpiderStateClock)) &&
+                       !memcmp(&clock_before,&clock_after,sizeof(SpiderStateClock))){
+                        spider_actor_preflight_report(&spider_state_capture.meta,spider_state_capture.data,
+                            spider_state_capture.clock_before.ticks[2],&before,candidate,clock_before.ticks[2],bytes,&actor_report);
+                        snprintf(line,sizeof(line),"SAVESTATE-ACTOR-PREFLIGHT: flip=%ld bounds=%u found=%X,%X identity=%X init=%X stale=%X,%X alias=%X camera_target=%u,%u camera_mode_changed=%u player_ok=%u; read-only",
+                            s->flip,actor_report.bounds_changed,actor_report.found_saved,actor_report.found_current,
+                            actor_report.identity_changed,actor_report.init_flags,actor_report.stale_saved,actor_report.stale_current,
+                            actor_report.alias,actor_report.camera_target_saved,actor_report.camera_target_current,
+                            actor_report.camera_mode_changed,actor_report.player_plan_ok);
+                        fps_timing_log(line);
+                    }else fps_timing_log("SAVESTATE-ACTOR-PREFLIGHT: clock guard refused");
+                }
                 if(!group_ok && spider_state_plan_player(&spider_state_capture.meta,spider_state_capture.data,
                                             &before,candidate,bytes,&plan) &&
                    spider_state_apply_private(candidate,bytes,&plan,&changed_fields)){

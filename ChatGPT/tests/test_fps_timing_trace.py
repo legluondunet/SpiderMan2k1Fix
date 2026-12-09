@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=19' in h
+    assert 'trace_version=20' in h
 
 
 
@@ -301,4 +301,18 @@ def test_v19_cross_phase_subset_is_detached():
     assert "SAVESTATE-VENOM-PHASE:" in m and "subset only, NO live restore" in m
     assert m.index("phase_rc=spider_venom_phase_trial(") < m.index("spider_state_plan_actors(&spider_state_capture.meta")
     for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_actor_edit(", "spider_state_apply_edits("):
+        assert forbidden not in a
+
+
+def test_v20_geometry_roundtrip_is_not_complete_restore():
+    a=(ROOT/"savestate_helper_geometry.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "SPIDER_GEOMETRY_HEADER_WORDS+12u*s->count" in a
+    assert "spider_venom_helper_encode(m,image,n,captured_tick" in a
+    assert "memcmp(wire,check,bytes)" in a
+    assert "effect_slots=restored.count" in a
+    assert "SAVESTATE-VENOM-GEOMETRY:" in m and "unresolved_effects" in m
+    assert "SAVESTATE-ACTOR-PREFLIGHT:" in m
+    assert "spider_actor_preflight_report(" in m
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_apply_edits("):
         assert forbidden not in a

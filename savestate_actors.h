@@ -116,4 +116,49 @@ static int spider_state_plan_actors(const SpiderStateMeta *saved_m,const uint8_t
     }
     return p->count==15u;
 }
+
+/* Diagnose the existing grouped preflight without relaxing it.
+ * Bit positions 0/1/2 denote player/camera/Venom. Missing class
+ * and identity mismatches are separated; a long clock age is not
+ * mistaken for actor replacement. No pointers printed. */
+typedef struct SpiderActorPreflight {
+    uint32_t bounds_changed,found_saved,found_current,identity_changed;
+    uint32_t init_flags,stale_saved,stale_current,alias;
+    uint32_t camera_target_saved,camera_target_current,camera_mode_changed;
+    uint32_t player_plan_ok;
+} SpiderActorPreflight;
+static uint32_t spider_actor_presence(const SpiderStateMeta *m,const uint8_t *image,uint32_t n,
+    SpiderStateActor a[SPIDER_STATE_ACTOR_COUNT]){
+    uint32_t mask=0;
+    if(spider_state_player_block(m,image,n,&a[0].block,&a[0].off) &&
+       spider_state_le32(image+a[0].off)==0x53c464u)mask|=1u;
+    if(spider_state_find_actor(m,image,n,m->roots[1],0x53b4bcu,99u,0x2f4u,&a[1]))mask|=2u;
+    if(spider_state_find_actor(m,image,n,m->roots[2],0x53c6b8u,313u,0x468u,&a[2]))mask|=4u;
+    return mask;
+}
+static void spider_actor_preflight_report(const SpiderStateMeta *sm,const uint8_t *saved,uint32_t saved_tick,
+    const SpiderStateMeta *cm,const uint8_t *current,uint32_t current_tick,uint32_t n,SpiderActorPreflight *r){
+    SpiderStateActor a[SPIDER_STATE_ACTOR_COUNT],b[SPIDER_STATE_ACTOR_COUNT];
+    SpiderStatePlayerPlan plan;
+    uint32_t both,i,j,bit;
+    memset(r,0,sizeof(*r));
+    r->bounds_changed=memcmp(sm->bounds,cm->bounds,sizeof(sm->bounds))!=0;
+    r->found_saved=spider_actor_presence(sm,saved,n,a);
+    r->found_current=spider_actor_presence(cm,current,n,b);
+    both=r->found_saved&r->found_current;
+    for(i=0;i<SPIDER_STATE_ACTOR_COUNT;++i){
+        bit=1u<<i;
+        if(!(both&bit))continue;
+        if(!spider_state_actor_same(&a[i],&b[i]))r->identity_changed|=bit;
+        if((saved[a[i].off+0x46u]|current[b[i].off+0x46u])&4u)r->init_flags|=bit;
+        if(saved_tick-spider_state_le32(saved+a[i].off+0x7cu)>6u)r->stale_saved|=bit;
+        if(current_tick-spider_state_le32(current+b[i].off+0x7cu)>6u)r->stale_current|=bit;
+        for(j=0;j<i;++j)if((both&(1u<<j)) && a[i].block.off==a[j].block.off)r->alias|=bit|(1u<<j);
+    }
+    if(r->found_saved&2u)r->camera_target_saved=spider_state_le32(saved+a[1].off+0xfcu)==sm->roots[0];
+    if(r->found_current&2u)r->camera_target_current=spider_state_le32(current+b[1].off+0xfcu)==cm->roots[0];
+    if(both&2u)r->camera_mode_changed=memcmp(saved+a[1].off+0x2a0u,current+b[1].off+0x2a0u,4)!=0;
+    r->player_plan_ok=spider_state_plan_player(sm,saved,cm,current,n,&plan);
+}
+
 #endif

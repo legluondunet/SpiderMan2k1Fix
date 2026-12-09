@@ -558,3 +558,25 @@ malformed resource/cursor, helper and animation rejection,
 unchanged input image. The original V14 actual private edits
 remain phase limited. No new settings; one consolidated field
 test for V16–V19 needed before further reconstruction work.
+
+
+## V20: bounded helper geometry record and actor preflight
+
+Windows V19 field log 20261209-074524: F4 1527 helper 38 points
+to active path; 1539 helper 38 to 40 points (47 to 49 allocations);
+1760 accepted empty queue cross-phase; 1833 phase actor guard refusal.
+Group actor trial rejected three comparisons. V20 keeps the existing
+acceptance decisions unchanged, adds a versioned little-endian
+detached geometry record, exact size validation, encode/decode/re-encode
+byte equality, clock age check, and explicit unresolved effect slots.
+Record length 60+48*n (1884 bytes at 38, 1980 at 40). This is only
+the existing V17 scalar/point subset, not complete native helper state,
+not a persistent save format. No matrices, segment record payloads,
+effects, global lists, native allocation or pose reconstruction.
+V19 still refuses helper phases. New preflight log reports saved/current
+class presence masks, allocation identity, initialization, stale stamps,
+alias, camera target/mode, bounds, player plan result. Bits 1/2/4:
+player/camera/Venom. Diagnostic only; does not weaken existing guards.
+Synthetic tests cover 38/40 counts, valid 1-point native graph capture,
+invalid count, length, age, unchanged output on invalid decode, actor
+identity change. No performance changes or actual quickload.

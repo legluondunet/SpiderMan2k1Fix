@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <string.h>
-#include "savestate_venom_phase.h"
+#include "savestate_helper_geometry.h"
 static void put(uint8_t *b,unsigned off,uint32_t v){
     unsigned i; for(i=0;i<4;i++) b[off+i]=(uint8_t)(v>>(i*8));
 }
@@ -385,6 +385,18 @@ int main(void){
         assert(s.age==2 && s.phase==0x900 && s.count==1 && r.blocks==10);
         assert(s.points[0][0]==123 && s.strip[1][0]==456);
         assert(spider_venom_helper_preview(&m,old,32768,100,200,&r)==SPIDER_HELPER_OK && r.stamp_preview);
+        {
+            SpiderGeometryReport gr;
+            SpiderActorPreflight ar;
+            assert(spider_geometry_preview(&m,old,32768,100,200,&gr));
+            assert(gr.bytes==108 && gr.points==1 && gr.strip_points==2 && gr.effect_slots==1 && gr.rebased_age==2);
+            memcpy(now,old,sizeof(now));
+            spider_actor_preflight_report(&m,old,100,&m,now,100,32768,&ar);
+            assert(ar.found_saved==4 && ar.found_current==4 && !ar.identity_changed);
+            put(now,ptr[0]-56,99); /* allocation ID (header+8) */
+            spider_actor_preflight_report(&m,old,100,&m,now,100,32768,&ar);
+            assert(ar.identity_changed==4);
+        }
         memcpy(now,old,sizeof(now));put(now,ptr[3]+0x7c,80);
         assert(spider_venom_helper_preview(&m,now,32768,100,200,&r)==SPIDER_HELPER_CLOCK);
         memcpy(now,old,sizeof(now));put(now,ptr[4]+0x3c,41);
@@ -494,6 +506,35 @@ int main(void){
         memcpy(now,original,sizeof(now));put(now,v+0x35c,0);put(now,v+0x390,0);
         assert(spider_venom_phase_trial(&m,old,&m,now,16384,&r)==SPIDER_PHASE_OK);
         assert(r.old_kind==SPIDER_PHASE_PATH && r.new_kind==SPIDER_PHASE_TIMED && r.new_count==0 && r.detached);
+    }
+    {
+        SpiderVenomHelperState a={0},b={0},unchanged;
+        SpiderGeometryReport r;
+        uint8_t wire[SPIDER_GEOMETRY_MAX_BYTES],bad[SPIDER_GEOMETRY_MAX_BYTES];
+        uint32_t i,j,bytes;
+        a.node[0]=68;a.node[1]=69;a.phase=2336;a.step=12;a.age=4;a.count=38;
+        for(i=0;i<40u;++i)for(j=0;j<4u;++j)a.points[i][j]=i*4u+j;
+        for(i=0;i<80u;++i)for(j=0;j<4u;++j)a.strip[i][j]=1000u+i*4u+j;
+        bytes=spider_geometry_encode(&a,wire,sizeof(wire));
+        assert(bytes==1884u);
+        assert(spider_geometry_decode(wire,bytes,&b));
+        assert(b.count==38 && b.points[37][3]==151 && b.strip[75][3]==1303);
+        assert(b.points[38][0]==0 && b.strip[76][0]==0);
+        assert(spider_geometry_roundtrip(&a,1u,&r) && r.rebased_age==4 && r.effect_slots==38);
+        a.count=40;a.age=6;
+        assert(spider_geometry_roundtrip(&a,200,&r) && r.bytes==1980u && r.strip_points==80);
+        bytes=spider_geometry_encode(&a,wire,sizeof(wire));
+        assert(spider_geometry_decode(wire,bytes,&b));
+        assert(b.count==40 && b.points[39][3]==159 && b.strip[79][3]==1319);
+        unchanged=b;
+        assert(!spider_geometry_decode(wire,bytes-4,&b));
+        memcpy(bad,wire,bytes);put(bad,8,41);
+        assert(!spider_geometry_decode(bad,bytes,&b));
+        memcpy(bad,wire,bytes);put(bad,28,7);
+        assert(!spider_geometry_decode(bad,bytes,&b));
+        assert(!memcmp(&b,&unchanged,sizeof(b)));
+        assert(!spider_geometry_encode(&a,wire,bytes-1));
+        a.count=0;assert(!spider_geometry_encode(&a,wire,sizeof(wire)));
     }
     return 0;
 }
