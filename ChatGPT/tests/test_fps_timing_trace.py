@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=20' in h
+    assert 'trace_version=21' in h
 
 
 
@@ -314,5 +314,17 @@ def test_v20_geometry_roundtrip_is_not_complete_restore():
     assert "SAVESTATE-VENOM-GEOMETRY:" in m and "unresolved_effects" in m
     assert "SAVESTATE-ACTOR-PREFLIGHT:" in m
     assert "spider_actor_preflight_report(" in m
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_apply_edits("):
+        assert forbidden not in a
+
+
+def test_v21_segment_phase_preview_only():
+    a=(ROOT/"savestate_venom_segments.h").read_text()
+    h=(ROOT/"savestate_venom_helper.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "(rate*tick+phase)&0xfffu" in a
+    assert "spider_segment_angle(rate,phase,from)-rate*to" in a
+    assert "seg->phase=" in h and "seg->effect_color=" in h
+    assert "SAVESTATE-VENOM-SEGMENTS:" in m and "resources unresolved" in m
     for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_apply_edits("):
         assert forbidden not in a

@@ -16,11 +16,20 @@ typedef struct SpiderVenomHelperGraph {
     SpiderStateBlock blocks[SPIDER_VENOM_GRAPH_MAX];
     unsigned count;
 } SpiderVenomHelperGraph;
+/* Observed scalar segment fields only. Effect texture ownership and
+ * presence are classified, never serialized as addresses. */
+typedef struct SpiderVenomSegment {
+    uint32_t base[3],amplitude,rate,phase,offset,fraction;
+    uint32_t effect_position[3],effect_color,effect_size[2],effect_visible;
+    uint32_t owns_texture,texture_present;
+} SpiderVenomSegment;
 typedef struct SpiderVenomHelperState {
     uint32_t node[2],phase,step,age,span,count;
     uint32_t origin[3],direction[3];
     uint32_t points[SPIDER_VENOM_WEB_MAX][4];
     uint32_t strip[SPIDER_VENOM_WEB_MAX*2u][4];
+    SpiderVenomSegment segments[SPIDER_VENOM_WEB_MAX];
+    uint32_t wave_vector[3],wave_enabled;
 } SpiderVenomHelperState;
 typedef struct SpiderVenomHelperReport {
     uint32_t phase,age,points,blocks;
@@ -92,6 +101,8 @@ static SpiderVenomHelperResult spider_venom_helper_encode(
        spider_state_le32(image+strip+0x3cu)!=r->points*2u ||
        !spider_venom_graph_add(&g,m,image,n,spider_state_le32(image+strip+0x40u),r->points*32u,&strip_points))
         return SPIDER_HELPER_GRAPH;
+    for(i=0;i<3u;++i)s.wave_vector[i]=spider_state_le32(image+web+0x58u+4u*i);
+    s.wave_enabled=image[web+0x6du];
     /* 0x4F8F90 and destructor 0x4F90A8: effect pointer at +0x14
      * in each 28-byte record. 0x40DAED installs class 0x53B39C.
      * Do not serialize effect pointers or global list links. */
@@ -99,6 +110,28 @@ static SpiderVenomHelperResult spider_venom_helper_encode(
         ptr=spider_state_le32(image+records+28u*i+20u);
         if(!spider_venom_graph_add(&g,m,image,n,ptr,0x68u,&effect) ||
            spider_state_le32(image+effect)!=0x53b39cu)return SPIDER_HELPER_GRAPH;
+        {
+            const uint8_t *rec=image+records+28u*i,*fx=image+effect;
+            SpiderVenomSegment *seg=&s.segments[i];
+            /* 0x4F910F..0x4F913D sets base XYZ; 0x4F9439..0x4F9498
+             * uses amplitude/rate/phase; 0x4F95CF..0x4F96D2 uses
+             * signed offset and interpolation fraction. 0x4F9634
+             * writes effect position, 0x408CC0 updates color,
+             * 0x40DADA/0x408C70 set dimensions. */
+            for(j=0;j<3u;++j){
+                seg->base[j]=spider_state_le32(rec+4u*j);
+                seg->effect_position[j]=spider_state_le32(fx+0x10u+4u*j);
+            }
+            seg->amplitude=rec[12];seg->rate=rec[13];
+            seg->phase=(uint32_t)rec[14]|((uint32_t)rec[15]<<8);
+            seg->offset=rec[16];seg->fraction=rec[17];
+            seg->effect_color=spider_state_le32(fx+0x40u);
+            seg->effect_size[0]=(uint32_t)fx[0x54u]|((uint32_t)fx[0x55u]<<8);
+            seg->effect_size[1]=(uint32_t)fx[0x56u]|((uint32_t)fx[0x57u]<<8);
+            seg->effect_visible=fx[0x3au];
+            seg->owns_texture=fx[0x44u]!=0;
+            seg->texture_present=spider_state_le32(fx+0x48u)!=0;
+        }
         for(j=0;j<4u;++j)s.points[i][j]=spider_state_le32(image+points+16u*i+4u*j);
     }
     for(i=0;i<r->points*2u;++i)

@@ -580,3 +580,31 @@ player/camera/Venom. Diagnostic only; does not weaken existing guards.
 Synthetic tests cover 38/40 counts, valid 1-point native graph capture,
 invalid count, length, age, unchanged output on invalid decode, actor
 identity change. No performance changes or actual quickload.
+
+
+## V21: detached per-segment oscillator and effect scalars
+
+V20 unified CI succeeded (48255526022); no V20 runtime log yet.
+Reverified retail SHA-256 using the supplied PE. Inspected constructor
+0x4F8E20–0x4F9039, segment update 0x4F90F0–0x4F9729, effect
+constructor/destructor 0x40DA90–0x40DBCE, setters 0x408C70–0x408D4A.
+Segment record (28 bytes): base XYZ +0..8 set at 0x4F9121; amplitude
++0xC, rate +0xD, phase WORD +0xE initialized by constructor; signed
+offset +0x10 and interpolation fraction +0x11 used at 0x4F95F1
+and 0x4F964B. Effect pointer +0x14 not retained. 0x4F9634 writes
+effect position +0x10..18, 0x408CC0 sets color +0x40, dimensions
++0x54/+0x56 initialized in constructor/setter. Destructor checks
+ownership byte +0x44 and resource pointer +0x48; V21 records
+ownership/presence booleans only, not pointer or texture identity.
+Per-segment wave uses (rate*third_tick+phase)&0xFFF at
+0x4F9439..0x4F9451. Rebase phase modulo 4096 to preserve angle
+under destination tick, including unsigned wrap; validate the next
+six equal tick increments. Other wave mode uses global tick directly
+(0x4F94D2) and is not modeled. Capture wave vector/enable as scalars.
+Detached record array; no native effect reconstruction, global list
+membership, texture/resource authentication, RNG, full helper pose,
+or live restore. V19 refusal of helper-backed phases unchanged.
+V20 geometry wire format unchanged (additional segment scalars not
+part of VHG1). Synthetic tests cover actual graph extraction,
+40/38 slots, wraparound and unchanged output on invalid input.
+New log SAVESTATE-VENOM-SEGMENTS. No performance changes.

@@ -1,6 +1,6 @@
 #ifndef SPIDER_SAVESTATE_CAPTURE_H
 #define SPIDER_SAVESTATE_CAPTURE_H
-#include "savestate_helper_geometry.h"
+#include "savestate_venom_segments.h"
 /* #192 same-process arena capture only. No restoration: external
  * resources and a safe simulation boundary must be established first.
  * Private heap bytes are never written to disk or logged. */
@@ -244,6 +244,8 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                 SpiderVenomPhaseReport phase;
                 SpiderVenomPhaseResult phase_rc;
                 SpiderGeometryReport old_geo,new_geo;
+                SpiderSegmentPreview old_segments,new_segments;
+                int old_segments_ok,new_segments_ok;
                 SpiderActorPreflight actor_report;
                 int old_geo_ok,new_geo_ok;
                 unsigned changed_fields=0,commands=0,command_timers=0;
@@ -285,6 +287,14 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                     snprintf(line,sizeof(line),"SAVESTATE-VENOM-GEOMETRY: flip=%ld saved_ok=%d bytes=%u points=%u strip=%u unresolved_effects=%u age=%u current_ok=%d bytes=%u points=%u strip=%u unresolved_effects=%u age=%u; geometry roundtrip only",
                         s->flip,old_geo_ok,old_geo.bytes,old_geo.points,old_geo.strip_points,old_geo.effect_slots,old_geo.rebased_age,
                         new_geo_ok,new_geo.bytes,new_geo.points,new_geo.strip_points,new_geo.effect_slots,new_geo.rebased_age);
+                    fps_timing_log(line);
+                    old_segments_ok=spider_segments_preview(&spider_state_capture.meta,
+                        spider_state_capture.data,bytes,spider_state_capture.clock_before.ticks[2],clock_before.ticks[2],&old_segments);
+                    new_segments_ok=spider_segments_preview(&before,candidate,bytes,
+                        clock_before.ticks[2],clock_before.ticks[2],&new_segments);
+                    snprintf(line,sizeof(line),"SAVESTATE-VENOM-SEGMENTS: flip=%ld saved_ok=%d count=%u wave=%u rebased=%u angles=%u,%u owned_tex=%u missing_tex=%u current_ok=%d count=%u wave=%u rebased=%u angles=%u,%u owned_tex=%u missing_tex=%u; scalar subset, resources unresolved",
+                        s->flip,old_segments_ok,old_segments.count,old_segments.wave_enabled,old_segments.rebased,old_segments.first_angle,old_segments.last_angle,old_segments.owned_textures,old_segments.missing_textures,
+                        new_segments_ok,new_segments.count,new_segments.wave_enabled,new_segments.rebased,new_segments.first_angle,new_segments.last_angle,new_segments.owned_textures,new_segments.missing_textures);
                     fps_timing_log(line);
                 }
                 old_anim_rc=spider_animation_venom_preview(&spider_state_capture.meta,

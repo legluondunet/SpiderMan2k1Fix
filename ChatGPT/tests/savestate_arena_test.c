@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <string.h>
-#include "savestate_helper_geometry.h"
+#include "savestate_venom_segments.h"
 static void put(uint8_t *b,unsigned off,uint32_t v){
     unsigned i; for(i=0;i<4;i++) b[off+i]=(uint8_t)(v>>(i*8));
 }
@@ -381,7 +381,22 @@ int main(void){
         put(old,ptr[7]+0x40,m.bounds[0]+ptr[8]);
         put(old,ptr[8]+16,456);
         put(old,ptr[6]+20,m.bounds[0]+ptr[9]);put(old,ptr[9],0x53b39c);
+        put(old,ptr[6],5678);put(old,ptr[6]+12,0x34568c04u);
+        old[ptr[6]+16]=0xf7;old[ptr[6]+17]=128;
+        put(old,ptr[9]+0x10,8765);put(old,ptr[9]+0x40,0x2e808080u);
+        put(old,ptr[9]+0x54,0x00b00080u);
+        put(old,ptr[9]+0x48,0xabcdef00u);
+        old[ptr[9]+0x3a]=1;old[ptr[4]+0x6d]=1;
         assert(spider_venom_helper_encode(&m,old,32768,100,&s,&r)==SPIDER_HELPER_OK);
+        assert(s.segments[0].base[0]==5678 && s.segments[0].rate==0x8c);
+        assert(s.segments[0].phase==0x3456 && s.segments[0].offset==0xf7);
+        assert(s.segments[0].effect_position[0]==8765 && s.segments[0].effect_size[1]==0xb0);
+        {
+            SpiderSegmentPreview sr;
+            assert(spider_segments_preview(&m,old,32768,100,200,&sr));
+            assert(sr.count==1 && sr.rebased==1 && sr.wave_enabled==1 && sr.missing_textures==0);
+            assert(sr.first_angle==spider_segment_angle(0x8c,0x3456,100));
+        }
         assert(s.age==2 && s.phase==0x900 && s.count==1 && r.blocks==10);
         assert(s.points[0][0]==123 && s.strip[1][0]==456);
         assert(spider_venom_helper_preview(&m,old,32768,100,200,&r)==SPIDER_HELPER_OK && r.stamp_preview);
@@ -535,6 +550,34 @@ int main(void){
         assert(!memcmp(&b,&unchanged,sizeof(b)));
         assert(!spider_geometry_encode(&a,wire,bytes-1));
         a.count=0;assert(!spider_geometry_encode(&a,wire,sizeof(wire)));
+    }
+    {
+        SpiderVenomHelperState s={0};
+        SpiderVenomSegment out[SPIDER_VENOM_WEB_MAX],unchanged[SPIDER_VENOM_WEB_MAX];
+        SpiderSegmentPreview r;
+        uint32_t i,j;
+        s.count=40;s.phase=0x900;s.age=4;s.node[0]=68;s.node[1]=69;
+        for(i=0;i<40u;++i){
+            s.segments[i].rate=125u+i;
+            s.segments[i].phase=1000u+i;
+            s.segments[i].effect_position[0]=i*1234u;
+            s.segments[i].texture_present=1;
+        }
+        s.segments[39].owns_texture=1;
+        assert(spider_segments_build(&s,0xfffffffeu,3u,out,&r));
+        assert(r.count==40 && r.rebased==40 && r.owned_textures==1);
+        for(i=0;i<40u;++i){
+            assert(out[i].effect_position[0]==i*1234u);
+            for(j=0;j<30u;++j)
+                assert(spider_segment_angle(s.segments[i].rate,s.segments[i].phase,0xfffffffeu+j)==
+                       spider_segment_angle(out[i].rate,out[i].phase,3u+j));
+        }
+        s.count=38;assert(spider_segments_build(&s,100u,200u,out,&r));
+        assert(r.count==38 && !r.owned_textures && out[38].rate==0);
+        memcpy(unchanged,out,sizeof(out));
+        s.segments[37].rate=256;
+        assert(!spider_segments_build(&s,100,200,out,&r));
+        assert(!memcmp(out,unchanged,sizeof(out)));
     }
     return 0;
 }

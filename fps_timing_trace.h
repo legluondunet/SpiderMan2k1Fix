@@ -54,7 +54,7 @@ static void SpiderFPSTiming_Init(int enabled,int timer_requested,void (*logger)(
     }
     fps_timing_log=logger;fps_timing_enabled=1;
     spider_state_timer_report_startup(timer_requested);
-    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=20; F7 expected release / F8 control regained; F3/F4 detached geometry roundtrip and actor preflight; no live restore");
+    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=21; F7 expected release / F8 control regained; F3/F4 detached segment phase preview; no live restore");
 }
 
 typedef struct SpiderFPSTimingSample {
