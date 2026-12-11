@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=25' in h
+    assert 'trace_version=26' in h
 
 
 
@@ -380,3 +380,16 @@ def test_v25_lifecycle_is_private_rehearsal():
     assert "SAVESTATE-VENOM-LIFECYCLE:" in m and "private bookkeeping only" in m
     for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_apply_edits("):
         assert forbidden not in a
+
+
+
+def test_v26_opcode15_is_observation_only():
+    a=(ROOT/"savestate_venom_plan.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "o.phase.count!=1u || o.phase.opcode_mask!=(1u<<15)" in a
+    assert "spider_venom_op15_observe(" in a
+    assert "SAVESTATE-VENOM-OP15:" in m and "observation only" in m
+    assert "(old_queue.opcode_mask|new_queue.opcode_mask)&(1u<<15)" in m
+    # The existing typed queue must continue to refuse opcode 15.
+    q=(ROOT/"savestate_venom_logical.h").read_text()
+    assert "if(op!=6u && op!=8u && op!=14u)return SPIDER_LOGICAL_UNSUPPORTED;" in q

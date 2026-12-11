@@ -34,6 +34,32 @@ typedef enum SpiderVenomCompositeResult {
     SPIDER_COMPOSITE_HELPER,SPIDER_COMPOSITE_TEXTURE,SPIDER_COMPOSITE_FADE
 } SpiderVenomCompositeResult;
 
+/* V26: opcode15 has a known three-word queue record (header,
+ * length, next link), but its execution/completion semantics have
+ * not been authenticated. Observe only a single validated command.
+ * Do not change V24 acceptance or use this as a restore plan. */
+typedef struct SpiderVenomOp15Observation {
+    SpiderVenomPhase phase;
+    SpiderStateAnimation animation;
+    uint32_t flags218;
+} SpiderVenomOp15Observation;
+
+static int spider_venom_op15_observe(const SpiderStateMeta *m,const uint8_t *image,
+    uint32_t n,SpiderVenomOp15Observation *out){
+    SpiderStateActor actor;
+    SpiderVenomResourceView resource;
+    SpiderStateAnimationReport anim;
+    SpiderVenomOp15Observation o={0};
+    if(!spider_state_find_actor(m,image,n,m->roots[2],0x53c6b8u,313u,0x468u,&actor) ||
+       !spider_venom_resource_view(m,image,n,&resource) ||
+       spider_venom_phase_read(m,image,n,&actor,&resource,&o.phase)!=SPIDER_PHASE_OK ||
+       o.phase.count!=1u || o.phase.opcode_mask!=(1u<<15) ||
+       spider_animation_venom_preview(m,image,n,&anim)!=SPIDER_ANIM_OK)return 0;
+    o.animation=anim.saved;
+    o.flags218=spider_state_le32(image+actor.off+0x218u);
+    *out=o;return 1;
+}
+
 /* Capture one helper's known fields, roundtrip geometry, and rebuild
  * oscillator records relative to destination clock. No native pointers
  * enter output. Slot 4 denotes a logical resource, never an address. */

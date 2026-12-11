@@ -752,3 +752,29 @@ dependencies against the original retail PE before extending typed
 command support; separately establish native list membership,
 constructor/destructor side effects and resource lifetimes.
 Do not enable F4 restore or merge the diagnostic PR yet.
+
+
+
+## V26: opcode15 observation, not reconstruction
+
+The original retail PE was not available in the current workspace.
+Do not claim new disassembly verification. The existing V14 inventory
+already records opcode15 as a three-word allocation (opcode, word
+count, next link). The public spidey-decomp venom.cpp describes the
+generic queue allocation and unlink, and Lookaround uses animation 8,
+but it does not establish opcode15's handler or completion condition.
+Animation 8 alone is insufficient to identify that command's behavior.
+
+V26 adds a private observation of a single validated opcode15 record:
+relative script cursor, elapsed, actor state/substate, flags +0x218,
+animation/frame/completion and path/helper presence. Reuses the
+existing validated resource, phase and animation readers; rejects
+malformed records and cycles. Only runs at F4 when opcode15 appears
+in the existing queue inventory. No native writes, calls, new hooks,
+new options or FPS changes. Existing composite acceptance is unchanged.
+Synthetic fixtures cover valid observation, invalid size/self-link,
+non-opcode15, and composite refusal in either direction and both
+snapshots with unchanged output. No live restore, no persistent file.
+No additional field test required until a consolidated diagnostic build.
+Further support requires authenticating the opcode15 handler against
+the original PE, not inferring semantics from animation 8.

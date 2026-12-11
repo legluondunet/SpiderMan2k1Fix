@@ -273,6 +273,24 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                     s->flip,old_queue.first_opcode,old_queue.last_opcode,old_queue.wait_count,old_queue.wait_flag,
                     new_queue.first_opcode,new_queue.last_opcode,new_queue.wait_count,new_queue.wait_flag);
                 fps_timing_log(line);
+                /* Only examine opcode15 when the existing queue inventory
+                 * reports it. Both inputs are private arena copies. */
+                if((old_queue.opcode_mask|new_queue.opcode_mask)&(1u<<15)){
+                    SpiderVenomOp15Observation op15_saved={0},op15_current={0};
+                    int saved_ok=spider_venom_op15_observe(&spider_state_capture.meta,
+                        spider_state_capture.data,bytes,&op15_saved);
+                    int current_ok=spider_venom_op15_observe(&before,candidate,bytes,&op15_current);
+                    snprintf(line,sizeof(line),"SAVESTATE-VENOM-OP15: flip=%ld saved=%d cursor=%u elapsed=%u state=%u,%u flags=%08X anim=%u,%u,%u path_helper=%u,%u current=%d cursor=%u elapsed=%u state=%u,%u flags=%08X anim=%u,%u,%u path_helper=%u,%u; observation only",
+                        s->flip,saved_ok,op15_saved.phase.cursor,op15_saved.phase.elapsed,
+                        op15_saved.phase.state,op15_saved.phase.substate,(unsigned)op15_saved.flags218,
+                        op15_saved.animation.animation,op15_saved.animation.frame,op15_saved.animation.finished,
+                        op15_saved.phase.path,op15_saved.phase.helper,
+                        current_ok,op15_current.phase.cursor,op15_current.phase.elapsed,
+                        op15_current.phase.state,op15_current.phase.substate,(unsigned)op15_current.flags218,
+                        op15_current.animation.animation,op15_current.animation.frame,op15_current.animation.finished,
+                        op15_current.phase.path,op15_current.phase.helper);
+                    fps_timing_log(line);
+                }
                 old_fade_rc=spider_fade_preview(&spider_state_capture.meta,
                     spider_state_capture.data,bytes,&old_fade);
                 new_fade_rc=spider_fade_preview(&before,candidate,bytes,&new_fade);

@@ -547,6 +547,34 @@ int main(void){
             put(now,v+0x218,0x180);
             assert(spider_composite_trial(&m,now,200,&m,old,300,16384,&plan,&cr)==SPIDER_COMPOSITE_FADE);
             assert(plan.fade.hold==29 && !cr.detached);
+            {
+                SpiderVenomOp15Observation obs,unchanged;
+                SpiderVenomComposite unchanged_plan;
+                memcpy(now,original,sizeof(now));
+                put(now,v+0x390,0);put(now,v+0x394,0);
+                put(now,v+0x128,(8u<<16)|3u);
+                put(now,cmd,15);put(now,cmd+4,3);put(now,cmd+8,0);
+                assert(spider_venom_op15_observe(&m,now,16384,&obs));
+                assert(obs.phase.count==1 && obs.phase.opcode_mask==(1u<<15));
+                assert(obs.animation.animation==8 && obs.animation.frame==3);
+                assert(!obs.phase.path && !obs.phase.helper);
+                memcpy(&unchanged,&obs,sizeof(obs));
+                memcpy(&unchanged_plan,&plan,sizeof(plan));
+                assert(spider_composite_trial(&m,old,100,&m,now,200,16384,&plan,&cr)==SPIDER_COMPOSITE_QUEUE);
+                assert(!cr.detached && !memcmp(&plan,&unchanged_plan,sizeof(plan)));
+                assert(spider_composite_trial(&m,now,200,&m,old,300,16384,&plan,&cr)==SPIDER_COMPOSITE_QUEUE);
+                assert(!cr.detached && !memcmp(&plan,&unchanged_plan,sizeof(plan)));
+                assert(spider_composite_trial(&m,now,200,&m,now,200,16384,&plan,&cr)==SPIDER_COMPOSITE_QUEUE);
+                assert(!cr.detached && !memcmp(&plan,&unchanged_plan,sizeof(plan)));
+                put(now,cmd+4,4);
+                assert(!spider_venom_op15_observe(&m,now,16384,&obs));
+                assert(!memcmp(&obs,&unchanged,sizeof(obs)));
+                put(now,cmd+4,3);put(now,cmd+8,m.bounds[0]+cmd);
+                assert(!spider_venom_op15_observe(&m,now,16384,&obs));
+                assert(!memcmp(&obs,&unchanged,sizeof(obs)));
+                assert(!spider_venom_op15_observe(&m,old,16384,&obs));
+                assert(!memcmp(&obs,&unchanged,sizeof(obs)));
+            }
             memcpy(now,original,sizeof(now));
         }
         assert(!memcmp(now,original,sizeof(now)));
