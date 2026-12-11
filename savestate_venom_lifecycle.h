@@ -23,11 +23,12 @@ typedef struct SpiderLifeGraph {
 typedef struct SpiderLifePool {
     SpiderLifeGraph graph;
     uint8_t occupied[SPIDER_LIFE_MAX];
-    uint32_t count,bytes;
+    uint32_t count,bytes,slot4_borrows;
 } SpiderLifePool;
 typedef struct SpiderLifeReport {
     uint32_t old_objects,new_objects,old_bytes,new_bytes,peak_bytes;
     uint32_t staged,retired,rollback_ok,commit_ok,blockers;
+    uint32_t slot4_old,slot4_new,slot4_peak,slot4_after,slot4_rollback_ok;
 } SpiderLifeReport;
 
 static uint32_t spider_life_add(SpiderLifeGraph *g,uint32_t kind,uint32_t bytes,uint32_t owner){
@@ -144,7 +145,7 @@ static int spider_life_graph(const SpiderVenomComposite *p,SpiderLifeGraph *out)
     *out=g;return 1;
 }
 static int spider_life_pool_valid(const SpiderLifePool *p){
-    uint32_t i,count=0,bytes=0;
+    uint32_t i,count=0,bytes=0,borrows=0;
     if(p->graph.count>SPIDER_LIFE_MAX)return 0;
     for(i=0;i<p->graph.count;++i){
         const SpiderLifeObject *o=&p->graph.objects[i];
@@ -153,9 +154,13 @@ static int spider_life_pool_valid(const SpiderLifePool *p){
         if(!p->occupied[i])continue;
         if(o->owner && !p->occupied[o->owner-1u])return 0;
         if(o->bytes>0xffffffffu-bytes)return 0;
+        if(o->texture_slot){
+            if(o->kind!=SPIDER_LIFE_EFFECT || o->texture_slot!=4u)return 0;
+            ++borrows;
+        }
         ++count;bytes+=o->bytes;
     }
-    return count==p->count && bytes==p->bytes;
+    return count==p->count && bytes==p->bytes && borrows==p->slot4_borrows;
 }
 /* Command links are logical, never dereferenced; partial graphs are
  * not published. Retire dependents before their owner. */
@@ -164,10 +169,16 @@ static int spider_life_retire(SpiderLifePool *p){
     if(!spider_life_graph_valid(&p->graph) || !spider_life_pool_valid(p))return 0;
     while(i--){
         if(!p->occupied[i])continue;
+        /* Drop only this simulated borrow. The resource is external
+         * even when its local borrower count reaches zero. */
+        if(p->graph.objects[i].texture_slot==4u){
+            if(!p->slot4_borrows)return 0;
+            --p->slot4_borrows;
+        }
         p->occupied[i]=0;--p->count;p->bytes-=p->graph.objects[i].bytes;
         if(!spider_life_pool_valid(p))return 0;
     }
-    return !p->count && !p->bytes;
+    return !p->count && !p->bytes && !p->slot4_borrows;
 }
 static int spider_life_stage(const SpiderLifeGraph *g,uint32_t fail_at,SpiderLifePool *p){
     uint32_t i;
@@ -180,6 +191,7 @@ static int spider_life_stage(const SpiderLifeGraph *g,uint32_t fail_at,SpiderLif
             return 0;
         }
         p->occupied[i]=1;++p->count;p->bytes+=g->objects[i].bytes;
+        if(g->objects[i].texture_slot==4u)++p->slot4_borrows;
         if(!spider_life_pool_valid(p))return -1;
     }
     return 1;
@@ -197,18 +209,33 @@ static int spider_life_trial(const SpiderVenomComposite *saved,const SpiderVenom
     r->old_objects=b.count;r->new_objects=a.count;r->old_bytes=b.bytes;r->new_bytes=a.bytes;
     r->peak_bytes=a.bytes+b.bytes;r->blockers=saved->blockers|current->blockers;
     if(!r->blockers)return 0;
+    /* V32: counts refer only to effects in these private graphs,
+     * not the global texture's native reference count. Even zero
+     * known borrowers cannot authorize releasing the shared slot.
+     * Keep the lifetime blocker for either helper direction. */
+    r->slot4_old=old.slot4_borrows;
+    r->slot4_new=saved->kind==SPIDER_PLAN_HELPER?saved->helper.count:0u;
+    if(r->slot4_old!=(current->kind==SPIDER_PLAN_HELPER?current->helper.count:0u) ||
+       ((r->slot4_old || r->slot4_new) && !(r->blockers&SPIDER_BLOCK_TEXTURE_LIFETIME)))return 0;
+    r->slot4_peak=r->slot4_old+r->slot4_new;
     retired=old; /* reference image for rollback checks */
     for(i=0;i<a.count;++i){
         if(spider_life_stage(&a,i,&staged)!=0 || staged.count || staged.bytes ||
            !spider_life_pool_valid(&old) || old.count!=b.count || old.bytes!=b.bytes ||
            memcmp(&old,&retired,sizeof(old)))return 0;
+        if(staged.slot4_borrows || old.slot4_borrows!=r->slot4_old)return 0;
+        ++r->slot4_rollback_ok;
         ++r->rollback_ok;
     }
-    if(spider_life_stage(&a,0xffffffffu,&staged)!=1)return 0;
+    if(spider_life_stage(&a,0xffffffffu,&staged)!=1 ||
+       staged.slot4_borrows!=r->slot4_new ||
+       old.slot4_borrows+staged.slot4_borrows!=r->slot4_peak)return 0;
     r->staged=staged.count;
     retired=old;
     if(!spider_life_retire(&retired) || !spider_life_pool_valid(&staged) ||
        staged.count!=a.count || staged.bytes!=a.bytes)return 0;
+    if(retired.slot4_borrows || staged.slot4_borrows!=r->slot4_new)return 0;
+    r->slot4_after=staged.slot4_borrows;
     r->retired=b.count;r->commit_ok=1;
     return 1;
 }

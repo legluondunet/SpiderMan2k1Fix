@@ -929,3 +929,25 @@ Tests cover identical inventories, same-header ID changes, different
 bounds, alias refusal, record index changes and cross-role reuse.
 No isolated runtime test requested. Effect-list link layout remains
 unverified; do not assume CBody offsets apply.
+
+
+
+## V32: detached shared texture borrower accounting
+
+Track occupied effect slots borrowing logical texture slot4 in
+the existing private allocation pool. Reconcile the count with
+the manifest on each stage and retirement. Every failed stage
+must clear all new borrows while leaving the old pool unchanged.
+Successful trial verifies simultaneous old+new borrow counts and
+retirement of only the old local borrows. Slot4 is external and
+never appears as an owned allocation, including when local counts
+reach zero. A helper trial requires SPIDER_BLOCK_TEXTURE_LIFETIME
+to remain set. New SAVESTATE-VENOM-RESOURCE-BORROWS reports old,
+new, peak, after, rollback and lifetime blocker. This does not
+inspect or modify a native reference counter, prove global resource
+lifetime, enumerate other borrowers, or invoke a release. Tests
+cover 38/40 both directions (78 peak), helper/path both directions,
+zero-borrow phases, missing blocker, corrupted count and staging
+failure after effect creation. V31 CI was still running when
+this work began. No new arena scans, native calls, FPS/settings
+changes or live restore. Real texture lifetime remains a blocker.

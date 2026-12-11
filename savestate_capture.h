@@ -400,6 +400,11 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                             lifecycle.peak_bytes,lifecycle.staged,lifecycle.retired,lifecycle.rollback_ok,lifecycle.commit_ok,
                             (unsigned)lifecycle.blockers);
                         fps_timing_log(line);
+                        snprintf(line,sizeof(line),"SAVESTATE-VENOM-RESOURCE-BORROWS: flip=%ld ok=%d slot=4 old=%u new=%u peak=%u after=%u rollback=%u lifetime_blocked=%u; local simulated borrowers only, external resource never retired",
+                            s->flip,life_ok,lifecycle.slot4_old,lifecycle.slot4_new,
+                            lifecycle.slot4_peak,lifecycle.slot4_after,lifecycle.slot4_rollback_ok,
+                            (lifecycle.blockers&SPIDER_BLOCK_TEXTURE_LIFETIME)!=0u);
+                        fps_timing_log(line);
                     }
                 }
                 /* Both copies were taken with the opt-in timer lease.

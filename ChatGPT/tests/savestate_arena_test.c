@@ -838,7 +838,14 @@ int main(void){
         assert(r.old_objects==47 && r.new_objects==45 && r.rollback_ok==45);
         assert(r.old_bytes==7828 && r.new_bytes==7468 && r.peak_bytes==15296);
         assert(r.staged==45 && r.retired==47 && r.commit_ok && r.blockers);
+        assert(r.slot4_old==40 && r.slot4_new==38 && r.slot4_peak==78 &&
+            r.slot4_after==38 && r.slot4_rollback_ok==45);
+        a.blockers=b.blockers=0x5fu; /* missing external lifetime blocker */
+        assert(!spider_life_trial(&a,&b,&r) && !r.commit_ok);
+        a.blockers=b.blockers=0x7fu;
         assert(spider_life_trial(&b,&a,&r) && r.rollback_ok==47);
+        assert(r.slot4_old==38 && r.slot4_new==40 && r.slot4_peak==78 &&
+            r.slot4_after==40 && r.slot4_rollback_ok==47);
         assert(spider_life_graph(&a,&g));
         assert(spider_life_graph_valid(&g));
         {
@@ -866,24 +873,34 @@ int main(void){
             assert(!spider_life_graph_valid(&bad));
             bad=g;bad.count=SPIDER_LIFE_MAX+1;
             assert(!spider_life_graph_valid(&bad));
+            assert(pool.slot4_borrows==38);
+            ++pool.slot4_borrows;
+            assert(!spider_life_pool_valid(&pool));
+            pool=unchanged;
             pool.occupied[0]=2;
             assert(!spider_life_pool_valid(&pool));
             pool=unchanged;pool.occupied[1]=0;
             assert(!spider_life_pool_valid(&pool));
         }
-        assert(spider_life_stage(&g,4,&pool)==0 && !pool.count && !pool.bytes);
+        assert(spider_life_stage(&g,4,&pool)==0 && !pool.count && !pool.bytes && !pool.slot4_borrows);
+        assert(spider_life_stage(&g,20,&pool)==0 && !pool.count && !pool.bytes && !pool.slot4_borrows);
         assert(spider_life_stage(&g,0xffffffffu,&pool)==1);
-        assert(spider_life_retire(&pool) && !pool.count && !pool.bytes);
+        assert(pool.slot4_borrows==38);
+        assert(spider_life_retire(&pool) && !pool.count && !pool.bytes && !pool.slot4_borrows);
         a.helper.segments[37].owns_texture=1;
         assert(!spider_life_trial(&a,&b,&r) && !r.commit_ok);
         a.kind=SPIDER_PLAN_PATH;a.path.length=6;a.path.words[0]=11;a.path.words[1]=6;
         a.path.count=48;
         assert(spider_life_trial(&a,&b,&r));
         assert(r.new_objects==2 && r.new_bytes==600 && r.rollback_ok==2);
+        assert(r.slot4_old==40 && !r.slot4_new && r.slot4_peak==40 && !r.slot4_after);
+        assert(spider_life_trial(&b,&a,&r));
+        assert(!r.slot4_old && r.slot4_new==40 && r.slot4_peak==40 && r.slot4_after==40);
         b.kind=SPIDER_PLAN_FADE;b.phase.count=b.queue.count=2;
         b.queue.words[0][0]=6;b.queue.words[0][4]=2;
         b.queue.words[1][0]=14;b.queue.words[1][1]=3;
         assert(spider_life_trial(&a,&b,&r) && r.old_objects==2 && r.old_bytes==32);
+        assert(!r.slot4_old && !r.slot4_new && !r.slot4_peak && !r.slot4_after);
         assert(spider_life_graph(&b,&g) && spider_life_graph_valid(&g));
         g.objects[0].link=1;
         assert(!spider_life_graph_valid(&g));

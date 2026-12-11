@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=31' in h
+    assert 'trace_version=32' in h
 
 
 
@@ -459,3 +459,15 @@ def test_v31_effect_identity_is_inventory_only():
     assert "if(old_helper_rc==SPIDER_HELPER_OK && new_helper_rc==SPIDER_HELPER_OK)" in m
     for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_apply_edits("):
         assert forbidden not in a
+
+
+
+def test_v32_shared_resource_borrow_accounting_is_private():
+    a=(ROOT/"savestate_venom_lifecycle.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "borrows==p->slot4_borrows" in a
+    assert "staged.slot4_borrows || old.slot4_borrows!=r->slot4_old" in a
+    assert "r->slot4_peak=r->slot4_old+r->slot4_new" in a
+    assert "!(r->blockers&SPIDER_BLOCK_TEXTURE_LIFETIME)" in a
+    assert "SAVESTATE-VENOM-RESOURCE-BORROWS:" in m
+    assert "local simulated borrowers only, external resource never retired" in m
