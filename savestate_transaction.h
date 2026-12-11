@@ -89,11 +89,9 @@ static int spider_state_plan_player(const SpiderStateMeta *saved_m,const uint8_t
 /* Apply all edits to a caller-owned PRIVATE copy or none. Check the
  * expected bytes, non-overlap and bounds before the first change.
  * The expected bytes also form the undo record. No OS calls. */
-static int spider_state_apply_edits(uint8_t *scratch,uint32_t n,
-                                    const SpiderStateFieldEdit *edits,unsigned count,
-                                    unsigned *changed){
+static int spider_state_edits_valid(const uint8_t *scratch,uint32_t n,
+    const SpiderStateFieldEdit *edits,unsigned count){
     unsigned i,j;
-    *changed=0;
     if(!count || count>32u)return 0;
     for(i=0;i<count;++i){
         const SpiderStateFieldEdit *e=&edits[i];
@@ -105,6 +103,14 @@ static int spider_state_apply_edits(uint8_t *scratch,uint32_t n,
             if(e->off<p->off+p->len && p->off<e->off+e->len)return 0;
         }
     }
+    return 1;
+}
+static int spider_state_apply_edits(uint8_t *scratch,uint32_t n,
+                                    const SpiderStateFieldEdit *edits,unsigned count,
+                                    unsigned *changed){
+    unsigned i,j;
+    *changed=0;
+    if(!spider_state_edits_valid(scratch,n,edits,count))return 0;
     for(i=0;i<count;++i){
         const SpiderStateFieldEdit *e=&edits[i];
         if(memcmp(e->expected,e->desired,e->len))++*changed;
@@ -121,6 +127,48 @@ static int spider_state_apply_edits(uint8_t *scratch,uint32_t n,
         }
     }
     return 1;
+}
+/* V33: rehearse every interruption position, including after the
+ * last field but before publication. Caller-owned private image ONLY.
+ * No external worker or native memory may access this buffer.
+ * Each prefix is undone in reverse and checked against the expected
+ * bytes; a full image hash is compared before/after the trial. */
+typedef struct SpiderScalarTrial {
+    uint32_t fields,changed,rollback_cases,forward_ok,hash_equal,ok;
+} SpiderScalarTrial;
+static int spider_state_rehearse_edits(uint8_t *scratch,uint32_t n,
+    const SpiderStateFieldEdit *edits,unsigned count,SpiderScalarTrial *r){
+    uint32_t before;
+    unsigned stop,i,changed=0;
+    memset(r,0,sizeof(*r));
+    if(!spider_state_edits_valid(scratch,n,edits,count))return 0;
+    r->fields=count;before=spider_state_hash(scratch,n);
+    for(stop=0;stop<=count;++stop){
+        for(i=0;i<stop;++i)
+            memcpy(scratch+edits[i].off,edits[i].desired,edits[i].len);
+        /* Check the staged prefix and untouched suffix. */
+        for(i=0;i<count;++i){
+            const SpiderStateFieldEdit *e=&edits[i];
+            if(memcmp(scratch+e->off,i<stop?e->desired:e->expected,e->len)){
+                while(stop){const SpiderStateFieldEdit *u=&edits[--stop];
+                    memcpy(scratch+u->off,u->expected,u->len);}
+                return 0;
+            }
+        }
+        i=stop;
+        while(i){const SpiderStateFieldEdit *e=&edits[--i];
+            memcpy(scratch+e->off,e->expected,e->len);}
+        if(!spider_state_edits_valid(scratch,n,edits,count))return 0;
+        ++r->rollback_cases;
+    }
+    if(!spider_state_apply_edits(scratch,n,edits,count,&changed))return 0;
+    r->forward_ok=1;r->changed=changed;
+    i=count;
+    while(i){const SpiderStateFieldEdit *e=&edits[--i];
+        memcpy(scratch+e->off,e->expected,e->len);}
+    r->hash_equal=spider_state_hash(scratch,n)==before;
+    if(!r->hash_equal || !spider_state_edits_valid(scratch,n,edits,count))return 0;
+    r->ok=1;return 1;
 }
 static int spider_state_apply_private(uint8_t *scratch,uint32_t n,
                                       const SpiderStatePlayerPlan *plan,

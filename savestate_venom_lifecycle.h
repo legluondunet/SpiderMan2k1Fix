@@ -239,4 +239,42 @@ static int spider_life_trial(const SpiderVenomComposite *saved,const SpiderVenom
     r->retired=b.count;r->commit_ok=1;
     return 1;
 }
+/* V33: aggregate independent evidence, never turn a private success
+ * into authorization for a native transaction. A refused same-phase
+ * script trial does not invalidate the detached cross-phase model;
+ * it is explicitly recorded as a separate unsupported operation. */
+typedef struct SpiderUnifiedTrial {
+    uint32_t passed,refused,blockers,private_ready;
+} SpiderUnifiedTrial;
+enum {
+    SPIDER_UNIFIED_BODY=1u,SPIDER_UNIFIED_COMPOSITE=2u,
+    SPIDER_UNIFIED_LIFECYCLE=4u,SPIDER_UNIFIED_SCALARS=8u,
+    SPIDER_UNIFIED_SAME_PHASE=16u
+};
+static void spider_unified_trial(const SpiderBodyListsReport *body,
+    int composite_ok,const SpiderVenomCompositeReport *composite,
+    int life_ok,const SpiderLifeReport *life,
+    int scalar_ok,const SpiderScalarTrial *scalar,int same_phase_ok,
+    SpiderUnifiedTrial *r){
+    const uint32_t base=SPIDER_UNIFIED_BODY|SPIDER_UNIFIED_COMPOSITE|
+        SPIDER_UNIFIED_LIFECYCLE|SPIDER_UNIFIED_SCALARS;
+    memset(r,0,sizeof(*r));
+    if(body->compared && body->topology_ok==3u && !body->topology_blocked)
+        r->passed|=SPIDER_UNIFIED_BODY;
+    if(composite_ok && composite->detached && composite->blockers)
+        r->passed|=SPIDER_UNIFIED_COMPOSITE;
+    if(life_ok && life->commit_ok && life->rollback_ok==life->new_objects &&
+       life->slot4_rollback_ok==life->new_objects && life->blockers==composite->blockers &&
+       life->slot4_after==life->slot4_new && life->slot4_peak==life->slot4_old+life->slot4_new)
+        r->passed|=SPIDER_UNIFIED_LIFECYCLE;
+    if(scalar_ok && scalar->ok && scalar->forward_ok && scalar->hash_equal &&
+       scalar->fields>=15u && scalar->rollback_cases==scalar->fields+1u)
+        r->passed|=SPIDER_UNIFIED_SCALARS;
+    if(same_phase_ok && (r->passed&SPIDER_UNIFIED_SCALARS))
+        r->passed|=SPIDER_UNIFIED_SAME_PHASE;
+    r->refused=(base|SPIDER_UNIFIED_SAME_PHASE)&~r->passed;
+    r->blockers=SPIDER_BLOCK_WORLD|SPIDER_BLOCK_POSE|SPIDER_BLOCK_NATIVE_QUEUE|
+        SPIDER_BLOCK_SCRIPT_BOUNDARY|composite->blockers|life->blockers;
+    r->private_ready=(r->passed&base)==base;
+}
 #endif

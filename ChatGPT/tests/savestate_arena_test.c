@@ -101,6 +101,15 @@ int main(void){
         bad=plan;bad.edits[4].expected[0]^=1;
         assert(!spider_state_apply_private(current,8192,&bad,&changed));
         assert(!memcmp(current,original,sizeof(current)));
+        {
+            SpiderScalarTrial trial;
+            assert(spider_state_rehearse_edits(current,8192,plan.edits,SPIDER_STATE_PLAYER_FIELDS,&trial));
+            assert(trial.ok && trial.forward_ok && trial.hash_equal &&
+                trial.fields==5 && trial.rollback_cases==6 && trial.changed==4);
+            assert(!memcmp(current,original,sizeof(current)));
+            assert(!spider_state_rehearse_edits(current,8192,bad.edits,SPIDER_STATE_PLAYER_FIELDS,&trial));
+            assert(!trial.ok && !memcmp(current,original,sizeof(current)));
+        }
         assert(spider_state_apply_private(current,8192,&plan,&changed));
         assert(changed==4);
         for(i=0;i<8192;++i){
@@ -936,6 +945,34 @@ int main(void){
         b.items[0]=b.items[1];moves=99;
         assert(!spider_body_topology_trial(&a,&b,&moves) && moves==99);
         b.count--;assert(!spider_body_topology_trial(&a,&b,&moves));
+    }
+    {
+        SpiderBodyListsReport body={0};
+        SpiderVenomCompositeReport composite={0};
+        SpiderLifeReport life={0};
+        SpiderScalarTrial scalar={0};
+        SpiderUnifiedTrial r;
+        body.compared=1;body.topology_ok=3;
+        composite.detached=1;composite.blockers=0x7f;
+        life.commit_ok=1;life.new_objects=45;
+        life.rollback_ok=life.slot4_rollback_ok=45;life.blockers=0x7f;
+        life.slot4_old=40;life.slot4_new=life.slot4_after=38;life.slot4_peak=78;
+        scalar.ok=scalar.forward_ok=scalar.hash_equal=1;scalar.fields=15;scalar.rollback_cases=16;
+        spider_unified_trial(&body,1,&composite,1,&life,1,&scalar,0,&r);
+        assert(r.private_ready && r.passed==15 && r.refused==16 && r.blockers==0x7f);
+        spider_unified_trial(&body,1,&composite,1,&life,1,&scalar,1,&r);
+        assert(r.private_ready && r.passed==31 && !r.refused && r.blockers);
+        body.topology_blocked=2;
+        spider_unified_trial(&body,1,&composite,1,&life,1,&scalar,1,&r);
+        assert(!r.private_ready && (r.refused&SPIDER_UNIFIED_BODY));
+        body.topology_blocked=0;life.slot4_after=37;
+        spider_unified_trial(&body,1,&composite,1,&life,1,&scalar,1,&r);
+        assert(!r.private_ready && (r.refused&SPIDER_UNIFIED_LIFECYCLE));
+        life.slot4_after=38;scalar.rollback_cases=15;
+        spider_unified_trial(&body,1,&composite,1,&life,1,&scalar,1,&r);
+        assert(!r.private_ready && (r.refused&SPIDER_UNIFIED_SCALARS));
+        spider_unified_trial(&body,0,&composite,0,&life,0,&scalar,0,&r);
+        assert(!r.private_ready && r.blockers);
     }
     return 0;
 }

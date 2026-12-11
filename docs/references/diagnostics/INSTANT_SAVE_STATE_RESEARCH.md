@@ -951,3 +951,26 @@ zero-borrow phases, missing blocker, corrupted count and staging
 failure after effect creation. V31 CI was still running when
 this work began. No new arena scans, native calls, FPS/settings
 changes or live restore. Real texture lifetime remains a blocker.
+
+
+
+## V33: combined private rehearsal and scalar undo verification
+
+V32 both CI runs passed (48713784215, 48713784237). Rehearse every
+prefix of validated scalar edits on the private F4 image, including
+the complete prefix before publication; undo in reverse order and
+verify the expected bytes after each interruption. Rehearse the full
+forward operation and undo; compare full-image hashes before/after.
+Only after success run the existing private grouped edit trial.
+SAVESTATE-SCALAR-TRIAL records fields, changed fields, rollback cases,
+forward and hash checks. SAVESTATE-UNIFIED combines independently
+observed body topology (bit 1), detached composite (2), ownership/
+borrow lifecycle (4), grouped scalar rehearsal (8), and same-phase
+script edit (16). private_ready means the first four independent
+trials passed; it is NOT an integrated live transaction, and same-
+phase edits remain separately reported. Every result retains base
+world, pose, queue and script-boundary blockers. No new hooks,
+settings, native writes or FPS changes. Tests cover invalid scalar
+plan refusal, byte-for-byte unchanged fixture, and partial evidence
+or inconsistent lifecycle rejection. Future work requires actual
+native dependency evidence, not removal of these guards.

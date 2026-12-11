@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=32' in h
+    assert 'trace_version=33' in h
 
 
 
@@ -471,3 +471,16 @@ def test_v32_shared_resource_borrow_accounting_is_private():
     assert "!(r->blockers&SPIDER_BLOCK_TEXTURE_LIFETIME)" in a
     assert "SAVESTATE-VENOM-RESOURCE-BORROWS:" in m
     assert "local simulated borrowers only, external resource never retired" in m
+
+
+
+def test_v33_scalar_undo_and_unified_report_are_private():
+    a=(ROOT/"savestate_transaction.h").read_text()
+    l=(ROOT/"savestate_venom_lifecycle.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "for(stop=0;stop<=count;++stop)" in a
+    assert "r->hash_equal=spider_state_hash(scratch,n)==before" in a
+    assert "scalar->rollback_cases==scalar->fields+1u" in l
+    assert "r->private_ready=(r->passed&base)==base" in l
+    assert "SAVESTATE-UNIFIED:" in m and "independent private trials, NO live restore" in m
+    assert m.index("scalar_ok=spider_state_rehearse_edits(") < m.index("spider_state_apply_edits(candidate,bytes,actors.edits")

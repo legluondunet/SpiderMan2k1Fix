@@ -247,8 +247,11 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                 SpiderVenomPhaseReport phase;
                 SpiderVenomPhaseResult phase_rc;
                 SpiderVenomComposite composite,current_composite;
-                SpiderLifeReport lifecycle;
-                SpiderVenomCompositeReport composite_report;
+                SpiderLifeReport lifecycle={0};
+                SpiderVenomCompositeReport composite_report={0};
+                SpiderScalarTrial scalar_trial={0};
+                SpiderUnifiedTrial unified;
+                int composite_ok=0,life_ok=0,scalar_ok=0;
                 SpiderVenomCompositeResult composite_rc;
                 SpiderGeometryReport old_geo,new_geo;
                 SpiderSegmentPreview old_segments,new_segments;
@@ -393,8 +396,9 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                         composite_report.current_points,composite_report.texture_slots,
                         (unsigned)composite_report.blockers,composite_report.detached);
                     fps_timing_log(line);
-                    if(composite_rc==SPIDER_COMPOSITE_OK){
-                        int life_ok=spider_life_trial(&composite,&current_composite,&lifecycle);
+                    composite_ok=composite_rc==SPIDER_COMPOSITE_OK;
+                    if(composite_ok){
+                        life_ok=spider_life_trial(&composite,&current_composite,&lifecycle);
                         snprintf(line,sizeof(line),"SAVESTATE-VENOM-LIFECYCLE: flip=%ld ok=%d objects=%u->%u payload=%u->%u peak=%u staged=%u retired=%u rollback=%u committed=%u blockers=%02X; private bookkeeping only",
                             s->flip,life_ok,lifecycle.old_objects,lifecycle.new_objects,lifecycle.old_bytes,lifecycle.new_bytes,
                             lifecycle.peak_bytes,lifecycle.staged,lifecycle.retired,lifecycle.rollback_ok,lifecycle.commit_ok,
@@ -421,13 +425,25 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                     snprintf(line,sizeof(line),"SAVESTATE-VENOM-SCRIPT: flip=%ld result=%u commands=%u command_timers=%u planned_fields=%u; phase-limited private plan only",
                         s->flip,(unsigned)mission_result,commands,command_timers,actors.count);
                     fps_timing_log(line);
-                    if(spider_state_apply_edits(candidate,bytes,actors.edits,actors.count,&changed_fields)){
+                    scalar_ok=spider_state_rehearse_edits(candidate,bytes,actors.edits,actors.count,&scalar_trial);
+                    snprintf(line,sizeof(line),"SAVESTATE-SCALAR-TRIAL: flip=%ld ok=%d fields=%u changed=%u rollback=%u forward=%u hash_equal=%u; private copy only",
+                        s->flip,scalar_ok,scalar_trial.fields,scalar_trial.changed,scalar_trial.rollback_cases,
+                        scalar_trial.forward_ok,scalar_trial.hash_equal);
+                    fps_timing_log(line);
+                    if(scalar_ok && spider_state_apply_edits(candidate,bytes,actors.edits,actors.count,&changed_fields)){
                         group_ok=1;
                         snprintf(line,sizeof(line),"SAVESTATE-ACTOR-RESTORE: flip=%ld actors=3 fields=%u changed=%u; rebased stamps; private copy only, NO live restore",
                             s->flip,actors.count,changed_fields);
                         fps_timing_log(line);
                     }
                 }
+                spider_unified_trial(&body_lists,composite_ok,&composite_report,
+                    life_ok,&lifecycle,scalar_ok && group_ok,&scalar_trial,
+                    mission_result==SPIDER_VENOM_OK,&unified);
+                snprintf(line,sizeof(line),"SAVESTATE-UNIFIED: flip=%ld passed=%02X refused=%02X blockers=%02X private_ready=%u; independent private trials, NO live restore",
+                    s->flip,(unsigned)unified.passed,(unsigned)unified.refused,
+                    (unsigned)unified.blockers,unified.private_ready);
+                fps_timing_log(line);
                 if(!group_ok){
                     fps_timing_log("SAVESTATE-ACTOR-RESTORE: grouped preflight refused; NO live restore");
                     if(spider_state_timer_requested &&
