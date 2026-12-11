@@ -9,6 +9,7 @@
 /* Active means the common observer is armed, not permission to write. */
 static int fps_script_trial_active,fps_script_trial_attempted,fps_script_trial_verified;
 static unsigned fps_script_trial_reports;
+static int fps_script_trial_collect;
 static long fps_script_trial_flip;
 
 /* Counts per contiguous eligible gameplay segment; no actor pointers
@@ -65,8 +66,10 @@ static void fps_script_trial_onflip(long flip,int eligible,const char name[9],ui
     fps_script_trial_active=0;fps_script_trial_flip=flip;
     /* Keep the legacy heading experiment isolated. FPSTimingTrace
      * is already required by the enclosing diagnostic entry point. */
-    if(!eligible || fps_timing_heading_trial){
-        fps_script_coverage_boundary(flip,0,name,resource);return;
+    fps_script_trial_collect=fps_timing_enabled && fps_timing_reports<FPS_TIMING_LIMIT;
+    if(!eligible || fps_timing_heading_trial || (!fps_script_trial_collect && !fps_timing_script_trial)){
+        if(fps_script_trial_collect)fps_script_coverage_boundary(flip,0,name,resource);
+        return;
     }
     if(!fps_script_trial_attempted){
         fps_script_trial_attempted=1;
@@ -80,7 +83,7 @@ static void fps_script_trial_onflip(long flip,int eligible,const char name[9],ui
             "FPS-SCRIPT-CADENCE: refused native signatures; waits unchanged");
     }
     fps_script_trial_active=fps_script_trial_verified;
-    fps_script_coverage_boundary(flip,fps_script_trial_active,name,resource);
+    if(fps_script_trial_collect)fps_script_coverage_boundary(flip,fps_script_trial_active,name,resource);
 }
 
 static void fps_script_trial_adjust(void *obj){
@@ -94,7 +97,7 @@ static void fps_script_trial_adjust(void *obj){
     char line[384];
     if(!fps_timing_read(actor,&vt,4) || vt!=0x53b2e8u ||
        !fps_timing_read(actor+0x46u,&init_flags,2) || !(init_flags&4u))return;
-    ++fps_script_coverage.initial;
+    if(fps_script_trial_collect)++fps_script_coverage.initial;
     if(!fps_timing_read(0x60cfa4u,&mode,4) || mode ||
        !fps_timing_read(0x5fae98u,&g1,4) || g1 ||
        !fps_timing_read(0x60cfb0u,&g2,4) || g2 ||
@@ -103,7 +106,7 @@ static void fps_script_trial_adjust(void *obj){
        bounds[2]>=bounds[3] || bounds[3]-bounds[2]>0x2000000u ||
        actor<bounds[2] || actor>=bounds[3] || (actor&31u) ||
        bounds[3]-actor<sizeof(body) ||
-       !fps_timing_read(actor,body,sizeof(body))){++fps_script_coverage.environment;return;}
+       !fps_timing_read(actor,body,sizeof(body))){if(fps_script_trial_collect)++fps_script_coverage.environment;return;}
     /* Initial live class, literal terminal wait, no motion, special
      * effect cadence, event or auxiliary counters. Other wait forms
      * (including movement precomputation on certain levels) unchanged. */
@@ -119,9 +122,9 @@ static void fps_script_trial_adjust(void *obj){
        fps_script_trial_u32(body+0x68u) || spider_wait_word(body+0x88u) ||
        spider_wait_word(body+0x8au) || spider_wait_word(body+0x8cu) ||
        fps_script_trial_u32(body+0x328u) ||
-       spider_wait_word(body+0x32cu)!=0xffffu){++fps_script_coverage.state;return;}
+       spider_wait_word(body+0x32cu)!=0xffffu){if(fps_script_trial_collect)++fps_script_coverage.state;return;}
     current=fps_script_trial_u32(body+0x230u);
-    if(!current || current>65535u){++fps_script_coverage.state;return;}
+    if(!current || current>65535u){if(fps_script_trial_collect)++fps_script_coverage.state;return;}
     node=spider_wait_word(body+0xdeu);ip=fps_script_trial_u32(body+0x24cu);
     if(!fps_timing_read(0x6b4668u,trg,sizeof(trg)) ||
        trg[0]<bounds[2] || trg[0]>=bounds[3] || (trg[0]&3u) ||
@@ -133,12 +136,12 @@ static void fps_script_trial_adjust(void *obj){
        fps_script_trial_u32(header+8)!=trg[2] ||
        !fps_timing_read(trg[1]+4u*node,pair,sizeof(pair)) ||
        pair[0]<trg[0]+12u+4u*trg[2] || pair[1]<=pair[0] ||
-       pair[1]>bounds[3] || (pair[0]&1u) || (pair[1]&1u)){++fps_script_coverage.table;return;}
+       pair[1]>bounds[3] || (pair[0]&1u) || (pair[1]&1u)){if(fps_script_trial_collect)++fps_script_coverage.table;return;}
     node_size=pair[1]-pair[0];
     if(node_size>sizeof(raw) || !fps_timing_read(pair[0],raw,node_size) ||
        !spider_wait_single_node(raw,node_size,pair[0]&3u,trg[2],&command,&duration) ||
        ip!=pair[0]+command+4u || current!=duration ||
-       !spider_wait_trial_plan(duration,&plan)){++fps_script_coverage.layout;return;}
+       !spider_wait_trial_plan(duration,&plan)){if(fps_script_trial_collect)++fps_script_coverage.layout;return;}
     field=actor+0x230u;
     /* Recheck the live resource and wait field; write exactly one
      * aligned DWORD in the native writable object, before its first
@@ -149,11 +152,12 @@ static void fps_script_trial_adjust(void *obj){
        VirtualQuery((void*)field,&mbi,sizeof(mbi))!=sizeof(mbi) ||
        mbi.State!=MEM_COMMIT || mbi.Protect!=PAGE_READWRITE ||
        field<(uintptr_t)mbi.BaseAddress ||
-       mbi.RegionSize<4u || field-(uintptr_t)mbi.BaseAddress>mbi.RegionSize-4u){++fps_script_coverage.recheck;return;}
+       mbi.RegionSize<4u || field-(uintptr_t)mbi.BaseAddress>mbi.RegionSize-4u){if(fps_script_trial_collect)++fps_script_coverage.recheck;return;}
     /* In control runs, use exactly the same authentication and
      * eligibility checks but never write the native wait. The model
      * is the hypothetical 30Hz plan, not a measured wait duration. */
     if(!fps_timing_script_trial){
+        if(!fps_script_trial_collect)return;
         ++fps_script_coverage.observed;
         if(duration<=4u)++fps_script_coverage.short_observed;
         if(fps_script_trial_reports<256u){
@@ -168,6 +172,7 @@ static void fps_script_trial_adjust(void *obj){
         return;
     }
     memcpy((void*)field,&plan.adjusted,4);
+    if(!fps_script_trial_collect)return;
     ++fps_script_coverage.adjusted;
     if(duration<=4u)++fps_script_coverage.short_adjusted;
     if(fps_script_trial_reports<256u){
