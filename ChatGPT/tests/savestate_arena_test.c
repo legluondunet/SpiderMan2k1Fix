@@ -4,6 +4,7 @@
 #include "venom_delay_gate.h"
 #include "player_script_model.h"
 #include "player_heading_model.h"
+#include "script_cadence_model.h"
 static void put(uint8_t *b,unsigned off,uint32_t v){
     unsigned i; for(i=0;i<4;i++) b[off+i]=(uint8_t)(v>>(i*8));
 }
@@ -1235,6 +1236,55 @@ int main(void){
         memcpy(resource+16u,resource+12u,4u);
         assert(!spider_signal_relocated_view(resource,sizeof(resource),base,&v));
         assert(!memcmp(&v,&unchanged,sizeof(v)));
+    }
+    {
+        SpiderScriptCadence c={0};
+        SpiderScriptDeadline d={0},keep;
+        unsigned i,j;
+        const uint32_t durations[]={32,128,256,128,4,4,4,4,4,4,4,4,4,
+            4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,128,32,128};
+        const uint32_t patterns[][5]={{1,1,1,1,1},{2,2,2,2,2},
+            {3,3,3,3,3},{2,1,3,2,2},{6,6,6,6,6}};
+        assert(sizeof(durations)/sizeof(durations[0])==34u);
+        for(i=0;i<5u;++i){
+            uint32_t tick=0xfffffff0u;
+            uint64_t activation=0,last=0;
+            unsigned n=0;
+            assert(spider_cadence_start(&c,tick,1u,3u));
+            for(j=0;j<34u;++j){
+                assert(spider_cadence_terminal_wait(&c,activation,durations[j],&d));
+                while(!spider_cadence_due(&c,&d)){
+                    tick+=patterns[i][n++%5u];
+                    assert(spider_cadence_advance(&c,tick,1u,0)>=0);
+                }
+                assert(d.completion>=last && c.wall>=d.completion);
+                assert(c.wall-d.completion<6u);
+                last=d.completion;activation=d.next_activation;
+            }
+            assert(last==1203u);
+        }
+        assert(spider_cadence_start(&c,100u,2u,3u));
+        assert(spider_cadence_advance(&c,102u,2u,0)==0);
+        assert(c.wall==2u && c.logical==0u);
+        assert(spider_cadence_terminal_wait(&c,0u,1u,&d));
+        assert(spider_cadence_advance(&c,102u,2u,1)==0);
+        assert(!spider_cadence_due(&c,&d));
+        assert(spider_cadence_advance(&c,9000u,2u,0)==0);
+        assert(c.wall==2u && c.logical==0u);
+        assert(spider_cadence_advance(&c,9001u,2u,0)==1);
+        assert(c.wall==3u && c.logical==3u);
+        assert(spider_cadence_advance(&c,9004u,2u,0)==1);
+        assert(spider_cadence_due(&c,&d));
+        assert(spider_cadence_advance(&c,9011u,2u,0)==-1);
+        assert(!spider_cadence_due(&c,&d));
+        assert(spider_cadence_start(&c,0u,3u,2u));
+        assert(!spider_cadence_due(&c,&d)); /* stale epoch */
+        keep=d;
+        assert(!spider_cadence_terminal_wait(&c,1u,4u,&d));
+        assert(!spider_cadence_terminal_wait(&c,0u,0u,&d));
+        assert(!spider_cadence_terminal_wait(&c,UINT64_MAX-1u,4u,&d));
+        assert(!memcmp(&keep,&d,sizeof(d)));
+        assert(spider_cadence_advance(&c,2u,4u,0)==-1);
     }
     return 0;
 }

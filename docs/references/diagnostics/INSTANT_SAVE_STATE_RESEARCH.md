@@ -2240,3 +2240,58 @@ clock pause/reset, input and physics preserved. The
 reference cadence must be justified by measurements
 before adopting it; a general runtime fix is not yet
 implemented. V48 runtime remains untouched.
+
+
+## Detached cadence core and native loop boundary audit
+
+CI for a2bde24 passed both runs48816387705/48816387722.
+Reopened V48 log and verified all138 wait reports, first
+34 nodes in order. Independently checked every adjacent
+reported pair against dt+old_delta-new_delta; no
+countdown mismatches. Observed sum from init to
+zero-active940, zero-active to inactive69, inactive to
+next init67. Full duration1076. Rehashed original PE
+and TRG; no new gameplay run needed.
+
+Native main loop review: 455A8B calls455400 (input/
+object updates, trigger queue drained once at45551D),
+455A9C calls459650 (native clock-gated subsystem),
+455AA1 calls4555A0. The latter is not pure rendering:
+camera-list update460FC0 at4555FC and later actor
+virtual methods including4557E0,4557EF,455893 and
+4558A6. 455AE2 computes debug rate as60/player delta.
+455B4E..455B61 only waits one first-clock tick if that
+clock has not advanced; 4E5D60 is a native spin wait,
+not a demonstrated 20Hz fixed game loop. Original
+initial body delta2 is not evidence that all native
+scripts assume 30Hz, either. Do not treat 20Hz
+observed working reference as established design intent.
+Simply skipping 455400 or repeating it independently
+while preserving 4555A0 would change event/input/
+camera ordering; do not install such a patch.
+
+Queue at6B4688..6B4708 comprises sixteen 8-byte
+records (not 32 records); dispatcher4DE7F0 advances
+until first null command or end, then clears all slots.
+Do not move or repeat that routine without establishing
+native ownership and order. The proposed correction
+must preserve causal event order, not add scene IDs.
+
+Added pure C script_cadence_model.h: explicit caller
+epoch, configurable quantum1..6 (not a selected runtime
+policy), modular native counter, retained fractional
+step, pause/resume rebase, discontinuity refusal (no
+unbounded catchup), detached terminal-wait logical
+deadlines. Test schedules the same 34 durations across
+five render patterns and counter wrap; all give the same
+reference logical completion1203 for quantum3, actual
+delivery may lag by a frame. Also tests pause, stale
+epoch, overflow and refusal. No hooks or native state
+changes. This validates portable clock/deadline math
+for future integration, not the actual native event
+scheduler. Caller must provide lifecycle, once-only
+delivery and audited integration. Need a measured or
+documented reference for intended logical cadence, and
+validate the safe shared scheduling boundary; no
+scene-specific workaround added. V48 remains first
+playable baseline, existing heading trial unchanged.
