@@ -1577,3 +1577,60 @@ Synthetic tests added; actual V42 motion logs not yet supplied.
 No runtime change from V42. Start with ONE 30 FPS run on the
 existing successful V42 artifact; no need to rebuild for
 the offline tool. Do not prescribe 20 FPS as a fix.
+
+
+## V42 field run at 30 FPS — 2026-12-11 12:38:28 (Linux/Wine)
+
+Maintainer visually confirms during scripted room/window chase
+Venom is visible but Spider-Man is missing from the expected
+following shot. Venom exits through the window; Spider-Man
+remains inside attached to the wall at script release. This
+is a confirmed visual defect before return of manual control,
+not merely a later Game Over.
+
+Build ef1c065 trace42, exact original SHA verified, limiter30.
+27 eligible 120-Flip windows, 3983..4080 ms, median4000 ms.
+178 motion samples seq1..178, calls965..1142, all after_ok=1,
+no motion cap; anchor seq55 flip4343 tick12852 (4022->4030)
+and release seq178 flip4466 tick13099. No confirmed focus
+pause. V42 records the following pre-input states:
+- seq112 flip4400 tick12966 mode0x10 anim21 flags0003,
+  B present normal Y=0, C absent; Z=18402464.
+- seq117 flip4405 mode0x40 anim223 finished.
+- seq118 flip4406 tick12979 mode2 anim224 frame1,
+  XYZ=(75264234,4211200,18378034).
+- seq121..125 flips4409..4413 mode2 anim224, flags0101,
+  B and C both present normal Y=4095; movement Y=0;
+  position fixed at (75336834,3827200,18331414) for five
+  consecutive observations. Partial C prerequisites present,
+  but native input/material checks and actual branch not known.
+- seq126 flip4414 tick12994 mode4 flags0001 B present
+  normal Y=0, C absent, movement=(-270,38400,-26310),
+  orientation=(0,61440,0), XYZ=(75336564,3865600,18305104).
+  All observed B prerequisites match the previously authenticated
+  0x4BFEC0 routine; C prerequisites do not match at this sample.
+- seq127 flip4415 tick12997 mode1 flags0002 both absent,
+  anim227 frame1, movement=(0,0,0), orientation=(61440,0,45),
+  XYZ=(75162130,3565056,18125630). This is consistent with
+  B contact transition in the outer AI between samples,
+  not proof of exact callsite, material or query result.
+  The script dispatches 4038->4046 only after this observed
+  change. Input action9 still asserted Y=127.
+- seq127..148 flips4415..4436 same position and zero movement,
+  animation227 then19; final action7 continues and action10
+  changes axes to X=129. At release seq178, animation52 frame8,
+  XYZ=(75158005,3565056,18125704). Script has completed but
+  player has not left the room as visually confirmed.
+
+Thus the wall attachment is associated with a physical
+state transition during the scripted sequence, not a missing
+script instruction or missing Venom signal. Candidate B is
+particularly relevant at seq126, but other unobserved physics
+branches remain possible. No blind contact suppression or
+forced animation. Need same V42 motion trace at 20 FPS with
+visual outcome (whether the window chase and release are
+correct), matching by anchor and native relative tick. V41
+20 FPS log showed continued Z displacement but lacks these
+contact details and also ended Game Over. Same artifact;
+no additional build required. Restore 30 FPS after diagnostic
+comparison. No live restore or gameplay fix yet.
