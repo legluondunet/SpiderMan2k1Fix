@@ -1541,3 +1541,39 @@ and animation updates. The narrow interval and independent cap
 avoid increasing the general observer report count. Tests check
 scope and source invariants. Compare earliest divergent native
 state using this trace before choosing a correction.
+
+
+## V42 validation and offline motion comparison
+
+Both V42 workflows passed (48780658778, 48780658709).
+Rechecked native movement dispatch table 0x4B86EC/0x4B86CC
+in the authenticated PE. Mode 2 enters 0x4B274D, calls
+contact C routine 0x4BFCE0 at 0x4B2758; mode 4 enters
+0x4B28D9 and, conditional on preceding checks, calls contact
+B at 0x4B2918 and C at 0x4B2927. The C routine is also
+called at 0x4B3CD8. A successful call can exit the current
+state branch. The pre-input observed mode may be changed
+before this dispatch; no proof of actual selected routine.
+
+Previous 30 and 20 FPS traces at cursor4030->4038 show
+animation21 frame14 vs13, countdown28 in both; next
+4038->4046 sampled after 20 vs21 native ticks, animation
+227 vs224. This narrows the observed divergence to roughly
+one third of a second after the action transition, not a
+claim that the underlying causes began there.
+
+Added standalone standard-library motion comparator:
+```bash
+python3 ChatGPT/tools/compare_catch_venom_motion.py log30.log log20.log
+```
+Requires one V42 startup, one anchor 4022->4030, consecutive
+samples and observed final context release; refuses missing
+or ambiguous data. Lists state changes, partial B/C contact
+prerequisites and exact matching relative ticks/cursors;
+no interpolation, no assumed equivalence of physics steps.
+Does not read material/input pointers or establish geometry
+query results. The 20 FPS comparison is not proven successful.
+Synthetic tests added; actual V42 motion logs not yet supplied.
+No runtime change from V42. Start with ONE 30 FPS run on the
+existing successful V42 artifact; no need to rebuild for
+the offline tool. Do not prescribe 20 FPS as a fix.
