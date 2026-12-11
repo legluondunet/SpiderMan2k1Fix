@@ -57,7 +57,7 @@ def parse(data):
             if end-header >= 8:
                 entry["command_hash"] = struct.unpack_from("<I", data, header)[0]
                 entry["command_offset"] = header+4
-                tail = data[header+4:end]
+                tail = bytes(data[header+4:end])
                 entry["command_pattern"] = {
                     struct.pack("<HH", 10, 65535): "SendSignal",
                     struct.pack("<HH", 11, 65535): "SendKill",
