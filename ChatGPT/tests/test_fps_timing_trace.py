@@ -14,7 +14,7 @@ def test_timing_trace_signature_gated_and_passive():
     assert "fps_timing_reports>=FPS_TIMING_LIMIT" in h
     assert "fps_timing_thread!=GetCurrentThreadId()" in h
     assert 'GetPrivateProfileIntA("Debug","FPSTimingTrace",0,escape_ini)==1' in m
-    assert "if(fps_timing_enabled && debug_log_enabled)" in m
+    assert "if(fps_timing_enabled || fps_timing_script_trial)" in m
     assert m.index("SpiderFPSTiming_OnFlip(count,") < m.index("SpiderFrameLimiter_Wait(&g_frame_limiter);")
     assert "FPSTimingTrace=" not in (ROOT/"ChatGPT/tests/fixtures/SpiderMan2k1Fix.generated-example.ini").read_text()
 
@@ -745,7 +745,7 @@ def test_v50_common_wait_trial_opt_in_and_disjoint_from_heading():
     obj=(ROOT/"fps_object_timing_trace.h").read_text()
     m=(ROOT/"spiderman2k1fix.c").read_text()
     assert 'GetPrivateProfileIntA("Debug","ScriptWaitCadenceTrial",0,escape_ini)==1' in m
-    assert "fps_timing_heading_trial=heading_trial && !script_trial" in t
+    assert "fps_timing_heading_trial=enabled && heading_trial && !script_trial" in t
     assert "fps_script_trial_onflip(flip,now.context==0x12u" in t
     assert "site==2u && obj && !fps_obj_busy && fps_script_trial_active" in obj
     assert "fps_script_trial_adjust(obj);" in obj
@@ -777,9 +777,9 @@ def test_v51_script_coverage_preserves_wait_policy():
 def test_v52_control_waits_are_observed_without_writes():
     h=(ROOT/"fps_script_wait_trial.h").read_text()
     t=(ROOT/"fps_timing_trace.h").read_text()
-    assert "if(!eligible || fps_timing_heading_trial)" in h
+    assert "if(!eligible || fps_timing_heading_trial || (!fps_script_trial_collect && !fps_timing_script_trial))" in h
     assert "if(!fps_timing_script_trial || !eligible)" not in h
-    assert "if(!enabled || !logger)return;" in t
+    assert "if((!enabled && !script_trial) || !logger)return;" in t
     guard=h.index("if(!fps_timing_script_trial){")
     store=h.index("memcpy((void*)field,&plan.adjusted,4);")
     control=h[guard:store]
@@ -791,3 +791,21 @@ def test_v52_control_waits_are_observed_without_writes():
     assert "fps_timing_script_trial?\"adjust\":\"observe\"" in h
     assert h.count("memcpy((void*)field,&plan.adjusted,4);")==1
     assert "spider_wait_trial_balanced(" not in h
+
+def test_wait_trial_independent_of_logging_and_report_cap():
+    m=(ROOT/"spiderman2k1fix.c").read_text()
+    t=(ROOT/"fps_timing_trace.h").read_text()
+    h=(ROOT/"fps_script_wait_trial.h").read_text()
+    o=(ROOT/"fps_object_timing_trace.h").read_text()
+    assert "debug_log_enabled && GetPrivateProfileIntA(\"Debug\",\"FPSTimingTrace\",0,escape_ini)==1" in m
+    assert "if(fps_timing_enabled || fps_timing_script_trial)" in m
+    assert "if((!fps_timing_enabled || fps_timing_reports>=FPS_TIMING_LIMIT) && !fps_timing_script_trial)return;" in t
+    functional=t.split("/* Functional-only path:",1)[1].split("now.ms=GetTickCount()",1)[0]
+    assert "fps_script_trial_onflip(" in functional and "fps_obj_install()" in functional
+    assert "return;" in functional and "fps_venom_onflip(" not in functional
+    assert "(fps_timing_script_trial || (fps_timing_enabled && fps_timing_reports<FPS_TIMING_LIMIT))" in o
+    assert "fps_script_trial_collect=0;" in t
+    assert "if(!fps_timing_script_trial)fps_script_trial_active=0;" in t
+    assert "fps_timing_script_trial=0;fps_script_trial_active=0;" in t
+    assert "memcpy((void*)field,&plan.adjusted,4);\n    if(!fps_script_trial_collect)return;" in h
+    assert h.count("memcpy((void*)field,&plan.adjusted,4);")==1
