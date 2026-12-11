@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=30' in h
+    assert 'trace_version=31' in h
 
 
 
@@ -445,3 +445,17 @@ def test_v30_actor_lifetime_observation_does_not_relax_guard():
     assert "if(!spider_state_actor_same(&a[i],&b[i])" in a
     assert "SAVESTATE-ACTOR-LIFETIME:" in m and "identity observation only" in m
     assert m.index("SAVESTATE-ACTOR-LIFETIME:") < m.index("spider_state_apply_private(candidate,bytes,&plan")
+
+
+
+def test_v31_effect_identity_is_inventory_only():
+    a=(ROOT/"savestate_venom_helper.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "r->blocks=g.count;r->graph=g;" in a
+    assert "r->graph.count!=9u+r->points" in a
+    assert "x->off!=y->off" in a
+    assert "spider_helper_block_same(x,y)" in a
+    assert "SAVESTATE-VENOM-EFFECT-IDENTITY:" in m
+    assert "if(old_helper_rc==SPIDER_HELPER_OK && new_helper_rc==SPIDER_HELPER_OK)" in m
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_apply_edits("):
+        assert forbidden not in a

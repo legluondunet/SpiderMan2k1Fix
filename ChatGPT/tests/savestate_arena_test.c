@@ -510,6 +510,43 @@ int main(void){
             assert(spider_segments_preview(&m,now,32768,100,200,&sr) && !sr.shared_slot4);
         }
         assert(s.age==2 && s.phase==0x900 && s.count==1 && r.blocks==10);
+        {
+            SpiderVenomHelperReport a=r,b;
+            SpiderHelperIdentityReport ir;
+            SpiderStateMeta other=m;
+            SpiderVenomHelperState tmp;
+            memcpy(now,old,sizeof(now));
+            assert(spider_venom_helper_encode(&m,now,32768,100,&tmp,&b)==SPIDER_HELPER_OK);
+            spider_helper_identity_compare(&m,&a,&m,&b,&ir);
+            assert(ir.compared && ir.dependency_same==7 && ir.core_same==63 &&
+                ir.effects_retained==1 && !ir.effects_reused && !ir.cross_role);
+            put(now,ptr[9]-56,99);
+            assert(spider_venom_helper_encode(&m,now,32768,100,&tmp,&b)==SPIDER_HELPER_OK);
+            spider_helper_identity_compare(&m,&a,&m,&b,&ir);
+            assert(ir.compared && ir.effects_reused==1 && !ir.effects_retained &&
+                ir.effects_removed==1 && ir.effects_added==1);
+            put(now,ptr[3]-56,98);
+            assert(spider_venom_helper_encode(&m,now,32768,100,&tmp,&b)==SPIDER_HELPER_OK);
+            spider_helper_identity_compare(&m,&a,&m,&b,&ir);
+            assert(ir.core_same==62 && ir.core_reused==1);
+            other.bounds[0]++;
+            spider_helper_identity_compare(&m,&a,&other,&b,&ir);
+            assert(!ir.compared);
+            b=a;b.graph.blocks[9]=b.graph.blocks[3];
+            spider_helper_identity_compare(&m,&a,&m,&b,&ir);
+            assert(!ir.compared);
+            /* Synthetic valid inventories with changed record index. */
+            a.points=b.points=2;a.blocks=b.blocks=11;
+            a.graph.count=11;
+            a.graph.blocks[10]=a.graph.blocks[9];
+            a.graph.blocks[10].off+=4096;a.graph.blocks[10].id+=100;
+            b=a;b.graph.blocks[9]=a.graph.blocks[10];b.graph.blocks[10]=a.graph.blocks[9];
+            spider_helper_identity_compare(&m,&a,&m,&b,&ir);
+            assert(ir.compared && ir.effects_retained==2 && ir.effects_reordered==2);
+            b=a;b.graph.blocks[3]=a.graph.blocks[9];b.graph.blocks[9]=a.graph.blocks[3];
+            spider_helper_identity_compare(&m,&a,&m,&b,&ir);
+            assert(ir.compared && ir.cross_role==2 && ir.effects_retained==1);
+        }
         assert(s.points[0][0]==123 && s.strip[1][0]==456);
         assert(spider_venom_helper_preview(&m,old,32768,100,200,&r)==SPIDER_HELPER_OK && r.stamp_preview);
         {

@@ -34,6 +34,10 @@ typedef struct SpiderVenomHelperState {
 typedef struct SpiderVenomHelperReport {
     uint32_t phase,age,points,blocks;
     unsigned stamp_preview;
+    /* Private captured allocation metadata, not serialized state.
+     * Slots 0..2 are retained external dependencies; 3..8 are
+     * helper/web/points/records/strip/strip points; 9+ are effects. */
+    SpiderVenomHelperGraph graph;
 } SpiderVenomHelperReport;
 typedef enum SpiderVenomHelperResult {
     SPIDER_HELPER_OK=0,SPIDER_HELPER_ACTOR,SPIDER_HELPER_COMMAND,
@@ -142,9 +146,69 @@ static SpiderVenomHelperResult spider_venom_helper_encode(
     }
     for(i=0;i<r->points*2u;++i)
         for(j=0;j<4u;++j)s.strip[i][j]=spider_state_le32(image+strip_points+16u*i+4u*j);
-    r->blocks=g.count;
+    r->blocks=g.count;r->graph=g;
     *out=s;return SPIDER_HELPER_OK;
 }
+/* V31: compare successful helper inventories from the same arena.
+ * A matching physical header/ID/size is an allocation candidate,
+ * not proof of object lifetime or native list membership. A
+ * changed role is reported separately, never used to rebind an
+ * effect to an unrelated record. No native pointers are emitted. */
+typedef struct SpiderHelperIdentityReport {
+    uint32_t compared,dependency_same,core_same,core_reused;
+    uint32_t effects_saved,effects_current,effects_retained;
+    uint32_t effects_removed,effects_added,effects_reused,effects_reordered;
+    uint32_t cross_role;
+} SpiderHelperIdentityReport;
+static int spider_helper_block_same(const SpiderStateBlock *a,const SpiderStateBlock *b){
+    return a->off==b->off && a->id==b->id && a->size==b->size;
+}
+static int spider_helper_inventory_valid(const SpiderVenomHelperReport *r){
+    uint32_t i,j;
+    if(!r->points || r->points>SPIDER_VENOM_WEB_MAX ||
+       r->graph.count!=9u+r->points || r->blocks!=r->graph.count)return 0;
+    for(i=0;i<r->graph.count;++i){
+        if(!r->graph.blocks[i].id || !r->graph.blocks[i].size)return 0;
+        for(j=0;j<i;++j)
+            if(r->graph.blocks[i].off==r->graph.blocks[j].off)return 0;
+    }
+    return 1;
+}
+static void spider_helper_identity_compare(const SpiderStateMeta *sm,const SpiderVenomHelperReport *a,
+    const SpiderStateMeta *cm,const SpiderVenomHelperReport *b,SpiderHelperIdentityReport *r){
+    uint32_t i,j;
+    memset(r,0,sizeof(*r));
+    if(memcmp(sm->bounds,cm->bounds,sizeof(sm->bounds)) ||
+       !spider_helper_inventory_valid(a) || !spider_helper_inventory_valid(b))return;
+    r->compared=1;
+    r->effects_saved=a->points;r->effects_current=b->points;
+    for(i=0;i<9u;++i){
+        const SpiderStateBlock *x=&a->graph.blocks[i],*y=&b->graph.blocks[i];
+        if(spider_helper_block_same(x,y)){
+            if(i<3u)r->dependency_same|=1u<<i;
+            else r->core_same|=1u<<(i-3u);
+        }else if(i>=3u && x->off==y->off)
+            r->core_reused|=1u<<(i-3u);
+    }
+    for(i=0;i<a->graph.count;++i){
+        const SpiderStateBlock *x=&a->graph.blocks[i];
+        for(j=0;j<b->graph.count;++j){
+            const SpiderStateBlock *y=&b->graph.blocks[j];
+            if(x->off!=y->off)continue;
+            if((i<9u || j<9u) && i!=j)++r->cross_role;
+            if(i>=9u && j>=9u){
+                if(spider_helper_block_same(x,y)){
+                    ++r->effects_retained;
+                    if(i!=j)++r->effects_reordered;
+                }else ++r->effects_reused;
+            }
+            break;
+        }
+    }
+    r->effects_removed=r->effects_saved-r->effects_retained;
+    r->effects_added=r->effects_current-r->effects_retained;
+}
+
 /* Detached clock preview only. Do not copy saved absolute stamp. */
 static SpiderVenomHelperResult spider_venom_helper_preview(
     const SpiderStateMeta *m,const uint8_t *image,uint32_t n,

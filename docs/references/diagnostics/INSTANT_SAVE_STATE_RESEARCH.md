@@ -906,3 +906,26 @@ mode difference, known/opaque/null/missing targets. No change
 to FPS or settings. The previous field log cannot establish which
 identity component changed; this needs a new observed refusal,
 which can be grouped with subsequent work.
+
+
+
+## V31: helper and graphical effect allocation identity inventory
+
+V30 both CI runs passed (48713202757, 48713202667). Reuse the
+already validated helper graph metadata from successful F4 helper
+previews, with no additional native arena scans. Slots 0..2 are
+actor, command, TRG; slots 3..8 helper, web, points, records,
+strip, strip points; subsequent slots are individual effects.
+Compare offset/ID/size in the same captured arena. Log matching
+external dependency mask and matching/reused core-role masks,
+effect counts retained/removed/added, same-header identity
+mismatches, retained effects at changed record index, and
+cross-role header reuse count. Refuse comparison unless both
+helper previews succeeded and the inventory is unique and complete.
+These are allocation candidates, not proof of native object lifetime
+or list membership. No serialized pointers, native list edits,
+texture retirement, native calls, FPS/settings changes or live restore.
+Tests cover identical inventories, same-header ID changes, different
+bounds, alias refusal, record index changes and cross-role reuse.
+No isolated runtime test requested. Effect-list link layout remains
+unverified; do not assume CBody offsets apply.

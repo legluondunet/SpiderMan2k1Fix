@@ -333,6 +333,18 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                         s->flip,(unsigned)old_helper_rc,old_helper.phase,old_helper.age,old_helper.points,old_helper.blocks,old_helper.stamp_preview,
                         (unsigned)new_helper_rc,new_helper.phase,new_helper.age,new_helper.points,new_helper.blocks,new_helper.stamp_preview);
                     fps_timing_log(line);
+                    {
+                        SpiderHelperIdentityReport identity={0};
+                        if(old_helper_rc==SPIDER_HELPER_OK && new_helper_rc==SPIDER_HELPER_OK)
+                            spider_helper_identity_compare(&spider_state_capture.meta,&old_helper,&before,&new_helper,&identity);
+                        snprintf(line,sizeof(line),"SAVESTATE-VENOM-EFFECT-IDENTITY: flip=%ld compared=%u deps=%02X core_same=%02X core_reused=%02X effects=%u,%u retained=%u removed=%u added=%u reused=%u index_changed=%u cross_role=%u; allocation candidates only",
+                            s->flip,identity.compared,(unsigned)identity.dependency_same,
+                            (unsigned)identity.core_same,(unsigned)identity.core_reused,
+                            identity.effects_saved,identity.effects_current,identity.effects_retained,
+                            identity.effects_removed,identity.effects_added,identity.effects_reused,
+                            identity.effects_reordered,identity.cross_role);
+                        fps_timing_log(line);
+                    }
                     old_geo_ok=spider_geometry_preview(&spider_state_capture.meta,
                         spider_state_capture.data,bytes,spider_state_capture.clock_before.ticks[2],clock_before.ticks[2],&old_geo);
                     new_geo_ok=spider_geometry_preview(&before,candidate,bytes,
