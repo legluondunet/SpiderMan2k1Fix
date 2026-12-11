@@ -15,7 +15,7 @@ static uint32_t spider_segment_rebase(uint32_t rate,uint32_t phase,uint32_t from
 }
 typedef struct SpiderSegmentPreview {
     uint32_t count,wave_enabled,owned_textures,missing_textures,rebased;
-    uint32_t first_angle,last_angle;
+    uint32_t first_angle,last_angle,shared_slot4;
 } SpiderSegmentPreview;
 /* Rebuild independent logical records; never replay saved texture
  * addresses or record links. Return success for this scalar subset
@@ -32,7 +32,8 @@ static int spider_segments_build(const SpiderVenomHelperState *s,uint32_t from,u
         if(a->rate>255u || a->phase>65535u || a->amplitude>255u ||
            a->offset>255u || a->fraction>255u || a->effect_visible>255u ||
            a->effect_size[0]>65535u || a->effect_size[1]>65535u ||
-           a->owns_texture>1u || a->texture_present>1u)return 0;
+           a->owns_texture>1u || a->texture_present>1u || a->shared_slot4>1u ||
+           (a->shared_slot4 && (a->owns_texture || !a->texture_present)))return 0;
         *b=*a;
         b->phase=spider_segment_rebase(a->rate,a->phase,from,to);
         for(j=0;j<=6u;++j)
@@ -41,6 +42,7 @@ static int spider_segments_build(const SpiderVenomHelperState *s,uint32_t from,u
         r->rebased++;
         r->owned_textures+=a->owns_texture;
         r->missing_textures+=!a->texture_present;
+        r->shared_slot4+=a->shared_slot4;
     }
     r->count=s->count;r->wave_enabled=s->wave_enabled;
     r->first_angle=spider_segment_angle(local[0].rate,local[0].phase,to);

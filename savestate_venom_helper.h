@@ -21,7 +21,7 @@ typedef struct SpiderVenomHelperGraph {
 typedef struct SpiderVenomSegment {
     uint32_t base[3],amplitude,rate,phase,offset,fraction;
     uint32_t effect_position[3],effect_color,effect_size[2],effect_visible;
-    uint32_t owns_texture,texture_present;
+    uint32_t owns_texture,texture_present,shared_slot4;
 } SpiderVenomSegment;
 typedef struct SpiderVenomHelperState {
     uint32_t node[2],phase,step,age,span,count;
@@ -131,6 +131,12 @@ static SpiderVenomHelperResult spider_venom_helper_encode(
             seg->effect_visible=fx[0x3au];
             seg->owns_texture=fx[0x44u]!=0;
             seg->texture_present=spider_state_le32(fx+0x48u)!=0;
+            /* 0x4F8F77 pushes 4 to 0x408CF0. Setter reads
+             * table[4] (0x56EA74), initializes +48/+4C. Only
+             * accept the unadvanced shared resource reference. */
+            seg->shared_slot4=!seg->owns_texture && m->web_texture_slot4 &&
+                spider_state_le32(fx+0x48u)==m->web_texture_slot4 &&
+                spider_state_le32(fx+0x4cu)==m->web_texture_slot4;
         }
         for(j=0;j<4u;++j)s.points[i][j]=spider_state_le32(image+points+16u*i+4u*j);
     }

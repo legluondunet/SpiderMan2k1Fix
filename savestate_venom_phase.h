@@ -134,6 +134,9 @@ static SpiderVenomPhaseResult spider_venom_phase_bundle(
     SpiderVenomPathReport path;
     memset(b,0,sizeof(*b));b->phase=*phase;
     if(phase->helper)return SPIDER_PHASE_DEPENDENCY;
+    /* Opcode 14 queue shape is known, but its external completion
+     * owner is not. Keep cross-phase acceptance conservative. */
+    if(phase->opcode_mask&(1u<<14))return SPIDER_PHASE_DEPENDENCY;
     if(!phase->path &&
        spider_state_venom_encode(m,image,n,&b->timed,&timed)==SPIDER_LOGICAL_OK)
         b->kind=SPIDER_PHASE_TIMED;

@@ -608,3 +608,30 @@ V20 geometry wire format unchanged (additional segment scalars not
 part of VHG1). Synthetic tests cover actual graph extraction,
 40/38 slots, wraparound and unchanged output on invalid input.
 New log SAVESTATE-VENOM-SEGMENTS. No performance changes.
+
+
+## V22: wait command shape and shared effect resource identity
+
+V21 field log 20261211-030152: both 38-segment helper scalar
+previews accepted (wave=1, no owned/missing textures), group private
+actor plans 3/3 accepted. F4 1116 current mask 0x4040 = 6+14,
+order not established by mask. Original PE SHA256 verified locally.
+Disassembly 0x4E9E1C..0x4E9E84: command 14 allocates 12 bytes,
+header opcode/length plus link; sets actor +0x218 bit 0x100 and calls
+0x471EA0 with argument 0x80F1 and actor position. 0x4EA573 waits
+while that bit is set, then unlinks and frees command. V22 logical
+queue supports the exact 3-word record, including mixed 6/14 and
+captured wait bit; no external completion replay, so cross-phase
+acceptance still explicitly refuses opcode14. First/last opcode and
+wait count/flag logged. No change to old private actor edits.
+Web effect ctor 0x4F8F77 pushes 4 to setter 0x408CF0. Setter bounds
+index 0..28 and loads table 0x56EA64[index], writes +0x48/+0x4C;
+render 0x40DE02 consumes +0x4C. Destructor frees +0x48 only if
+ownership byte +0x44 set. V22 includes opaque slot4 value (0x56EA74)
+in before/after metadata comparison under existing capture guard.
+Classifies only non-owned effects with both pointers equal to the
+nonzero captured slot. No pointer dereference, no texture content or
+lifetime authentication, no old address reuse. Animated/changed frame
+pointer is intentionally unresolved. New texture identity counts log
+and tests for mismatch and owned resources. No actual restore, FPS
+change or new INI. CI and runtime validation pending.

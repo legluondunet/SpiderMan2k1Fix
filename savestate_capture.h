@@ -74,7 +74,8 @@ static int spider_state_meta(SpiderStateMeta *m){
        !fps_timing_read(0x60d204u,m->used,sizeof(m->used)) ||
        !fps_timing_read(0x60d22cu,&m->allocator_id,4) ||
        !fps_timing_read(0x6b4668u,m->trg,sizeof(m->trg)) ||
-       !fps_timing_read(0x60cfa4u,&m->mode,4))return 0;
+       !fps_timing_read(0x60cfa4u,&m->mode,4) ||
+       !fps_timing_read(0x56ea74u,&m->web_texture_slot4,4))return 0;
     for(i=0;i<sizeof(roots)/sizeof(roots[0]);++i)
         if(!fps_timing_read(roots[i],&m->roots[i],4))return 0;
     return m->mode==0 && m->trg[0] && spider_state_bounds(m) &&
@@ -262,6 +263,10 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                     s->flip,(unsigned)old_queue_rc,old_queue.count,(unsigned)old_queue.opcode_mask,old_queue.rebuilt,
                     (unsigned)new_queue_rc,new_queue.count,(unsigned)new_queue.opcode_mask,new_queue.rebuilt);
                 fps_timing_log(line);
+                snprintf(line,sizeof(line),"SAVESTATE-VENOM-WAIT: flip=%ld saved_first_last=%u,%u waits=%u flag=%u current_first_last=%u,%u waits=%u flag=%u; opcode14 external owner unresolved",
+                    s->flip,old_queue.first_opcode,old_queue.last_opcode,old_queue.wait_count,old_queue.wait_flag,
+                    new_queue.first_opcode,new_queue.last_opcode,new_queue.wait_count,new_queue.wait_flag);
+                fps_timing_log(line);
                 old_path_rc=spider_venom_path_preview(&spider_state_capture.meta,
                     spider_state_capture.data,bytes,&old_path);
                 new_path_rc=spider_venom_path_preview(&before,candidate,bytes,&new_path);
@@ -295,6 +300,11 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                     snprintf(line,sizeof(line),"SAVESTATE-VENOM-SEGMENTS: flip=%ld saved_ok=%d count=%u wave=%u rebased=%u angles=%u,%u owned_tex=%u missing_tex=%u current_ok=%d count=%u wave=%u rebased=%u angles=%u,%u owned_tex=%u missing_tex=%u; scalar subset, resources unresolved",
                         s->flip,old_segments_ok,old_segments.count,old_segments.wave_enabled,old_segments.rebased,old_segments.first_angle,old_segments.last_angle,old_segments.owned_textures,old_segments.missing_textures,
                         new_segments_ok,new_segments.count,new_segments.wave_enabled,new_segments.rebased,new_segments.first_angle,new_segments.last_angle,new_segments.owned_textures,new_segments.missing_textures);
+                    fps_timing_log(line);
+                    snprintf(line,sizeof(line),"SAVESTATE-VENOM-TEXTURE: flip=%ld saved_slot4=%u/%u current_slot4=%u/%u table_nonnull=%u,%u table_equal=%u; shared identity comparison only",
+                        s->flip,old_segments.shared_slot4,old_segments.count,new_segments.shared_slot4,new_segments.count,
+                        spider_state_capture.meta.web_texture_slot4!=0u,before.web_texture_slot4!=0u,
+                        spider_state_capture.meta.web_texture_slot4!=0u && spider_state_capture.meta.web_texture_slot4==before.web_texture_slot4);
                     fps_timing_log(line);
                 }
                 old_anim_rc=spider_animation_venom_preview(&spider_state_capture.meta,

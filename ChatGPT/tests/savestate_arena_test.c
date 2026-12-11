@@ -262,6 +262,19 @@ int main(void){
             assert(plan.count==3 && timers==2);
             assert(spider_state_apply_edits(now,16384,plan.edits,plan.count,&changed));
             assert(changed==1 && !memcmp(now,old,sizeof(now)));
+            /* Actual mixed 6/14 queue shape; opcode14 has only a link. */
+            memcpy(now,old,sizeof(now));
+            put(now,cmd,6);put(now,cmd+8,12);put(now,cmd+12,30);
+            put(now,cmd2,14);put(now,cmd2+4,3);put(now,cmd2+8,0);
+            put(now,v+0x218,0x100);
+            assert(spider_state_venom_encode(&m2,now,16384,&q,&report)==SPIDER_LOGICAL_OK);
+            assert(q.count==2 && report.first_opcode==6 && report.last_opcode==14);
+            assert(report.wait_count==1 && q.wait_flag==1);
+            assert(spider_state_venom_build_preview(&q,344,&preview));
+            assert(preview.words[0][4]==2 && preview.words[1][1]==3 && preview.words[1][2]==0);
+            assert(spider_state_venom_check_preview(&q,&preview));
+            preview.words[1][2]=0x1234;assert(!spider_state_venom_check_preview(&q,&preview));
+            q.commands[1].argument=1;assert(!spider_state_venom_build_preview(&q,344,&preview));
             /* Unknown semantics are refused, never partially encoded. */
             memcpy(now,old,sizeof(now));put(now,cmd2,12);
             assert(spider_state_venom_encode(&m2,now,16384,&q,&report)==SPIDER_LOGICAL_UNSUPPORTED);
@@ -385,7 +398,9 @@ int main(void){
         old[ptr[6]+16]=0xf7;old[ptr[6]+17]=128;
         put(old,ptr[9]+0x10,8765);put(old,ptr[9]+0x40,0x2e808080u);
         put(old,ptr[9]+0x54,0x00b00080u);
-        put(old,ptr[9]+0x48,0xabcdef00u);
+        m.web_texture_slot4=0xabcdef00u;
+        put(old,ptr[9]+0x48,m.web_texture_slot4);
+        put(old,ptr[9]+0x4c,m.web_texture_slot4);
         old[ptr[9]+0x3a]=1;old[ptr[4]+0x6d]=1;
         assert(spider_venom_helper_encode(&m,old,32768,100,&s,&r)==SPIDER_HELPER_OK);
         assert(s.segments[0].base[0]==5678 && s.segments[0].rate==0x8c);
@@ -396,6 +411,11 @@ int main(void){
             assert(spider_segments_preview(&m,old,32768,100,200,&sr));
             assert(sr.count==1 && sr.rebased==1 && sr.wave_enabled==1 && sr.missing_textures==0);
             assert(sr.first_angle==spider_segment_angle(0x8c,0x3456,100));
+            assert(sr.shared_slot4==1);
+            memcpy(now,old,sizeof(now));put(now,ptr[9]+0x4c,0xabcdef08u);
+            assert(spider_segments_preview(&m,now,32768,100,200,&sr) && !sr.shared_slot4);
+            memcpy(now,old,sizeof(now));now[ptr[9]+0x44]=1;
+            assert(spider_segments_preview(&m,now,32768,100,200,&sr) && !sr.shared_slot4);
         }
         assert(s.age==2 && s.phase==0x900 && s.count==1 && r.blocks==10);
         assert(s.points[0][0]==123 && s.strip[1][0]==456);

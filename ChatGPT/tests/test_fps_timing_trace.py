@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=21' in h
+    assert 'trace_version=22' in h
 
 
 
@@ -232,7 +232,7 @@ def test_v15_logical_venom_queue_rebuild_is_detached():
     m=(ROOT/"savestate_capture.h").read_text()
     assert "words!=spider_state_venom_command_words(op)" in script
     assert "old.opcode[i]==6u || old.opcode[i]==8u" in script
-    assert "if(op!=6u && op!=8u)return SPIDER_LOGICAL_UNSUPPORTED;" in a
+    assert "if(op!=6u && op!=8u && op!=14u)return SPIDER_LOGICAL_UNSUPPORTED;" in a
     assert "out->words[i][4]=i+1u<q->count?i+2u:0u;" in a
     assert "memset(out,0,sizeof(*out));" in a
     assert "q->count>SPIDER_STATE_VENOM_COMMAND_MAX" in a
@@ -328,3 +328,16 @@ def test_v21_segment_phase_preview_only():
     assert "SAVESTATE-VENOM-SEGMENTS:" in m and "resources unresolved" in m
     for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_apply_edits("):
         assert forbidden not in a
+
+
+def test_v22_wait_and_texture_identity_are_partial():
+    a=(ROOT/"savestate_venom_logical.h").read_text()
+    p=(ROOT/"savestate_venom_phase.h").read_text()
+    h=(ROOT/"savestate_venom_helper.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "out->words[i][1]=3u" in a and "actor.off+0x218u" in a
+    assert "if(phase->opcode_mask&(1u<<14))return SPIDER_PHASE_DEPENDENCY" in p
+    assert "fps_timing_read(0x56ea74u,&m->web_texture_slot4,4)" in m
+    assert "spider_state_le32(fx+0x48u)==m->web_texture_slot4" in h
+    assert "spider_state_le32(fx+0x4cu)==m->web_texture_slot4" in h
+    assert "SAVESTATE-VENOM-WAIT:" in m and "SAVESTATE-VENOM-TEXTURE:" in m
