@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=29' in h
+    assert 'trace_version=30' in h
 
 
 
@@ -432,3 +432,16 @@ def test_v29_topology_rehearsal_never_relinks_native_objects():
     section=a[a.index("typedef struct SpiderBodyTopology"):a.index("static void spider_body_lists_report")]
     for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_apply_edits("):
         assert forbidden not in section
+
+
+
+def test_v30_actor_lifetime_observation_does_not_relax_guard():
+    a=(ROOT/"savestate_actors.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    for field in ("payload_moved", "header_moved", "allocation_id_changed", "allocation_size_changed"):
+        assert field in a
+    assert "ptr==m->bounds[0]+a[i].off" in a
+    assert "SPIDER_CAMERA_OTHER" in a
+    assert "if(!spider_state_actor_same(&a[i],&b[i])" in a
+    assert "SAVESTATE-ACTOR-LIFETIME:" in m and "identity observation only" in m
+    assert m.index("SAVESTATE-ACTOR-LIFETIME:") < m.index("spider_state_apply_private(candidate,bytes,&plan")

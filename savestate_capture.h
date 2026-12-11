@@ -424,6 +424,13 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                             actor_report.alias,actor_report.camera_target_saved,actor_report.camera_target_current,
                             actor_report.camera_mode_changed,actor_report.player_plan_ok);
                         fps_timing_log(line);
+                        snprintf(line,sizeof(line),"SAVESTATE-ACTOR-LIFETIME: flip=%ld found=%X,%X payload_moved=%X header_moved=%X id_changed=%X size_changed=%X camera_relation=%u,%u camera_mode_word=%08X,%08X; identity observation only",
+                            s->flip,actor_report.found_saved,actor_report.found_current,
+                            actor_report.payload_moved,actor_report.header_moved,
+                            actor_report.allocation_id_changed,actor_report.allocation_size_changed,
+                            actor_report.camera_relation_saved,actor_report.camera_relation_current,
+                            (unsigned)actor_report.camera_mode_saved,(unsigned)actor_report.camera_mode_current);
+                        fps_timing_log(line);
                     }else fps_timing_log("SAVESTATE-ACTOR-PREFLIGHT: clock guard refused");
                 }
                 if(!group_ok && spider_state_plan_player(&spider_state_capture.meta,spider_state_capture.data,

@@ -884,3 +884,25 @@ moves remain synthetic-only. No live restore, persistent save, or
 native construction/destruction and camera mode dependencies; do not
 relax identity guards or merge PR195. No additional isolated test
 needed immediately.
+
+
+
+## V30: actor identity component and camera dependency observation
+
+The V29 field refusal at flip 2067 motivates this refinement.
+On grouped preflight refusal with stable clock samples, distinguish
+payload offset, physical header offset, allocation ID and allocation
+size changes (actor masks player=1, camera=2, Venom=4). Report
+camera +0xFC relation to independently resolved actors, not an
+address (0 absent, 1 null, 2 player, 3 camera, 4 Venom, 5 other,
+6 ambiguous); unknown targets are never dereferenced. Observe
+the +0x2A0 word on both sides, without inferring its semantics.
+SAVESTATE-ACTOR-LIFETIME supplements the existing preflight
+line without additional arena scans or new hooks. No new proof
+of native construction/destruction, no change to identity guards,
+no native list writes, no live restore. Synthetic fixtures cover
+all identity components, reused ID at same location, camera
+mode difference, known/opaque/null/missing targets. No change
+to FPS or settings. The previous field log cannot establish which
+identity component changed; this needs a new observed refusal,
+which can be grouped with subsequent work.

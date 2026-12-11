@@ -212,6 +212,43 @@ int main(void){
         assert(!spider_state_plan_actors(&oldm,saved,100,&newm,now,200,8192,&group));
         memcpy(now,original,sizeof(now));put(now,v+0x7c,180);
         assert(!spider_state_plan_actors(&oldm,saved,100,&newm,now,200,8192,&group));
+        {
+            SpiderActorPreflight r;
+            SpiderStateMeta missing=newm;
+            SpiderStateActor x={0},y={0};
+            memcpy(now,original,sizeof(now));
+            spider_actor_preflight_report(&oldm,saved,100,&newm,now,200,8192,&r);
+            assert(r.found_saved==7 && r.found_current==7 && !r.identity_changed);
+            assert(r.camera_relation_saved==SPIDER_CAMERA_PLAYER &&
+                r.camera_relation_current==SPIDER_CAMERA_PLAYER && !r.camera_mode_changed);
+            put(now,5160,20);
+            put(now,cam+0xfc,newm.roots[2]);put(now,cam+0x2a0,2);
+            spider_actor_preflight_report(&oldm,saved,100,&newm,now,200,8192,&r);
+            assert(r.identity_changed==4 && r.allocation_id_changed==4);
+            assert(!r.payload_moved && !r.header_moved && !r.allocation_size_changed);
+            assert(r.camera_relation_current==SPIDER_CAMERA_VENOM && r.camera_mode_changed);
+            assert(r.camera_mode_saved==1 && r.camera_mode_current==2);
+            put(now,cam+0xfc,0);
+            spider_actor_preflight_report(&oldm,saved,100,&newm,now,200,8192,&r);
+            assert(r.camera_relation_current==SPIDER_CAMERA_NULL);
+            put(now,cam+0xfc,0xdeadbeef);
+            spider_actor_preflight_report(&oldm,saved,100,&newm,now,200,8192,&r);
+            assert(r.camera_relation_current==SPIDER_CAMERA_OTHER);
+            put(now,cam+0xfc,newm.roots[1]);
+            spider_actor_preflight_report(&oldm,saved,100,&newm,now,200,8192,&r);
+            assert(r.camera_relation_current==SPIDER_CAMERA_SELF);
+            missing.roots[1]=0;
+            spider_actor_preflight_report(&oldm,saved,100,&missing,now,200,8192,&r);
+            assert(r.found_current==5 && r.camera_relation_current==SPIDER_CAMERA_ABSENT);
+            assert(!r.camera_mode_changed);
+            assert(!spider_actor_identity_delta(&x,&y));
+            y.off=32;assert(spider_actor_identity_delta(&x,&y)==SPIDER_ID_PAYLOAD);
+            y=x;y.block.off=32;assert(spider_actor_identity_delta(&x,&y)==SPIDER_ID_HEADER);
+            y=x;y.block.id=1;assert(spider_actor_identity_delta(&x,&y)==SPIDER_ID_GENERATION);
+            y=x;y.block.size=32;assert(spider_actor_identity_delta(&x,&y)==SPIDER_ID_SIZE);
+            y.off=32;y.block.off=32;y.block.id=1;
+            assert(spider_actor_identity_delta(&x,&y)==15u);
+        }
         assert(spider_state_rebase_stamp(1u,0xffffffffu,100u,&rebased) && rebased==98u);
         assert(!spider_state_rebase_stamp(100u,101u,200u,&rebased));
         assert(!spider_state_rebase_stamp(100u,90u,200u,&rebased));

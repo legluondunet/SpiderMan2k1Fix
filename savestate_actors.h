@@ -281,7 +281,47 @@ typedef struct SpiderActorPreflight {
     uint32_t init_flags,stale_saved,stale_current,alias;
     uint32_t camera_target_saved,camera_target_current,camera_mode_changed;
     uint32_t player_plan_ok;
+    uint32_t payload_moved,header_moved,allocation_id_changed,allocation_size_changed;
+    uint32_t camera_mode_saved,camera_mode_current;
+    uint32_t camera_relation_saved,camera_relation_current;
 } SpiderActorPreflight;
+
+/* Distinguish the existing identity predicate's four components.
+ * An ID change is evidence of allocation-identity change, not proof
+ * of which constructor ran. Missing actors are handled separately. */
+enum {
+    SPIDER_ID_PAYLOAD=1u,SPIDER_ID_HEADER=2u,SPIDER_ID_GENERATION=4u,SPIDER_ID_SIZE=8u
+};
+static uint32_t spider_actor_identity_delta(const SpiderStateActor *a,const SpiderStateActor *b){
+    uint32_t d=0;
+    if(a->off!=b->off)d|=SPIDER_ID_PAYLOAD;
+    if(a->block.off!=b->block.off)d|=SPIDER_ID_HEADER;
+    if(a->block.id!=b->block.id)d|=SPIDER_ID_GENERATION;
+    if(a->block.size!=b->block.size)d|=SPIDER_ID_SIZE;
+    return d;
+}
+enum {
+    SPIDER_CAMERA_ABSENT=0u,SPIDER_CAMERA_NULL,SPIDER_CAMERA_PLAYER,
+    SPIDER_CAMERA_SELF,SPIDER_CAMERA_VENOM,SPIDER_CAMERA_OTHER,
+    SPIDER_CAMERA_AMBIGUOUS
+};
+/* Classify the existing +0xFC field by equality with independently
+ * resolved actor allocations. OTHER is opaque; never dereference it.
+ * The +0x2A0 word is observed, not interpreted as an authenticated
+ * camera-state transition or restored. */
+static uint32_t spider_camera_relation(const SpiderStateMeta *m,const uint8_t *image,
+    const SpiderStateActor a[SPIDER_STATE_ACTOR_COUNT],uint32_t found){
+    uint32_t ptr,i,matches=0,result=SPIDER_CAMERA_OTHER;
+    if(!(found&2u))return SPIDER_CAMERA_ABSENT;
+    ptr=spider_state_le32(image+a[1].off+0xfcu);
+    if(!ptr)return SPIDER_CAMERA_NULL;
+    for(i=0;i<SPIDER_STATE_ACTOR_COUNT;++i){
+        if((found&(1u<<i)) && ptr==m->bounds[0]+a[i].off){
+            ++matches;result=SPIDER_CAMERA_PLAYER+i;
+        }
+    }
+    return matches>1u?SPIDER_CAMERA_AMBIGUOUS:result;
+}
 static uint32_t spider_actor_presence(const SpiderStateMeta *m,const uint8_t *image,uint32_t n,
     SpiderStateActor a[SPIDER_STATE_ACTOR_COUNT]){
     uint32_t mask=0;
@@ -295,7 +335,7 @@ static void spider_actor_preflight_report(const SpiderStateMeta *sm,const uint8_
     const SpiderStateMeta *cm,const uint8_t *current,uint32_t current_tick,uint32_t n,SpiderActorPreflight *r){
     SpiderStateActor a[SPIDER_STATE_ACTOR_COUNT],b[SPIDER_STATE_ACTOR_COUNT];
     SpiderStatePlayerPlan plan;
-    uint32_t both,i,j,bit;
+    uint32_t both,i,j,bit,d;
     memset(r,0,sizeof(*r));
     r->bounds_changed=memcmp(sm->bounds,cm->bounds,sizeof(sm->bounds))!=0;
     r->found_saved=spider_actor_presence(sm,saved,n,a);
@@ -304,7 +344,12 @@ static void spider_actor_preflight_report(const SpiderStateMeta *sm,const uint8_
     for(i=0;i<SPIDER_STATE_ACTOR_COUNT;++i){
         bit=1u<<i;
         if(!(both&bit))continue;
-        if(!spider_state_actor_same(&a[i],&b[i]))r->identity_changed|=bit;
+        d=spider_actor_identity_delta(&a[i],&b[i]);
+        if(d)r->identity_changed|=bit;
+        if(d&SPIDER_ID_PAYLOAD)r->payload_moved|=bit;
+        if(d&SPIDER_ID_HEADER)r->header_moved|=bit;
+        if(d&SPIDER_ID_GENERATION)r->allocation_id_changed|=bit;
+        if(d&SPIDER_ID_SIZE)r->allocation_size_changed|=bit;
         if((saved[a[i].off+0x46u]|current[b[i].off+0x46u])&4u)r->init_flags|=bit;
         if(saved_tick-spider_state_le32(saved+a[i].off+0x7cu)>6u)r->stale_saved|=bit;
         if(current_tick-spider_state_le32(current+b[i].off+0x7cu)>6u)r->stale_current|=bit;
@@ -312,7 +357,11 @@ static void spider_actor_preflight_report(const SpiderStateMeta *sm,const uint8_
     }
     if(r->found_saved&2u)r->camera_target_saved=spider_state_le32(saved+a[1].off+0xfcu)==sm->roots[0];
     if(r->found_current&2u)r->camera_target_current=spider_state_le32(current+b[1].off+0xfcu)==cm->roots[0];
-    if(both&2u)r->camera_mode_changed=memcmp(saved+a[1].off+0x2a0u,current+b[1].off+0x2a0u,4)!=0;
+    r->camera_relation_saved=spider_camera_relation(sm,saved,a,r->found_saved);
+    r->camera_relation_current=spider_camera_relation(cm,current,b,r->found_current);
+    if(r->found_saved&2u)r->camera_mode_saved=spider_state_le32(saved+a[1].off+0x2a0u);
+    if(r->found_current&2u)r->camera_mode_current=spider_state_le32(current+b[1].off+0x2a0u);
+    if(both&2u)r->camera_mode_changed=r->camera_mode_saved!=r->camera_mode_current;
     r->player_plan_ok=spider_state_plan_player(sm,saved,cm,current,n,&plan);
 }
 
