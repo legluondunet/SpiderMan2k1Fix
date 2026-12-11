@@ -1,0 +1,139 @@
+#ifndef SPIDER_SAVESTATE_VENOM_PLAN_H
+#define SPIDER_SAVESTATE_VENOM_PLAN_H
+#include "savestate_venom_fade.h"
+
+/* A composition of the tested scalar subsets. This is NOT a native
+ * transaction. Keep V19's conservative acceptance independent.
+ * A nonzero blocker mask is mandatory even for a successful plan. */
+enum {
+    SPIDER_PLAN_TIMED=1u,SPIDER_PLAN_PATH=2u,SPIDER_PLAN_HELPER=3u,
+    SPIDER_PLAN_FADE=4u
+};
+enum {
+    SPIDER_BLOCK_WORLD=1u,SPIDER_BLOCK_POSE=2u,
+    SPIDER_BLOCK_NATIVE_QUEUE=4u,SPIDER_BLOCK_SCRIPT_BOUNDARY=8u,
+    SPIDER_BLOCK_HELPER_NATIVE=16u,SPIDER_BLOCK_TEXTURE_LIFETIME=32u,
+    SPIDER_BLOCK_GLOBAL_WAVE=64u,SPIDER_BLOCK_FADE_NATIVE=128u
+};
+typedef struct SpiderVenomComposite {
+    uint32_t kind,blockers;
+    SpiderVenomPhase phase;
+    SpiderStateAnimation animation;
+    SpiderStateVenomPreview queue;
+    SpiderVenomPathPreview path;
+    SpiderVenomFade fade;
+    SpiderVenomHelperState helper;
+} SpiderVenomComposite;
+typedef struct SpiderVenomCompositeReport {
+    uint32_t saved_kind,current_kind,saved_status,current_status;
+    uint32_t blockers,saved_points,current_points,texture_slots,detached;
+} SpiderVenomCompositeReport;
+typedef enum SpiderVenomCompositeResult {
+    SPIDER_COMPOSITE_OK=0,SPIDER_COMPOSITE_ACTOR,SPIDER_COMPOSITE_RESOURCE,
+    SPIDER_COMPOSITE_PHASE,SPIDER_COMPOSITE_ANIMATION,SPIDER_COMPOSITE_QUEUE,
+    SPIDER_COMPOSITE_HELPER,SPIDER_COMPOSITE_TEXTURE,SPIDER_COMPOSITE_FADE
+} SpiderVenomCompositeResult;
+
+/* Capture one helper's known fields, roundtrip geometry, and rebuild
+ * oscillator records relative to destination clock. No native pointers
+ * enter output. Slot 4 denotes a logical resource, never an address. */
+static int spider_composite_helper(const SpiderVenomHelperState *s,uint32_t from,uint32_t to,
+    SpiderVenomHelperState *out){
+    SpiderVenomHelperState v={0};
+    SpiderSegmentPreview report;
+    uint8_t wire[SPIDER_GEOMETRY_MAX_BYTES],check[SPIDER_GEOMETRY_MAX_BYTES];
+    uint32_t bytes=spider_geometry_encode(s,wire,sizeof(wire));
+    if(!bytes || !spider_geometry_decode(wire,bytes,&v) ||
+       spider_geometry_encode(&v,check,sizeof(check))!=bytes || memcmp(wire,check,bytes) ||
+       !spider_segments_build(s,from,to,v.segments,&report) ||
+       report.shared_slot4!=s->count || report.owned_textures || report.missing_textures)return 0;
+    memcpy(v.wave_vector,s->wave_vector,sizeof(v.wave_vector));
+    v.wave_enabled=s->wave_enabled;
+    *out=v;return 1;
+}
+static SpiderVenomCompositeResult spider_composite_one(
+    const SpiderStateMeta *m,const uint8_t *image,uint32_t n,
+    const SpiderStateActor *actor,const SpiderVenomResourceView *resource,
+    uint32_t from,uint32_t to,int slot_equal,SpiderVenomComposite *out){
+    SpiderVenomComposite p={0};
+    SpiderStateAnimationReport anim;
+    SpiderStateVenomLogical q;
+    SpiderStateVenomLogicalReport qr;
+    SpiderVenomPathState path;
+    SpiderVenomPathReport pr;
+    SpiderVenomHelperState helper;
+    SpiderVenomHelperReport hr;
+    SpiderVenomFadeReport fr;
+    uint32_t fade_bits=spider_state_le32(image+actor->off+0x218u)&0x180u;
+    p.blockers=SPIDER_BLOCK_WORLD|SPIDER_BLOCK_POSE|SPIDER_BLOCK_NATIVE_QUEUE|SPIDER_BLOCK_SCRIPT_BOUNDARY;
+    if(spider_venom_phase_read(m,image,n,actor,resource,&p.phase)!=SPIDER_PHASE_OK)
+        return SPIDER_COMPOSITE_PHASE;
+    if(spider_animation_venom_preview(m,image,n,&anim)!=SPIDER_ANIM_OK)
+        return SPIDER_COMPOSITE_ANIMATION;
+    p.animation=anim.saved;
+    if(p.phase.helper){
+        if(fade_bits || spider_venom_helper_encode(m,image,n,from,&helper,&hr)!=SPIDER_HELPER_OK)
+            return SPIDER_COMPOSITE_HELPER;
+        if(!slot_equal || !m->web_texture_slot4 ||
+           !spider_composite_helper(&helper,from,to,&p.helper))return SPIDER_COMPOSITE_TEXTURE;
+        /* helper encoder validates the single opcode12 record. */
+        p.queue.count=1;p.queue.words[0][0]=12;p.queue.words[0][1]=5;
+        p.queue.words[0][2]=helper.node[0];p.queue.words[0][3]=helper.node[1];
+        p.kind=SPIDER_PLAN_HELPER;
+        p.blockers|=SPIDER_BLOCK_HELPER_NATIVE|SPIDER_BLOCK_TEXTURE_LIFETIME|SPIDER_BLOCK_GLOBAL_WAVE;
+    }else if(!p.phase.path &&
+             spider_state_venom_encode(m,image,n,&q,&qr)==SPIDER_LOGICAL_OK){
+        if(!spider_state_venom_build_preview(&q,m->trg[2],&p.queue) ||
+           !spider_state_venom_check_preview(&q,&p.queue))return SPIDER_COMPOSITE_QUEUE;
+        if(qr.wait_count){
+            if(qr.wait_count!=1u || spider_fade_preview(m,image,n,&fr)!=SPIDER_FADE_OK ||
+               fr.waiting!=q.wait_flag)return SPIDER_COMPOSITE_FADE;
+            p.fade.waiting=fr.waiting;p.fade.other_wait=fr.other_wait;
+            p.fade.hold=fr.hold;p.fade.brightness=fr.brightness;p.fade.shade=fr.shade;
+            p.kind=SPIDER_PLAN_FADE;p.blockers|=SPIDER_BLOCK_FADE_NATIVE;
+        }else{
+            if(fade_bits)return SPIDER_COMPOSITE_FADE;
+            p.kind=SPIDER_PLAN_TIMED;
+        }
+    }else{
+        if(fade_bits)return SPIDER_COMPOSITE_FADE;
+        if(spider_venom_path_encode(m,image,n,&path,&pr)!=SPIDER_PATH_OK ||
+           !spider_venom_path_build(&path,m->trg[2],&p.path) ||
+           !spider_venom_path_check(&path,&p.path))return SPIDER_COMPOSITE_QUEUE;
+        p.kind=SPIDER_PLAN_PATH;
+    }
+    *out=p;return SPIDER_COMPOSITE_OK;
+}
+/* Compare both input images before producing an independent saved
+ * plan. Same actor allocation and normalized resource are required.
+ * Blockers cover both creation of saved state and removal of current
+ * state. Output is unchanged on refusal. No native calls or edits. */
+static SpiderVenomCompositeResult spider_composite_trial(
+    const SpiderStateMeta *sm,const uint8_t *saved,uint32_t from,
+    const SpiderStateMeta *cm,const uint8_t *current,uint32_t to,uint32_t n,
+    SpiderVenomComposite *out,SpiderVenomCompositeReport *r){
+    SpiderStateActor a,b;
+    SpiderVenomResourceView av,bv;
+    SpiderVenomComposite source,dest;
+    SpiderVenomCompositeResult x,y;
+    int slot_equal=sm->web_texture_slot4 && sm->web_texture_slot4==cm->web_texture_slot4;
+    memset(r,0,sizeof(*r));
+    if(memcmp(sm->bounds,cm->bounds,sizeof(sm->bounds)) ||
+       !spider_state_find_actor(sm,saved,n,sm->roots[2],0x53c6b8u,313u,0x468u,&a) ||
+       !spider_state_find_actor(cm,current,n,cm->roots[2],0x53c6b8u,313u,0x468u,&b) ||
+       !spider_state_actor_same(&a,&b))return SPIDER_COMPOSITE_ACTOR;
+    if(!spider_venom_resource_view(sm,saved,n,&av) ||
+       !spider_venom_resource_view(cm,current,n,&bv) ||
+       !spider_venom_resource_equal(saved,&av,current,&bv))return SPIDER_COMPOSITE_RESOURCE;
+    x=spider_composite_one(sm,saved,n,&a,&av,from,to,slot_equal,&source);
+    y=spider_composite_one(cm,current,n,&b,&bv,to,to,slot_equal,&dest);
+    r->saved_status=x;r->current_status=y;
+    if(x!=SPIDER_COMPOSITE_OK)return x;
+    if(y!=SPIDER_COMPOSITE_OK)return y;
+    r->saved_kind=source.kind;r->current_kind=dest.kind;
+    r->blockers=source.blockers|dest.blockers;
+    r->saved_points=source.helper.count;r->current_points=dest.helper.count;
+    r->texture_slots=source.helper.count;r->detached=1;
+    *out=source;return SPIDER_COMPOSITE_OK;
+}
+#endif

@@ -665,3 +665,31 @@ tests for transition threshold, saturation, strict-negative clear
 including exactly-zero case, mixed queue capture and rejection.
 New SAVESTATE-VENOM-FADE diagnostic. No FPS change, live restore
 or persistent file. Consolidate V22/V23 field test.
+
+
+## V24: composed detached Venom plan
+
+V23 field evidence 20261211-032840: 38/38 shared slot4 effects,
+mixed queue 6 then 14 in both snapshots, two accepted fade counter
+models, two accepted V19 path-to-path plans. V24 composes the prior
+typed models in a separate read-only trial without changing V19.
+Both images must have matching actor allocation, arena and normalized
+TRG resource, with stable captured clocks. Kinds 1 timed, 2 path,
+3 helper (single opcode12, geometry roundtrip, rebased segments,
+all effects classified slot4 and equal nonzero captured table value),
+4 fade (single wait command within supported queue and consistent
+wait bit/counters). Unsupported concurrent fade bits refused.
+Output includes saved phase, saved animation, logical command
+links, path or helper subset or fade counters. Current image is
+also checked. No native references replayed; blockers are union
+of source/current requirements. Mandatory masks 01 world/actors,
+02 animation pose, 04 native command allocation/unlink, 08 script
+instruction boundary. Additional 10 helper native matrices/lists,
+20 texture lifetime/content, 40 global wave, 80 native fade flags
+and audio. These categories are known incomplete areas, not an
+exhaustive native dependency proof. Status 0 composed subset only;
+1 actor, 2 resource, 3 phase, 4 animation, 5 queue, 6 helper,
+7 helper geometry/segment/texture validation, 8 fade. Output
+unchanged on refusal. Synthetic tests include path-to-fade,
+fade-to-path and helper scalar composition/texture rejection.
+No live restore, persistent file, or FPS changes.

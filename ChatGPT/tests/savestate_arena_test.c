@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <string.h>
-#include "savestate_venom_fade.h"
+#include "savestate_venom_plan.h"
 static void put(uint8_t *b,unsigned off,uint32_t v){
     unsigned i; for(i=0;i<4;i++) b[off+i]=(uint8_t)(v>>(i*8));
 }
@@ -527,6 +527,28 @@ int main(void){
         assert(r.detached==1 && r.old_kind==SPIDER_PHASE_PATH && r.new_kind==SPIDER_PHASE_PATH);
         assert(r.differences==(1u|32u|128u));
         assert(r.old_mask==(1u<<11) && r.new_mask==(1u<<12));
+        {
+            SpiderVenomComposite plan;
+            SpiderVenomCompositeReport cr;
+            assert(spider_composite_trial(&m,old,100,&m,now,200,16384,&plan,&cr)==SPIDER_COMPOSITE_OK);
+            assert(cr.saved_kind==SPIDER_PLAN_PATH && cr.current_kind==SPIDER_PLAN_PATH && cr.detached);
+            assert(plan.path.words[0]==11 && plan.animation.animation==7 && cr.blockers==15u);
+            /* Replace current path with the observed wait command.
+             * The old V19 guard must still refuse it. */
+            put(now,v+0x390,0);put(now,v+0x394,0);
+            put(now,cmd,14);put(now,cmd+4,3);put(now,cmd+8,0);
+            put(now,v+0x218,0x100);put(now,v+0x45c,29);
+            put(now,v+0x454,255);put(now,v+0x3ac,58);
+            assert(spider_composite_trial(&m,old,100,&m,now,200,16384,&plan,&cr)==SPIDER_COMPOSITE_OK);
+            assert(cr.current_kind==SPIDER_PLAN_FADE && (cr.blockers&SPIDER_BLOCK_FADE_NATIVE));
+            assert(spider_venom_phase_trial(&m,old,&m,now,16384,&r)==SPIDER_PHASE_DEPENDENCY);
+            assert(spider_composite_trial(&m,now,200,&m,old,300,16384,&plan,&cr)==SPIDER_COMPOSITE_OK);
+            assert(plan.kind==SPIDER_PLAN_FADE && plan.fade.hold==29 && plan.queue.words[0][0]==14);
+            put(now,v+0x218,0x180);
+            assert(spider_composite_trial(&m,now,200,&m,old,300,16384,&plan,&cr)==SPIDER_COMPOSITE_FADE);
+            assert(plan.fade.hold==29 && !cr.detached);
+            memcpy(now,original,sizeof(now));
+        }
         assert(!memcmp(now,original,sizeof(now)));
         assert(spider_venom_resource_view(&m,old,16384,&av));
         /* Relocated resource table comparison normalizes pointers. */
@@ -632,6 +654,22 @@ int main(void){
         s.other_wait=0;assert(!spider_fade_step(&s,0,&b));
         assert(!spider_fade_step(&s,7,&b));
         s.shade=256;assert(!spider_fade_step(&s,2,&b));
+    }
+    {
+        SpiderVenomHelperState s={0},out;
+        uint32_t i;
+        s.count=38;s.phase=0x900;s.age=2;s.node[0]=68;s.node[1]=69;
+        s.wave_enabled=1;s.wave_vector[0]=123;
+        for(i=0;i<38;++i){
+            s.segments[i].texture_present=1;s.segments[i].shared_slot4=1;
+            s.segments[i].rate=125;s.segments[i].phase=i;
+        }
+        assert(spider_composite_helper(&s,100,200,&out));
+        assert(out.count==38 && out.wave_vector[0]==123 && out.wave_enabled==1);
+        assert(out.segments[37].phase==spider_segment_rebase(125,37,100,200));
+        s.segments[37].shared_slot4=0;
+        assert(!spider_composite_helper(&s,100,200,&out));
+        assert(out.count==38 && out.segments[37].shared_slot4==1);
     }
     return 0;
 }

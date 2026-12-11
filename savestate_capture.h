@@ -1,6 +1,6 @@
 #ifndef SPIDER_SAVESTATE_CAPTURE_H
 #define SPIDER_SAVESTATE_CAPTURE_H
-#include "savestate_venom_fade.h"
+#include "savestate_venom_plan.h"
 /* #192 same-process arena capture only. No restoration: external
  * resources and a safe simulation boundary must be established first.
  * Private heap bytes are never written to disk or logged. */
@@ -246,6 +246,9 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                 SpiderStateAnimationResult old_anim_rc,new_anim_rc;
                 SpiderVenomPhaseReport phase;
                 SpiderVenomPhaseResult phase_rc;
+                SpiderVenomComposite composite;
+                SpiderVenomCompositeReport composite_report;
+                SpiderVenomCompositeResult composite_rc;
                 SpiderGeometryReport old_geo,new_geo;
                 SpiderSegmentPreview old_segments,new_segments;
                 int old_segments_ok,new_segments_ok;
@@ -332,6 +335,19 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                     phase.old_cursor,phase.new_cursor,phase.old_count,phase.new_count,
                     (unsigned)phase.old_mask,(unsigned)phase.new_mask,phase.old_kind,phase.new_kind,phase.detached);
                 fps_timing_log(line);
+                if(spider_state_timer_requested &&
+                   !memcmp(&spider_state_capture.clock_before,&spider_state_capture.clock_after,sizeof(SpiderStateClock)) &&
+                   !memcmp(&clock_before,&clock_after,sizeof(SpiderStateClock))){
+                    composite_rc=spider_composite_trial(&spider_state_capture.meta,spider_state_capture.data,
+                        spider_state_capture.clock_before.ticks[2],&before,candidate,clock_before.ticks[2],bytes,
+                        &composite,&composite_report);
+                    snprintf(line,sizeof(line),"SAVESTATE-VENOM-COMPOSITE: flip=%ld result=%u status=%u,%u kinds=%u,%u points=%u,%u slot4=%u blockers=%02X detached=%u; NO live restore",
+                        s->flip,(unsigned)composite_rc,composite_report.saved_status,composite_report.current_status,
+                        composite_report.saved_kind,composite_report.current_kind,composite_report.saved_points,
+                        composite_report.current_points,composite_report.texture_slots,
+                        (unsigned)composite_report.blockers,composite_report.detached);
+                    fps_timing_log(line);
+                }
                 /* Both copies were taken with the opt-in timer lease.
                  * If any actor or stamp is ambiguous, keep the old
                  * player-only private trial as a diagnostic fallback. */

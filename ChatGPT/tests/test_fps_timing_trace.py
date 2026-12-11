@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=23' in h
+    assert 'trace_version=24' in h
 
 
 
@@ -353,5 +353,18 @@ def test_v23_fade_completion_is_detached():
     assert "s.shade<2u*delta" in a
     assert "chain.opcode[i]==14u" in a
     assert "SAVESTATE-VENOM-FADE:" in m and "fixed-delta model only" in m
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_apply_edits("):
+        assert forbidden not in a
+
+
+def test_v24_composite_plan_never_authorizes_live_restore():
+    a=(ROOT/"savestate_venom_plan.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "report.shared_slot4!=s->count" in a
+    assert "fr.waiting!=q.wait_flag" in a
+    assert "r->blockers=source.blockers|dest.blockers" in a
+    assert "SPIDER_BLOCK_WORLD|SPIDER_BLOCK_POSE|SPIDER_BLOCK_NATIVE_QUEUE|SPIDER_BLOCK_SCRIPT_BOUNDARY" in a
+    assert "SAVESTATE-VENOM-COMPOSITE:" in m
+    assert m.index("composite_rc=spider_composite_trial(") < m.index("spider_state_plan_actors(&spider_state_capture.meta")
     for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_apply_edits("):
         assert forbidden not in a
