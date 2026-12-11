@@ -1337,3 +1337,52 @@ F3/F4 optional for additional save-state evidence, not required
 for the automatic player/Venom timing observations. No extra
 build or 20 FPS comparison is required until the 30 FPS trace
 is reviewed. Stop adding observers until this evidence exists.
+
+
+## V41 field validation — 2026-12-11 10:35:44 (Linux/Wine)
+
+Maintainer log SpiderMan2k1Fix(20261211-103544).log: trace_version
+41, display build f7cb4a9, Wine 11.19, original SHA-256 verified,
+limiter 30. Both interpreter observers installed; 89 player and 139
+Venom reports, all paired samples after_ok=1, no refusal or report
+cap. 32 eligible 120-Flip windows, median measured 30.00 FPS;
+31 windows 3900–4100 ms, one 28336 ms window ending flip 3926.
+This is not a continuous 30 FPS run: confirmed X11 focus pause
+at flip 3871, gamepad wake and 24361 ms inter-Flip gap at 3872;
+third native counter advanced 1700 ticks across that 120-Flip
+window, compared with about 240 normally. This suggests native
+clock progression during the external-focus pause, not proof of
+the chase defect. Do not mix this window into steady-rate claims.
+
+Two observed player opcode2 head movements ended inside the
+authenticated 64-unit radius: flip 1036 sq=1937 (44 units),
+94 samples, and flip 4306 sq=3482 (59 units), 82 samples. Both
+head op2->0 and script enabled 0->1; no retreat candidates in
+the eight distance reports. Player context 1->0 at flips
+1037 and 4485. Six Venom opcode15 head completions with event
+1->0 and enabled 0->1 at flips 1348/2181/3020/3299/3449/4163,
+node4, cursors 1990/2026/2086/2116/2134/2158. A separate event
+1->0 at node191 flip4295 is not an opcode15 completion.
+Neither missing arrival nor missing signal demonstrated for
+these observed heads. Not a complete command-chain observation.
+
+After second player context exit (4485), player interpreter
+resumes at flip4700, cursor12500->12506, Venom node326.
+Player later sampled stationary at (1277952,4497408,-7344128)
+in raw fixed-point, waiting on delay880. Native Game Over
+owner entered at flip4830, following native cleanup request2.
+No F7/F8 milestones or F3/F4 samples. Cannot infer the player's
+visible route, whether user control was actually regained, the
+specific cause of the Game Over, or whether the reported wall
+climb reproduced. Large first-gate excess values on zero-delay
+dispatches after disabled waits are not lost-tick totals and
+must not be treated as evidence for a timing patch.
+
+V41 runtime observers validated for this session; no save-state
+or gameplay correction validated. Analyzer commit 7ea3a50 passed
+both workflows (48757807570,48757807585). Prioritize one continuous
+30 FPS run without external focus pause, same V41 binary and
+same configuration, with visible outcome noted. If defect
+reproduces, compare same route with a 20 FPS diagnostic baseline;
+no new diagnostic build needed now. No native timing change,
+no live restore, no merge of draft PR195.
