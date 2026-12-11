@@ -1386,3 +1386,49 @@ same configuration, with visible outcome noted. If defect
 reproduces, compare same route with a 20 FPS diagnostic baseline;
 no new diagnostic build needed now. No native timing change,
 no live restore, no merge of draft PR195.
+
+
+## V41 second field run — 2026-12-11 11:50:35 (Linux/Wine)
+
+Same f7cb4a9 build, trace 41, authenticated original, 30 FPS
+cap. 88 player / 125 Venom reports, all paired after_ok=1,
+no report cap. 26 consecutive eligible 120-Flip windows
+ending 1195..4195: 3980..4006 ms, median 30.00 FPS; third
+clock 239 in first window, 240 in all subsequent windows.
+There was a confirmed external focus pause during initial
+level/movie transition (1030..1033), before sustained eligible
+context begins at 1075. No later confirmed focus loss or long
+gap during observed chase through native Game Over at 4228.
+Therefore this is not a completely uninterrupted level load,
+but unlike the first V41 run there is no mid-chase pause.
+
+Both opcode2 target arrivals confirmed: flip 1185 sq1940,
+94 samples; flip 3678 sq3601, 82 samples (floored native
+distances 44 and 60); no retreat candidates. Six opcode15
+completions at node4, same cursors 1990/2026/2086/2116/2134/
+2158 as previous run, flips 1589/1866/2437/2696/2823/3540.
+Final scripted movement is opcode3, not opcode2:
+cursor 4022 delay110 -> 4030; delay123 -> 4038 with excess1;
+delay20 -> 4046; delay40 -> 4058 with excess1.
+At exit flip3857 context1->0, op3->0, animation52 frame7,
+raw XYZ (75162497,3565056,18439639), versus previous run
+flip4485 animation52 frame7, XYZ (75161101,3739444,18075716).
+Player interpreter resumes 241 Flips later at4098, cursor
+12500->12506, Venom node326. Previous run resumed after215
+Flips. In both runs the subsequent player snapshot is at
+identical XYZ (1277952,4497408,-7344128), script delay880,
+then native mode request2 and Game Over exactly 130 Flips
+after reentry (4228 and4830 respectively). Strong repeatable
+terminal sequence; no proof of which gameplay condition
+triggers it, no direct observation of wall/roof collision.
+User did not provide visual outcome in either log.
+
+Next discriminating experiment: same V41 and diagnostics,
+manual [Display] FPSLimit=20 for one comparison run; avoid
+focus loss where possible, note visible success/failure, use
+30 again afterward. Compare matching script cursors, opcode3
+commands, raw positions, animations, and context exit.
+This is a diagnostic control only, not a proposed lower
+presentation cap. No additional build or observer required
+until the comparison. No gameplay fix or live restoration
+enabled; keep draft PR195 unmerged.
