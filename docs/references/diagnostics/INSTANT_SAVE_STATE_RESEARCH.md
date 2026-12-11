@@ -718,3 +718,37 @@ guarantee, live restore or FPS change. Synthetic tests include
 38/40 both directions, path, fade queue, bad link, owned texture.
 Combine V24/V25 field validation. Native list membership and
 initialization are still unresolved.
+
+
+### V25 field validation — 2026-12-11 03:46:25 (Linux/Wine)
+
+Runtime log identifies fix build 8c02254, trace_version=25, original
+retail SHA-256 verified, Wine 11.19, limiter target 30 FPS. Seven
+captures and seven comparisons report valid arena integrity.
+Five composites accepted, all five lifecycle rehearsals succeeded:
+
+| Flip | Saved/current kind | Current → staged blocks | Rollback cases |
+| --- | --- | --- | --- |
+| 1464 | path/path | 2 → 2 | 2 |
+| 1513 | helper/helper (38 points) | 45 → 45 | 45 |
+| 1555 | path/path | 1 → 2 | 2 |
+| 1651 | path/path | 2 → 2 | 2 |
+| 1740 | helper/path (40 points saved) | 2 → 47 | 47 |
+
+98 simulated failure positions passed in aggregate; peak private
+payload coexistence observed 14936 bytes at flip 1513. At flip 1740,
+40/40 saved effects matched shared slot4; geometry and segment
+previews passed. Both mandatory blocker masks 0F and 7F remain.
+Two composites correctly refused at flips 1853 and 1932 (status 5
+on both snapshots): single opcode15, mask 0x8000, animation 8,
+script cursor offset 1990; private animation and phase-limited
+actor models still accepted. Do not equate this with validated
+opcode15 command semantics or native restore readiness.
+Observed stable gameplay windows: 120 Flips in 3995–4001 ms.
+No native allocation, native list edits or live restore validated.
+
+Next: authenticate opcode15 construction, update, completion and
+dependencies against the original retail PE before extending typed
+command support; separately establish native list membership,
+constructor/destructor side effects and resource lifetimes.
+Do not enable F4 restore or merge the diagnostic PR yet.
