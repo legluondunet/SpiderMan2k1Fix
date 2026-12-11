@@ -1188,5 +1188,24 @@ int main(void){
         motion[1]=0;assert(!spider_heading_reference(1,motion));
         assert(spider_heading_step(&a,3448,1024,2424,0,0,1)==3448 && !a.locked);
     }
+    {
+        SpiderHeadingAnchor a={1,1,1024,1029,2053};
+        assert(spider_heading_air_continuous(2,4,1));
+        assert(spider_heading_air_continuous(3,8,1));
+        assert(!spider_heading_air_continuous(0,0,1));
+        assert(!spider_heading_air_continuous(4,8,1));
+        assert(!spider_heading_air_continuous(2,9,1));
+        assert(spider_heading_air_continuous(0,0,0));
+        assert(spider_heading_air_continuous(1,6,0));
+        assert(!spider_heading_air_continuous(2,6,0));
+        assert(!spider_heading_air_continuous(1,7,0));
+        assert(spider_heading_air(&a,3523,1024,2499,1,1)==2053);
+        assert(spider_heading_air(&a,3523,1024,2499,1,0)==3523);
+        assert(spider_heading_air(&a,3523,1024,2499,0,1)==3523);
+        assert(spider_heading_air(&a,3524,1025,2499,1,1)==3524);
+        assert(spider_heading_air(&a,3524,1024,2499,1,1)==3524);
+        a.locked=0;
+        assert(spider_heading_air(&a,3523,1024,2499,1,1)==3523);
+    }
     return 0;
 }

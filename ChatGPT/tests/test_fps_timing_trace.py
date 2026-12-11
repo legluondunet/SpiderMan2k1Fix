@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=44' in h
+    assert 'trace_version=45' in h
 
 
 
@@ -646,3 +646,21 @@ def test_v43_heading_experiment_is_opt_in_and_scene_local():
     assert "CatchVenomHeadingTrial=" not in (ROOT/"ChatGPT/tests/fixtures/SpiderMan2k1Fix.generated-example.ini").read_text()
     for forbidden in ("WriteProcessMemory(", "SpiderFrameLimiter_", "Sleep("):
         assert forbidden not in h
+
+
+def test_v45_air_trial_is_paired_and_carries_only_existing_anchor():
+    h=(ROOT/"fps_player_air_heading.h").read_text()
+    p=(ROOT/"fps_player_script_trace.h").read_text()
+    ground=(ROOT/"fps_player_heading_trace.h").read_text()
+    assert "0x4b71edu" in h and "0x4b75bdu" in h
+    assert "fps_player_air_window" in h and "fps_heading_anchor.locked" in h
+    assert "mode!=2u && mode!=4u" in h
+    assert "b.cursor==4038u || b.cursor==4046u" in p
+    assert "spider_heading_air_continuous(" in h
+    assert "fps_heading_air_failed=1" in h
+    assert "fps_heading_original(obj,edx," in h
+    assert "pushfl" in h and "pushal" in h and "popal" in h and "popfl" in h
+    assert "movl %eax,(%esp)" in h
+    assert "memcpy((void*)facing,face_ctx+16,5)" in h
+    assert "memcpy((void*)vector,vec_ctx+16,8)" in h
+    assert "fps_timing_heading_trial=0;" in ground

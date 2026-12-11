@@ -1735,3 +1735,58 @@ activation, not a proven gameplay fix. No other change to
 physics, timing, camera, collisions or live restore.
 V43 CI passed 48786203499 and48786203504. V44 requires
 CI and one field test using the same existing option.
+
+
+## V44 field validation and V45 airborne continuation
+
+Maintainer log SpiderMan2k1Fix(20261211-133248).log,
+build f589eb1, trace44, limiter30, heading trial enabled.
+Maintainer reports Spider-Man still not visible running
+after Venom behind the windows. 61 ground heading reports,
+51 locked, 20 changed, applied heading2053 throughout
+camera rotation. Thus unlike V43 the experiment did run.
+Ground run remained at (2080,0,81856), including seq116
+tick9178 requested3523/applied2053. Seq117 tick9180
+cursor4030->4038 XYZ=(74594160,4399104,19316736)
+is close to V42 20 FPS corresponding dispatch
+(74592736,4399104,19106976). V44 seq118 mode0x40
+anim223, then seq119 tick9183 mode2 anim231, movement
+(14976,-192000,80512), followed by lateral drift;
+seq124 movement=(153480,-192000,-5040). Seq126 mode4
+B contact normalY0; seq127 tick9200 mode1 anim227,
+movement zero, XYZ=(75478207,2506205,20084971).
+179 motion samples, context release seq179 tick9303.
+No proof of restored visual sequence; do not merge.
+
+Re-authenticated original PE SHA-256. Two separate native
+angle consumers exist during the subsequent motion:
+0x4B71DF..0x4B71ED passes local+camera to 0x4C6970
+for modes matching 0x4E; argument context=0 at this site.
+0x4B7596..0x4B75C5 (non-mode17-camera path, mode bits6,
++E8C=0) replaces the effective facing with local+camera
+before trig-based XZ movement. It performs ADD EDI,EDX
+and AND EDI,0xFFF at 0x4B75BD. Therefore locking only
+the earlier ground facing call cannot protect this
+independent airborne steering calculation. Animation231
+vs224 is chosen by native RNG at 0x4B26E4 (0x4E5DA0
+with bound2), not in itself proof of a timing defect.
+
+V45 extends the existing opt-in heading experiment only:
+both newly authenticated sites installed as a pair,
+same held action9, context1, cursor4038/4046, live modes2/4,
+same resource/camera and existing locked ground anchor,
+same input angle and verified native sum. Bridge requires
+1..3 consecutive-call difference and <=8 native ticks
+from last ground hook, then <=1 call and <=6 ticks between
+air observations (both sites may share a call). No new
+anchor midair. Refusal preserves native heading and blocks
+further air intervention until ground reset; failed paired
+installation disables the experiment. No collision change,
+camera memory writes, position writes, FPS or clock changes.
+Vector stub executes displaced native arithmetic, preserves
+all GPRs/flags except returned EDI; native following TEST
+sets flags before branch. Facing uses original RET8 callee
+once with original context. Portable tests cover anchor and
+continuity; actual game test required after CI. Same INI
+option, default OFF, PR195 draft. No assertion that this
+addresses the earlier camera shot timing or whole chase.

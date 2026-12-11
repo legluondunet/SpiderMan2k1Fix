@@ -13,9 +13,12 @@ static SpiderHeadingAnchor fps_heading_anchor;
 static unsigned fps_heading_reports,fps_heading_last_call;
 static uint32_t fps_heading_last_tick,fps_heading_last_resource,fps_heading_last_camera;
 static int fps_heading_attempted,fps_heading_installed;
+static unsigned fps_heading_air_last_call;
+static uint32_t fps_heading_air_last_tick;
+static int fps_heading_air_failed;
 static void fps_heading_reset(void){
     memset(&fps_heading_anchor,0,sizeof(fps_heading_anchor));
-    fps_heading_last_call=0;
+    fps_heading_last_call=0;fps_heading_air_last_call=0;fps_heading_air_failed=0;
 }
 static void __attribute__((fastcall)) fps_heading_hook(void *obj,void *edx,uint32_t angle,uint32_t context){
     uint32_t root=0,cam=0,bounds[4],vt=0,mode=0,resource=0,actual=angle&4095u;
@@ -92,8 +95,14 @@ done:
                       "FPS-PLAYER-HEADING: signature/install refused");
     return ok;
 }
+#include "fps_player_air_heading.h"
 static void fps_heading_onflip(int eligible){
     if(!eligible){fps_heading_reset();return;}
-    if(fps_player_active)fps_heading_install();
+    if(fps_player_active && fps_heading_install() && fps_timing_heading_trial &&
+       !fps_heading_air_install()){
+        fps_timing_heading_trial=0;
+        fps_heading_reset();
+        fps_timing_log("FPS-HEADING-TRIAL: disabled; paired air preflight/install refused");
+    }
 }
 #endif

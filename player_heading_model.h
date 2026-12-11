@@ -36,4 +36,19 @@ static uint32_t spider_heading_step(SpiderHeadingAnchor *a,
     }
     return requested;
 }
+/* Carry an existing ground anchor, never create one in midair.
+ * At most three interpreter calls/eight native ticks across the
+ * transition, then at most one call/six ticks between air sites.
+ * Two sites may execute in the same interpreter interval. */
+static int spider_heading_air_continuous(uint32_t calls,uint32_t ticks,int first){
+    return first?(calls>=1u && calls<=3u && ticks<=8u):
+        (calls<=1u && ticks<=6u);
+}
+static uint32_t spider_heading_air(const SpiderHeadingAnchor *a,
+    uint32_t requested,uint32_t local,uint32_t camera,int continuous,int trial){
+    requested&=4095u;local&=4095u;camera&=4095u;
+    if(!trial || !continuous || !a->locked || local!=a->local ||
+       requested!=((local+camera)&4095u))return requested;
+    return a->heading;
+}
 #endif
