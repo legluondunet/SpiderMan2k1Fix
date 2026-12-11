@@ -56,13 +56,13 @@ static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_tri
     fps_timing_script_trial=script_trial;
     fps_timing_heading_trial=enabled && heading_trial && !script_trial;
     if(!enabled){
-        logger("FPS-SCRIPT-CADENCE: opt-in 30 FPS correction without timing diagnostics");
+        logger("FPS-SCRIPT-CADENCE: built-in 30 FPS correction without timing diagnostics");
         return;
     }
     spider_state_timer_report_startup(timer_requested);
     logger(fps_timing_heading_trial?"FPS-HEADING-TRIAL: enabled for configured 30 FPS; guarded scene-local experiment":
                          "FPS-HEADING-TRIAL: disabled; native heading unchanged");
-    logger(script_trial?"FPS-SCRIPT-CADENCE: opt-in 30 FPS terminal-wait reference trial; heading workaround OFF":
+    logger(script_trial?"FPS-SCRIPT-CADENCE: built-in 30 FPS terminal-wait normalization; heading workaround OFF":
                         "FPS-SCRIPT-CADENCE: disabled; native waits unchanged; passive candidate observation when heading trial OFF");
     logger("FPS-TIMING: level/timer sampling armed; no FPS changes; trace_version=52; F7 expected release / F8 control regained; F3/F4 detached allocation lifecycle and opcode15 observation; no live restore; optional heading trial separately reported");
 }
