@@ -1124,3 +1124,39 @@ refused; membership does not prove complete resource lifetime.
 SAVESTATE-GRAPHICS-LISTS and SAVESTATE-OP15-HANDLER are observations.
 No native list changes, constructor calls, resource release,
 FPS/settings changes, or live restore. CI/field validation pending.
+
+
+## V37: signal producer and resource link reconnaissance
+
+V36 both CI runs passed (48715916883, 48715916885).
+Re-read maintainer's authenticated 1507328-byte PE (SHA-256 as
+above), with GNU objdump. Signal producer 0x4DFFB0 sets bit 0
+of actor WORD +44 by comparing node index (WORD +DE) and
+walking CBody next +20. 0x4DFFE0 consumes a counted WORD link
+list, filters targets to node types 1 and 7, and broadcasts to
+roots 0x56E990, 0x56E994, 0x60DAAC. The interpreter also
+inlines the same operation at 0x4E1D18/39/5A. Direct calls
+include 0x405EC5 (link signal) and 0x405F14/21/2E (direct
+node signal); other gameplay callers exist. This authenticates
+signal delivery but does not identify which call occurs during
+the failing Catch Venom sequence, or establish FPS dependence.
+
+Native link-pointer routine 0x4E3880 and ten DWORD targets at
+0x4E3914 confirm count offsets by node type: 1 -> +6;
+2/3/6/8/9/10/12/13/1000/1001 -> +2;
+5/20/1002 -> +4. Other types remain opaque. V37 examines
+the already normalized 344-node TRG copy for inbound structural
+links to the actor's +DE node, validating each link list within
+its own node extent and every index. Malformed/unknown nodes
+are counted separately. Deduplicate multiple links from one
+source, report first eight numeric source IDs and total.
+No claim that these links execute a signal: the same graph may
+carry pulses, activation, suspension or other operations.
+Direct scripted signal calls may not have a corresponding
+incoming link. Resource remains unmodified; no hook or FPS
+change, no opcode15 acceptance, no live restoration.
+The actual TRG file was not accessible as a separate attachment;
+the next field run can derive candidates directly from the
+existing captured resource without another file request.
+Tests cover link offsets, duplicate links, truncated counts,
+out-of-range indices and malformed normalized node table.

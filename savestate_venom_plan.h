@@ -41,11 +41,71 @@ typedef enum SpiderVenomCompositeResult {
  * a nonzero +0x142 restarts the current animation via 0x460C10.
  * Model only the single-command handler decision; no native calls,
  * global writes, or change to V24 acceptance. */
+/* V37: native Trig_GetLinksPointer 0x4E3880, including its ten-entry
+ * jump table at 0x4E3914. No layout is guessed for unhandled types.
+ * Incoming edges are structural candidates only: pulse, activate,
+ * signal and other operations can use the same link list. */
+#define SPIDER_SIGNAL_SOURCE_MAX 8u
+typedef struct SpiderSignalReport {
+    uint32_t node,node_type,valid,eligible,decoded,malformed,unknown;
+    uint32_t incoming,sources[SPIDER_SIGNAL_SOURCE_MAX];
+} SpiderSignalReport;
+static uint32_t spider_signal_link_offset(uint32_t type){
+    switch(type){
+    case 1u:return 6u;
+    case 2u:case 3u:case 6u:case 8u:case 9u:case 10u:
+    case 12u:case 13u:case 1000u:case 1001u:return 2u;
+    case 5u:case 20u:case 1002u:return 4u;
+    default:return 0u;
+    }
+}
+/* Input must be the normalized, validated resource extent. Check each
+ * node's own boundary as well: never walk into the next node on a
+ * malformed link count. Only numeric node indices leave this function. */
+static void spider_signal_sources(const uint8_t *resource,const SpiderVenomResourceView *view,
+    uint32_t target,SpiderSignalReport *r){
+    uint32_t i,j,start,end,kind,skip,count,linked,match;
+    memset(r,0,sizeof(*r));r->node=target;
+    for(i=0;i<SPIDER_SIGNAL_SOURCE_MAX;++i)r->sources[i]=0xffffu;
+    if(target>=SPIDER_PHASE_NODES)return;
+    for(i=0;i<SPIDER_PHASE_NODES;++i){
+        start=view->offsets[i];
+        if(start<SPIDER_PHASE_TABLE_END || (start&1u) ||
+           start>SPIDER_STATE_VENOM_TRG_BYTES-2u ||
+           (i && start<=view->offsets[i-1u]))return;
+    }
+    r->valid=1;r->node_type=spider_animation_word(resource+view->offsets[target]);
+    r->eligible=r->node_type==1u || r->node_type==7u;
+    for(i=0;i<SPIDER_PHASE_NODES;++i){
+        start=view->offsets[i];
+        end=i+1u<SPIDER_PHASE_NODES?view->offsets[i+1u]:SPIDER_STATE_VENOM_TRG_BYTES;
+        kind=spider_animation_word(resource+start);
+        skip=spider_signal_link_offset(kind);
+        if(!skip){++r->unknown;continue;}
+        if(end-start<skip+2u){++r->malformed;continue;}
+        count=spider_animation_word(resource+start+skip);
+        if(count>(end-start-skip-2u)/2u){++r->malformed;continue;}
+        match=0;
+        for(j=0;j<count;++j){
+            linked=spider_animation_word(resource+start+skip+2u+2u*j);
+            if(linked>=SPIDER_PHASE_NODES)break;
+            if(linked==target)match=1;
+        }
+        if(j!=count){++r->malformed;continue;}
+        ++r->decoded;
+        if(match){
+            if(r->incoming<SPIDER_SIGNAL_SOURCE_MAX)r->sources[r->incoming]=i;
+            ++r->incoming;
+        }
+    }
+}
+
 typedef struct SpiderVenomOp15Observation {
     SpiderVenomPhase phase;
     SpiderStateAnimation animation;
     uint32_t flags218,event_flags44,animation_done_raw;
     uint32_t pulse,pulse_enabled;
+    SpiderSignalReport signal;
 } SpiderVenomOp15Observation;
 typedef struct SpiderOp15Step {
     uint32_t complete,restart_animation,next_flags44,next_enabled,next_pulse,next_count;
@@ -80,6 +140,8 @@ static int spider_venom_op15_observe(const SpiderStateMeta *m,const uint8_t *ima
     o.event_flags44=spider_animation_word(image+actor.off+0x44u);
     o.animation_done_raw=image[actor.off+0x142u];
     o.pulse=m->op15_pulse;o.pulse_enabled=m->op15_pulse_enabled;
+    spider_signal_sources(image+resource.allocation.off,&resource,
+        spider_animation_word(image+actor.off+0xdeu),&o.signal);
     *out=o;return 1;
 }
 

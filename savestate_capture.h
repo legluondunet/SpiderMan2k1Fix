@@ -323,6 +323,20 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                             op15_current.pulse,b.next_pulse);
                         fps_timing_log(line);
                     }
+                    {
+                        const SpiderSignalReport *reports[2]={&op15_saved.signal,&op15_current.signal};
+                        unsigned k;
+                        for(k=0;k<2u;++k){
+                            const SpiderSignalReport *r=reports[k];
+                            if(!(k?current_ok:saved_ok))continue;
+                            snprintf(line,sizeof(line),"SAVESTATE-OP15-SIGNAL: flip=%ld side=%s node=%u type=%u valid=%u eligible=%u decoded=%u malformed=%u unknown=%u incoming=%u first=%u,%u,%u,%u,%u,%u,%u,%u; structural candidates only, 65535=none",
+                                s->flip,k?"current":"saved",r->node,r->node_type,r->valid,r->eligible,
+                                r->decoded,r->malformed,r->unknown,r->incoming,
+                                r->sources[0],r->sources[1],r->sources[2],r->sources[3],
+                                r->sources[4],r->sources[5],r->sources[6],r->sources[7]);
+                            fps_timing_log(line);
+                        }
+                    }
                 }
                 old_fade_rc=spider_fade_preview(&spider_state_capture.meta,
                     spider_state_capture.data,bytes,&old_fade);

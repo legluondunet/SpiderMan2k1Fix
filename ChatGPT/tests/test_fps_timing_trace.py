@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=36' in h
+    assert 'trace_version=37' in h
 
 
 
@@ -531,3 +531,13 @@ def test_v36_authenticated_handler_and_graphics_observation_only():
     assert "SAVESTATE-GRAPHICS-LISTS:" in m
     for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "spider_state_apply_edits("):
         assert forbidden not in p and forbidden not in h
+
+
+def test_v37_signal_links_are_bounded_structural_candidates():
+    p=(ROOT/"savestate_venom_plan.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "spider_animation_word(image+actor.off+0xdeu)" in p
+    assert "count>(end-start-skip-2u)/2u" in p
+    assert "linked>=SPIDER_PHASE_NODES" in p
+    assert "r->eligible=r->node_type==1u || r->node_type==7u" in p
+    assert "SAVESTATE-OP15-SIGNAL:" in m and "structural candidates only" in m

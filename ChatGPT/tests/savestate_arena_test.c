@@ -1060,5 +1060,31 @@ int main(void){
         spider_unified_trial(&body,0,&composite,0,&life,0,&scalar,0,&r);
         assert(!r.private_ready && r.blockers);
     }
+    {
+        uint8_t resource[SPIDER_STATE_VENOM_TRG_BYTES]={0};
+        SpiderVenomResourceView view={0};
+        SpiderSignalReport r;
+        uint32_t i,a,b,c,d,e;
+        for(i=0;i<SPIDER_PHASE_NODES;++i)
+            view.offsets[i]=SPIDER_PHASE_TABLE_END+16u*i;
+        a=view.offsets[1];b=view.offsets[2];c=view.offsets[3];
+        d=view.offsets[4];e=view.offsets[5];
+        resource[view.offsets[7]]=7;
+        resource[a]=1;resource[a+6]=2;resource[a+8]=7;resource[a+10]=7;
+        resource[b]=6;resource[b+2]=1;resource[b+4]=7;
+        resource[c]=5;resource[c+4]=1;resource[c+6]=7;
+        resource[d]=1;resource[d+6]=20; /* crosses the next node */
+        resource[e]=2;resource[e+2]=2;resource[e+4]=7;
+        resource[e+6]=0xff;resource[e+7]=0xff; /* invalid target */
+        spider_signal_sources(resource,&view,7,&r);
+        assert(r.valid && r.eligible && r.node_type==7 && r.incoming==3);
+        assert(r.sources[0]==1 && r.sources[1]==2 && r.sources[2]==3 && r.sources[3]==0xffff);
+        assert(r.decoded==3 && r.malformed==2 && r.unknown==SPIDER_PHASE_NODES-5);
+        spider_signal_sources(resource,&view,SPIDER_PHASE_NODES,&r);
+        assert(!r.valid && !r.incoming);
+        view.offsets[3]=view.offsets[2];
+        spider_signal_sources(resource,&view,7,&r);
+        assert(!r.valid && !r.incoming);
+    }
     return 0;
 }
