@@ -2545,3 +2545,54 @@ on other levels and assess effects of short waits.
 The V49 common-loop observer refusal at field line718
 remains independent. No extra field test requested
 for this detached experiment.
+
+
+## Causal wait-chain audit after V50
+
+CI for balanced model 59a7d15 passed both workflows
+48840289721 and 48840289841. Rehashed original supplied
+PE and L5A1_T.trg, matching recorded SHA256 values.
+Native disassembly establishes a narrower synchronous
+handoff candidate: inactive class203 update4079B1 calls
+404320 with argument0; at404359..404379 the function
+reads source node+DE, sets latch+211, resolves its
+link list using4E3880, calls4DFD30. For type1 destination
+4DFDA9 calls4DEE70 synchronously with destination node
+ID. At4DF038 this function invokes class203 constructor
+4075B0 and sets returned object's node+DE at4DF130.
+For type6 destination the same pulse dispatcher instead
+increments the command object pulse counter and enqueues
+a command at4DFE26/31. Thus synchronous creation and
+queued execution are distinct. A future observer could
+associate the actual constructor result with a bounded
+parent completion scope; node IDs and timestamps alone
+are not sufficient. Other callers and direct signals
+remain possible; no hook or carry transport implemented.
+
+Rechecked complete original TRG: 77 exact single
+literal terminal waits, 342 decoded link layouts,
+two unknown (node0 type4 and final sentinel343).
+Only eight static one-out/one-in candidate edges,
+in seven maximal paths:
+211->317->208;246->248;279->281;297->340;
+319->320;334->335;339->187.
+The 34-node main sequence does NOT qualify as a strict
+one-successor chain. Many source nodes also target
+other objects. A shared rounding carry could alter the
+relative phase of their other branches. Static graph
+uniqueness is insufficient even for the eight edges
+because unknown layouts and direct native activation
+are not accounted for. V50 remains unchanged; do not
+enable balanced rounding from the static graph alone.
+
+Added general offline audit_script_wait_graph.py:
+bounded resource/table validation, exact literal
+wait parser, duration histogram, structural candidate
+paths and cycle exclusion, unknown/malformed disclosure.
+Works without hardcoded level name or original resource
+hash; reports hash for reproducibility. Tests cover
+literal layouts, branching, joins, duplicates, cycles,
+malformed links and invalid offsets. Results can guide
+other-level coverage but do not authorize runtime edits.
+No new gameplay test requested. Prioritize robust V50
+behavior across levels over marginal precision gains.
