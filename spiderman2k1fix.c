@@ -5451,7 +5451,7 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
   if(InterlockedCompareExchange(&f9_trace_enabled,0,0)==1)
     f9_readback_window();
   report_null_fclose_recovery();
-  if(fps_timing_enabled && debug_log_enabled)
+  if(fps_timing_enabled || fps_timing_script_trial)
     SpiderFPSTiming_OnFlip(count,
       InterlockedCompareExchange(&menu_upscale_active,0,0)==1,
       InterlockedCompareExchange(&fov_game_height,0,0)>0,
@@ -6062,14 +6062,15 @@ static DWORD initialize_body(LPVOID unused) {
       if(debug_log_enabled){
         SpiderDI8Retry_RequestEscapeBatchTrace(
           GetPrivateProfileIntA("Debug","EscapeBatchTrace",0,escape_ini)==1);
-        SpiderFPSTiming_Init(
-          GetPrivateProfileIntA("Debug","FPSTimingTrace",0,escape_ini)==1,
+      }
+      /* The opt-in wait correction must not depend on diagnostic logging. */
+      SpiderFPSTiming_Init(
+          debug_log_enabled && GetPrivateProfileIntA("Debug","FPSTimingTrace",0,escape_ini)==1,
           GetPrivateProfileIntA("Debug","SaveStateTimerGate",0,escape_ini)==1,
           GetPrivateProfileIntA("Debug","CatchVenomHeadingTrial",0,escape_ini)==1 &&
           GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30,
           GetPrivateProfileIntA("Debug","ScriptWaitCadenceTrial",0,escape_ini)==1 &&
           GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30,log_line);
-      }
       /* Functional recovery is independent of diagnostic logging. */
       SpiderDI8Retry_RequestEscapeEdgeRecovery(
         GetPrivateProfileIntA("Debug","ExperimentalEscapeEdgeRecovery",1,escape_ini)==1);
