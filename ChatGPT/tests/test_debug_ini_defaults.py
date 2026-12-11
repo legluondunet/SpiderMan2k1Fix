@@ -43,8 +43,9 @@ def test_virtual_cfg_and_bootstrap_always_attempted_but_guarded():
     assert 'memcmp(image+' in virtual
 
 
-def test_script_wait_cadence_trial_remains_hidden_and_default_off():
+def test_script_wait_cadence_is_builtin_without_ini_switch():
     assert "ScriptWaitCadenceTrial=" not in example
     assert "ScriptWaitCadenceTrial=" not in source_ini
     assert "ScriptWaitCadenceTrial=" not in virtual
-    assert 'GetPrivateProfileIntA("Debug","ScriptWaitCadenceTrial",0,escape_ini)==1' in core
+    assert '"ScriptWaitCadenceTrial"' not in core
+    assert 'GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30,log_line);' in core
