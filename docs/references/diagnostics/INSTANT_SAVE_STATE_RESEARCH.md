@@ -2437,3 +2437,72 @@ factory configuration unchanged and default off.
 No timing/SDL3/native hook changes in this follow-up.
 A corrected build must be used and the removed option
 re-added before the next field test.
+
+
+## V50 corrected configuration: first native-heading successful scene
+
+CI for 89adfc3 passed both runs48831382624 and48831382577.
+Field log SpiderMan2k1Fix(20261211-174119).log build a628f2c,
+trace50, Wine11.19, configured30FPS. Maintainer explicitly
+reports losing the subsequent gameplay but that the scripted
+sequence played as intended. This is the first reported
+successful scene at30FPS without the scene-local heading
+workaround, not a successful full level or global validation.
+
+INI valid line7; native heading unchanged line46;
+opt-in common cadence line47; authenticated signatures
+line712. 63 adjustment records,63 distinct node IDs,
+all34 main-chain nodes and all4 secondary-chain nodes
+adjusted. No heading modifications logged. Common loop
+observer preflight refused at line718; separate V49 census
+not available in this run. Existing FPS timing windows
+show stable ~30FPS (120 flips ~4s). Do not attribute
+a successful V49 census to this session.
+
+Main chain: nominal940, adjusted initial waits sum1070,
+first observation node76 tick11519; final node94 inactive
+tick12731, actual1212 ticks (per-node spans1154,
+between-node gaps58). V48 measured1076; empirical
+20Hz theoretical first-to-last pulse1203; residual+9
+versus prior-127. The previous trial prediction1212
+included final successor interval, so do not equate
+it exactly to the observed first-to-last inactive span.
+Native player route3890->3894 at11519 line1671;
+player400 wait expires12720 line2055; source21 signals
+node4 cursor2158 at12731 line2059, consumed12734
+line2060 (14 ticks AFTER player wait end; V48 -118).
+Player run begins12998 line2195. Secondary chain:
+84 adjusted101,12734..12838;339 adjusted20,
+12840..12862;187 adjusted131,12864..12998;
+192 adjusted8,13000..13010. Venom node191 enters
+opcode15 waiting at13008 line2212, then source193
+raises event at13010 line2219 and native interpreter
+consumes it at13011 line2222. This restores causal
+ordering (event not already pending before wait), like
+20FPS references. Relative to player run start: +13 ticks
+versus earlier 30FPS negative offset; empirical20FPS
+reference was slightly negative (-7/-12), so not an
+exact phase match and not proof of all timing fixed.
+
+178 consecutive motion reports. Native release at
+seq178 tick13244 line2436, context1->0, position
+(74545087,2377671,28590150), anim52 frame3,
+orientation63457,65499,62007, mode10. Much closer to
+V41 20FPS reference (74537899,2420487,28594064)
+than scene-local V48 corrected release (74628969,
+2482235,28539577). Native GameOver entered at line2658
+after release. No proof of completed level or cause of
+loss; maintainer only reports correct scripted sequence.
+No additional gameplay test required solely to confirm
+this milestone.
+
+Preserve runtime 89adfc3 as promising timing-only baseline,
+do not merge as production/default yet. Next: audit native
+wait semantics across other resource nodes and levels,
+quantify jitter/rounding and distinguish intentional
+short waits from compensable dispatch overhead. Need
+address independent common census refusal separately;
+no per-level script or heading patches, no SDL3 change.
+The current normalization is generic but limited to
+authenticated single terminal waits, not a complete
+render-independent scheduler.
