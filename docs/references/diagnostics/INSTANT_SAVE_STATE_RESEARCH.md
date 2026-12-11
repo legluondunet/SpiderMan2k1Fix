@@ -2670,3 +2670,40 @@ or game state modification. Comparator schema51
 supported. Next useful field evidence: ordinary
 gameplay in another level with same opt-in INI.
 V51 CI pending; no claim of general validation.
+
+
+## V52 passive terminal-wait control observations
+
+V51 CI passed runs48851778136 and48851778118.
+Field comparisons recorded in #152: Mysterio and Scale
+the Girders had no reproducible visual defect with the
+correction OFF at 30 FPS in the maintainer's tests.
+These are limited non-regression observations, not proof
+of correction of the two historical defects. Catch Venom
+remains the demonstrated timing-sensitive case.
+
+V51's OFF condition did not log per-node candidate
+activations, preventing a direct comparison of repeat
+intervals and causal sequence with ON. V52 arms the
+existing common site2 observer in FPSTimingTrace control
+runs, even if ScriptWaitCadenceTrial=0, except when the
+legacy heading experiment is enabled. Same signature,
+state, layout, model and final live recheck as V51; in
+observe mode return before the sole native wait store.
+No new hook sites, no new settings, no change to default
+non-diagnostic gameplay, 30 FPS adjustment formula or
+ON eligibility. Native waits remain unchanged in OFF;
+this is not an uninstrumented performance baseline.
+
+FPS-SCRIPT-OBSERVE logs the candidate node, original
+literal, flip and epoch; a repeat interval is evidence
+of activation cadence, not proof of actual laser or
+completion timing or causal ownership. The model remains
+a hypothetical 30Hz correction even when observing a
+20 FPS reference. Same 256 detail/128 summary limits;
+summary mode=observe or adjust, observed/short_observed
+and adjusted/short_adjusted are mutually exclusive.
+Initial = sum of first refusal counts + observed + adjusted.
+No carry transport or rounding refinement enabled until
+native causal ownership is established. V52 comparator
+schema recognized; no new gameplay test requested now.

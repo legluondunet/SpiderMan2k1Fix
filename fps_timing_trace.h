@@ -59,8 +59,8 @@ static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_tri
     logger(fps_timing_heading_trial?"FPS-HEADING-TRIAL: enabled for configured 30 FPS; guarded scene-local experiment":
                          "FPS-HEADING-TRIAL: disabled; native heading unchanged");
     logger(script_trial?"FPS-SCRIPT-CADENCE: opt-in 30 FPS terminal-wait reference trial; heading workaround OFF":
-                        "FPS-SCRIPT-CADENCE: disabled; native waits unchanged");
-    logger("FPS-TIMING: level/timer sampling armed; no FPS changes; trace_version=51; F7 expected release / F8 control regained; F3/F4 detached allocation lifecycle and opcode15 observation; no live restore; optional heading trial separately reported");
+                        "FPS-SCRIPT-CADENCE: disabled; native waits unchanged; passive candidate observation when heading trial OFF");
+    logger("FPS-TIMING: level/timer sampling armed; no FPS changes; trace_version=52; F7 expected release / F8 control regained; F3/F4 detached allocation lifecycle and opcode15 observation; no live restore; optional heading trial separately reported");
 }
 
 typedef struct SpiderFPSTimingSample {

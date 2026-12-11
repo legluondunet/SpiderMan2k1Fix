@@ -76,7 +76,8 @@ static void fps_obj_observe(unsigned site,void *obj,void *edx) {
     int init,gate,race,stamp_mismatch,acc_mismatch;
     int32_t delta,expected;
     unsigned i;
-    /* Separate opt-in experiment; diagnostic scope remains unchanged. */
+    /* Common opt-in diagnostic: observe candidates in control runs,
+     * write only when the separate cadence trial is explicitly enabled. */
     if(site==2u && obj && !fps_obj_busy && fps_script_trial_active &&
        fps_timing_enabled && fps_timing_reports<FPS_TIMING_LIMIT &&
        GetCurrentThreadId()==fps_obj_thread)

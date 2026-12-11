@@ -1,22 +1,24 @@
 #ifndef SPIDER_FPS_SCRIPT_WAIT_TRIAL_H
 #define SPIDER_FPS_SCRIPT_WAIT_TRIAL_H
 #include "script_wait_model.h"
-/* Opt-in native timer experiment at a common CBody first-update
+/* Opt-in native timer experiment and passive observation at a common CBody first-update
  * boundary. Existing site2 hook only. Never edit TRG, clocks, input,
  * heading, positions or event queue. Native class update/pulse/retire
  * remain responsible for their own ordering. No retained actor pointers.
  * The empirical 20Hz reference is not a permanent engine decision. */
+/* Active means the common observer is armed, not permission to write. */
 static int fps_script_trial_active,fps_script_trial_attempted,fps_script_trial_verified;
 static unsigned fps_script_trial_reports;
 static long fps_script_trial_flip;
 
 /* Counts per contiguous eligible gameplay segment; no actor pointers
- * retained and no changes to the V50 adjustment predicates or math. */
+ * retained and no changes to the V50 adjustment predicates or math.
+ * Observed and adjusted are mutually exclusive outcomes. */
 typedef struct FPSScriptCoverage {
     uint32_t resource;
     char name[9];
     long first,last_report;
-    unsigned epoch,initial,environment,state,table,layout,recheck,adjusted,short_adjusted,detail_omitted;
+    unsigned epoch,initial,environment,state,table,layout,recheck,adjusted,short_adjusted,detail_omitted,observed,short_observed;
 } FPSScriptCoverage;
 static FPSScriptCoverage fps_script_coverage;
 static unsigned fps_script_coverage_epoch,fps_script_coverage_reports;
@@ -24,11 +26,12 @@ static int fps_script_coverage_open;
 
 static void fps_script_coverage_report(long flip,const char *reason){
     FPSScriptCoverage *c=&fps_script_coverage;
-    char line[480];
+    char line[640];
     if(!fps_script_coverage_open || fps_script_coverage_reports>=128u)return;
-    snprintf(line,sizeof(line),"FPS-SCRIPT-COVERAGE: epoch=%u name=%s first_flip=%ld flip=%ld reason=%s initial=%u environment_refused=%u state_refused=%u table_refused=%u layout_refused=%u recheck_refused=%u adjusted=%u short_adjusted=%u detail_omitted=%u; cumulative segment, not unique actors",
+    snprintf(line,sizeof(line),"FPS-SCRIPT-COVERAGE: epoch=%u name=%s first_flip=%ld flip=%ld reason=%s initial=%u environment_refused=%u state_refused=%u table_refused=%u layout_refused=%u recheck_refused=%u adjusted=%u short_adjusted=%u detail_omitted=%u observed=%u short_observed=%u mode=%s; cumulative segment, not unique actors",
         c->epoch,c->name,c->first,flip,reason,c->initial,c->environment,c->state,
-        c->table,c->layout,c->recheck,c->adjusted,c->short_adjusted,c->detail_omitted);
+        c->table,c->layout,c->recheck,c->adjusted,c->short_adjusted,c->detail_omitted,
+        c->observed,c->short_observed,fps_timing_script_trial?"adjust":"observe");
     fps_timing_log(line);c->last_report=flip;
     if(++fps_script_coverage_reports==128u)
         fps_timing_log("FPS-SCRIPT-COVERAGE: summary report cap; wait policy unchanged");
@@ -60,7 +63,9 @@ static void fps_script_trial_onflip(long flip,int eligible,const char name[9],ui
     static const BYTE ctor_code[16]={0x89,0xbe,0x4c,0x02,0x00,0x00,0x66,0x81,0x3f,0x00,0x41,0x74,0x5c,0x8b,0x86,0x4c};
     static const BYTE layout_code[16]={0x8b,0xc1,0x74,0x09,0x8a,0x48,0x01,0x40,0x80,0xf9,0xff,0x75,0xf7,0x8d,0x70,0x04};
     fps_script_trial_active=0;fps_script_trial_flip=flip;
-    if(!fps_timing_script_trial || !eligible){
+    /* Keep the legacy heading experiment isolated. FPSTimingTrace
+     * is already required by the enclosing diagnostic entry point. */
+    if(!eligible || fps_timing_heading_trial){
         fps_script_coverage_boundary(flip,0,name,resource);return;
     }
     if(!fps_script_trial_attempted){
@@ -86,7 +91,7 @@ static void fps_script_trial_adjust(void *obj){
     size_t command,node_size;
     MEMORY_BASIC_INFORMATION mbi;
     SpiderScriptWaitTrial plan;
-    char line[256];
+    char line[384];
     if(!fps_timing_read(actor,&vt,4) || vt!=0x53b2e8u ||
        !fps_timing_read(actor+0x46u,&init_flags,2) || !(init_flags&4u))return;
     ++fps_script_coverage.initial;
@@ -145,6 +150,23 @@ static void fps_script_trial_adjust(void *obj){
        mbi.State!=MEM_COMMIT || mbi.Protect!=PAGE_READWRITE ||
        field<(uintptr_t)mbi.BaseAddress ||
        mbi.RegionSize<4u || field-(uintptr_t)mbi.BaseAddress>mbi.RegionSize-4u){++fps_script_coverage.recheck;return;}
+    /* In control runs, use exactly the same authentication and
+     * eligibility checks but never write the native wait. The model
+     * is the hypothetical 30Hz plan, not a measured wait duration. */
+    if(!fps_timing_script_trial){
+        ++fps_script_coverage.observed;
+        if(duration<=4u)++fps_script_coverage.short_observed;
+        if(fps_script_trial_reports<256u){
+            ++fps_script_trial_reports;
+            snprintf(line,sizeof(line),"FPS-SCRIPT-OBSERVE: id=%u flip_before=%ld node=%u original=%u epoch=%u name=%s; native wait unchanged",
+                fps_script_trial_reports,fps_script_trial_flip,node,duration,
+                fps_script_coverage.epoch,fps_script_coverage.name);
+            fps_timing_log(line);
+            if(fps_script_trial_reports==256u)
+                fps_timing_log("FPS-SCRIPT-OBSERVE: report cap; native waits unchanged");
+        }else ++fps_script_coverage.detail_omitted;
+        return;
+    }
     memcpy((void*)field,&plan.adjusted,4);
     ++fps_script_coverage.adjusted;
     if(duration<=4u)++fps_script_coverage.short_adjusted;

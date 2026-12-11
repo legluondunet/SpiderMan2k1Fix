@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=51' in h
+    assert 'trace_version=52' in h
 
 
 
@@ -771,4 +771,23 @@ def test_v51_script_coverage_preserves_wait_policy():
         assert "++fps_script_coverage."+category in h
     assert h.count("memcpy((void*)field,&plan.adjusted,4);")==1
     assert "spider_wait_trial_plan(duration,&plan)" in h
+    assert "spider_wait_trial_balanced(" not in h
+
+
+def test_v52_control_waits_are_observed_without_writes():
+    h=(ROOT/"fps_script_wait_trial.h").read_text()
+    t=(ROOT/"fps_timing_trace.h").read_text()
+    assert "if(!eligible || fps_timing_heading_trial)" in h
+    assert "if(!fps_timing_script_trial || !eligible)" not in h
+    assert "if(!enabled || !logger)return;" in t
+    guard=h.index("if(!fps_timing_script_trial){")
+    store=h.index("memcpy((void*)field,&plan.adjusted,4);")
+    control=h[guard:store]
+    assert "FPS-SCRIPT-OBSERVE: id=" in control
+    assert "++fps_script_coverage.observed;" in control
+    assert "++fps_script_coverage.short_observed;" in control
+    assert "return;" in control and "memcpy(" not in control
+    assert "observed=%u short_observed=%u mode=%s" in h
+    assert "fps_timing_script_trial?\"adjust\":\"observe\"" in h
+    assert h.count("memcpy((void*)field,&plan.adjusted,4);")==1
     assert "spider_wait_trial_balanced(" not in h
