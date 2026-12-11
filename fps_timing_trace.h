@@ -42,7 +42,7 @@ static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_tri
         0x8b,0x15,0xa8,0x4c,0x6b,0x00,0x42,0x89,0x15,0xa8,0x4c,0x6b,0x00};
     static const BYTE body_time[]={0x56,0x8b,0xf1,0x66,0x8b,0x46,0x46,0xa8,0x04,0x74,0x27};
     fps_timing_enabled=0;fps_timing_heading_trial=0;fps_timing_script_trial=0;
-    if(!enabled || !logger)return;
+    if((!enabled && !script_trial) || !logger)return;
     if(sizeof(void*)!=4 || (uintptr_t)GetModuleHandleA(NULL)!=0x400000u ||
        !fps_timing_sig(0x455e62u,level_copy,sizeof(level_copy)) ||
        !fps_timing_sig(0x4de770u,level_id,sizeof(level_id)) ||
@@ -52,9 +52,13 @@ static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_tri
         logger("FPS-TIMING: refused; original native signatures differ");
         return;
     }
-    fps_timing_log=logger;fps_timing_enabled=1;
+    fps_timing_log=logger;fps_timing_enabled=enabled;
     fps_timing_script_trial=script_trial;
-    fps_timing_heading_trial=heading_trial && !script_trial;
+    fps_timing_heading_trial=enabled && heading_trial && !script_trial;
+    if(!enabled){
+        logger("FPS-SCRIPT-CADENCE: opt-in 30 FPS correction without timing diagnostics");
+        return;
+    }
     spider_state_timer_report_startup(timer_requested);
     logger(fps_timing_heading_trial?"FPS-HEADING-TRIAL: enabled for configured 30 FPS; guarded scene-local experiment":
                          "FPS-HEADING-TRIAL: disabled; native heading unchanged");
@@ -173,7 +177,7 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
     SpiderFPSTimingSample now={0};
     char raw[9],line[512];
     int changed;
-    if(!fps_timing_enabled || fps_timing_reports>=FPS_TIMING_LIMIT)return;
+    if((!fps_timing_enabled || fps_timing_reports>=FPS_TIMING_LIMIT) && !fps_timing_script_trial)return;
     if(!fps_timing_thread)fps_timing_thread=GetCurrentThreadId();
     if(fps_timing_thread!=GetCurrentThreadId())return;
     if(!fps_timing_read(0x68285cu,raw,sizeof(raw)) ||
@@ -181,12 +185,21 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
        !fps_timing_read(0x6b4ca0u,now.timer,sizeof(now.timer)) ||
        !fps_timing_read(0x5fae98u,&now.gate1,sizeof(now.gate1)) ||
        !fps_timing_read(0x60cfb0u,&now.gate2,sizeof(now.gate2))){
-        fps_timing_enabled=0;fps_obj_active=0;fps_venom_active=0;fps_player_active=0;
-        fps_timing_log("FPS-TIMING: read failed; diagnostic disabled");
+        fps_timing_enabled=0;fps_timing_script_trial=0;fps_script_trial_active=0;
+        fps_obj_active=0;fps_venom_active=0;fps_player_active=0;
+        fps_timing_log("FPS-TIMING: read failed; diagnostics and wait correction disabled");
         return;
     }
     fps_timing_name(now.name,raw);
     now.context=(menu?1u:0u)|(world?2u:0u)|(fmv?4u:0u)|(pause?8u:0u)|(foreground?16u:0u);
+    /* Functional-only path: preserve eligibility and the authenticated hook,
+     * but skip the unrelated probes, keyboard markers and window reports. */
+    if(!fps_timing_enabled || fps_timing_reports>=FPS_TIMING_LIMIT){
+        fps_script_trial_onflip(flip,now.context==0x12u && now.resource &&
+            !now.gate1 && !now.gate2,now.name,now.resource);
+        if(fps_script_trial_active && !fps_obj_install())fps_script_trial_active=0;
+        return;
+    }
     now.ms=GetTickCount();now.flip=flip;
     changed=!valid || strcmp(now.name,prev.name) || now.context!=prev.context ||
             (!!now.resource)!=(!!prev.resource) ||
@@ -238,7 +251,10 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
     if(++fps_timing_reports==FPS_TIMING_LIMIT){
         fps_obj_active=0;fps_venom_active=0;fps_player_active=0;
         fps_script_coverage_boundary(flip,0,now.name,now.resource);
-        fps_timing_log("FPS-TIMING: diagnostic report cap reached; game unchanged");
+        fps_script_trial_collect=0;
+        fps_timing_enabled=0;
+        if(!fps_timing_script_trial)fps_script_trial_active=0;
+        fps_timing_log("FPS-TIMING: diagnostic report cap reached; wait correction policy unchanged");
     }
 }
 #endif
