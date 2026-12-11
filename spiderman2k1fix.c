@@ -6063,13 +6063,12 @@ static DWORD initialize_body(LPVOID unused) {
         SpiderDI8Retry_RequestEscapeBatchTrace(
           GetPrivateProfileIntA("Debug","EscapeBatchTrace",0,escape_ini)==1);
       }
-      /* The opt-in wait correction must not depend on diagnostic logging. */
+      /* Built-in terminal-wait correction at the supported 30 FPS target. */
       SpiderFPSTiming_Init(
           debug_log_enabled && GetPrivateProfileIntA("Debug","FPSTimingTrace",0,escape_ini)==1,
           GetPrivateProfileIntA("Debug","SaveStateTimerGate",0,escape_ini)==1,
           GetPrivateProfileIntA("Debug","CatchVenomHeadingTrial",0,escape_ini)==1 &&
           GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30,
-          GetPrivateProfileIntA("Debug","ScriptWaitCadenceTrial",0,escape_ini)==1 &&
           GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30,log_line);
       /* Functional recovery is independent of diagnostic logging. */
       SpiderDI8Retry_RequestEscapeEdgeRecovery(
