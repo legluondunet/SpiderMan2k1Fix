@@ -19,15 +19,33 @@ COUNTS = ('initial', *REFUSALS, 'adjusted', 'short_adjusted',
 def fields(line):
     return dict(re.findall(r'(\w+)=([^\s;]+)', line))
 
+def wait_span(duration, step):
+    return (3 + (max(0, duration - 2) + step - 1) // step) * step
+
+
+def wait_plan(duration):
+    reference = wait_span(duration, 3)
+    adjusted = reference - 4
+    trial = wait_span(adjusted, 2)
+    if not 1 <= duration <= 65535 or not duration <= adjusted <= 65535 or trial - reference not in (0, 1):
+        raise ValueError('duration refused by native model')
+    return dict(adjusted=adjusted, native_span=wait_span(duration, 2),
+                reference_span=reference, trial_span=trial)
+
+
 def analyze(lines, mode):
     errors = []
     versions = []
+    limits = set()
     summaries = {}
     details = defaultdict(list)
     ids = []
     for number, line in enumerate(lines, 1):
         if 'FPS-TIMING:' in line and 'trace_version=' in line:
             versions.append(fields(line).get('trace_version'))
+        limit = re.search(r"FPS: DirectDraw Flip limiter target=(\d+) FPS", line)
+        if limit:
+            limits.add(int(limit[1]))
         try:
             if 'FPS-SCRIPT-COVERAGE: epoch=' in line:
                 f = fields(line)
@@ -57,10 +75,11 @@ def analyze(lines, mode):
                 row['name'] = f['name']
                 if not 1 <= row['original'] <= 65535 or row['node'] < 0:
                     raise ValueError('invalid detail values')
+                plan = wait_plan(row['original'])
                 if mode == 'adjust':
                     row.update({k: int(f[k]) for k in ('adjusted', 'native_span', 'reference_span', 'trial_span')})
-                    if row['trial_span'] - row['reference_span'] not in (0, 1):
-                        raise ValueError('unexpected modeled rounding error')
+                    if any(row[k] != v for k, v in plan.items()):
+                        raise ValueError('detail disagrees with native wait model')
                 ids.append(row['id'])
                 details[row['epoch']].append(row)
         except (ValueError, KeyError) as exc:
@@ -69,6 +88,8 @@ def analyze(lines, mode):
         errors.append('requires exactly one V52 session')
     if ids != list(range(1, len(ids) + 1)) or len(ids) > 256:
         errors.append('missing, duplicate or out-of-order detail IDs')
+    if len(limits) != 1 or not limits <= ({30} if mode == 'adjust' else {20, 30}):
+        errors.append('requires unambiguous supported FPS limiter target')
     if not summaries:
         errors.append('no coverage summaries')
     epochs = []
@@ -90,10 +111,13 @@ def analyze(lines, mode):
                 errors.append(f'epoch {epoch}: out-of-order activation flips')
             nodes.append(dict(node=node, original=duration, count=len(flips),
                               activation_intervals_flips=[b-a for a,b in zip(flips, flips[1:])]))
+        model = [wait_plan(r['original']) for r in rows]
         epochs.append(dict(epoch=epoch, summary=summary, detail_count=len(rows), nodes=nodes,
                            modeled_excess_ticks=sum(r.get('trial_span', 0)-r.get('reference_span', 0) for r in rows) if mode == 'adjust' else None,
+                           hypothetical_native_deficit_ticks=sum(p['reference_span']-p['native_span'] for p in model),
+                           hypothetical_rounding_excess_ticks=sum(p['trial_span']-p['reference_span'] for p in model),
                            complete_segment=bool(summary and summary['reason']=='boundary' and summary['detail_omitted']==0)))
-    return dict(mode=mode, errors=errors, epochs=epochs)
+    return dict(mode=mode, limiter_targets=sorted(limits), errors=errors, epochs=epochs)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
