@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=50' in h
+    assert 'trace_version=51' in h
 
 
 
@@ -758,3 +758,17 @@ def test_v50_common_wait_trial_opt_in_and_disjoint_from_heading():
     assert "mbi.Protect!=PAGE_READWRITE" in h
     for forbidden in ("VirtualProtect(", "WriteProcessMemory(", "Sleep(", "SendInput(", "SpiderFrameLimiter_"):
         assert forbidden not in h
+
+
+def test_v51_script_coverage_preserves_wait_policy():
+    h=(ROOT/"fps_script_wait_trial.h").read_text()
+    t=(ROOT/"fps_timing_trace.h").read_text()
+    assert "fps_script_coverage_boundary(flip,0,now.name,now.resource)" in t
+    assert "resource!=c->resource || strcmp(name,c->name)" in h
+    assert "++fps_script_coverage_epoch" in h
+    assert "flip-c->last_report>=120L" in h
+    for category in ("initial","environment","state","table","layout","recheck","adjusted","short_adjusted","detail_omitted"):
+        assert "++fps_script_coverage."+category in h
+    assert h.count("memcpy((void*)field,&plan.adjusted,4);")==1
+    assert "spider_wait_trial_plan(duration,&plan)" in h
+    assert "spider_wait_trial_balanced(" not in h

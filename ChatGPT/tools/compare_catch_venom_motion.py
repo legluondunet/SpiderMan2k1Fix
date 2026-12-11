@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare V42 through V50 motion traces offline at matched script-relative native ticks.
+"""Compare V42 through V51 motion traces offline at matched script-relative native ticks.
 
 Samples precede the outer physics dispatch. Never infer a native branch
 was taken merely because its observed scalar prerequisites are satisfied.
@@ -101,8 +101,8 @@ def analyze(lines):
               "aligned": False, "transitions": [], "samples_by_tick": [],
               "heading": heading, "native_gameover_entries": gameover_count,
               "release": None, "script_dispatches": []}
-    if len(versions) != 1 or versions[0] not in (42, 43, 44, 45, 46, 47, 48, 49, 50):
-        errors.append("requires one supported V42-V50 session")
+    if len(versions) != 1 or versions[0] not in (42, 43, 44, 45, 46, 47, 48, 49, 50, 51):
+        errors.append("requires one supported V42-V51 session")
     if len(set(limits)) != 1:
         errors.append("ambiguous limiter target")
     if capped:

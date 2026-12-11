@@ -2647,3 +2647,26 @@ eligibility/scene behavior; currently only one
 original level resource available. Next useful
 evidence is independent level coverage, not enabling
 the detached balanced model prematurely.
+
+
+## V51 multi-level coverage, V50 correction retained
+
+Both CI runs for 6fb611a passed (48847565514 and
+48847565522). New coverage counters per contiguous
+eligible gameplay segment, counted after the class
+vtable/init check; first refusal stage or actual edit,
+short waits and detail omitted after the existing
+256-record cap. Cumulative FPS-SCRIPT-COVERAGE
+reports every120 flips or eligibility/resource/name
+change, max128 summaries. Existing strict level
+request label may be unknown; epochs are not unique
+levels or objects, pause/focus can split a level.
+Close coverage on global timing report cap; abrupt
+exit/read failure may leave partial final segment.
+Counters are calls, refusals do not mean failures.
+Same eligibility and single native wait write as V50,
+no balanced rounding activated, no new native hook
+or game state modification. Comparator schema51
+supported. Next useful field evidence: ordinary
+gameplay in another level with same opt-in INI.
+V51 CI pending; no claim of general validation.

@@ -60,7 +60,7 @@ static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_tri
                          "FPS-HEADING-TRIAL: disabled; native heading unchanged");
     logger(script_trial?"FPS-SCRIPT-CADENCE: opt-in 30 FPS terminal-wait reference trial; heading workaround OFF":
                         "FPS-SCRIPT-CADENCE: disabled; native waits unchanged");
-    logger("FPS-TIMING: level/timer sampling armed; no FPS changes; trace_version=50; F7 expected release / F8 control regained; F3/F4 detached allocation lifecycle and opcode15 observation; no live restore; optional heading trial separately reported");
+    logger("FPS-TIMING: level/timer sampling armed; no FPS changes; trace_version=51; F7 expected release / F8 control regained; F3/F4 detached allocation lifecycle and opcode15 observation; no live restore; optional heading trial separately reported");
 }
 
 typedef struct SpiderFPSTimingSample {
@@ -205,7 +205,7 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
     fps_timing_marker(&now,foreground && world && !menu && !pause && now.resource &&
         !strcmp(now.name,"l5a1_t"),valid && !changed && flip-last.flip==1 && now.ms-last.ms<=250u);
     fps_script_trial_onflip(flip,now.context==0x12u && now.resource &&
-        !now.gate1 && !now.gate2);
+        !now.gate1 && !now.gate2,now.name,now.resource);
     fps_obj_onflip(flip,now.context==0x12u && now.resource &&
         !now.gate1 && !now.gate2 && !strcmp(now.name,"l5a1_t"),
         changed || (valid && (flip-last.flip!=1 || now.ms-last.ms>250u)),
@@ -237,6 +237,7 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
     memset(d3hist,0,sizeof(d3hist));d3gap=0;
     if(++fps_timing_reports==FPS_TIMING_LIMIT){
         fps_obj_active=0;fps_venom_active=0;fps_player_active=0;
+        fps_script_coverage_boundary(flip,0,now.name,now.resource);
         fps_timing_log("FPS-TIMING: diagnostic report cap reached; game unchanged");
     }
 }
