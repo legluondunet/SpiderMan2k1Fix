@@ -7,6 +7,7 @@
  * after Venom stops updating. No pointer retained between calls. */
 #define FPS_PLAYER_REPORT_MAX 256u
 #define FPS_PLAYER_CALL_MAX 30000u
+#define FPS_PLAYER_MOTION_MAX 256u
 typedef void (__attribute__((fastcall)) *FPSPlayerScriptCall)(void *,void *);
 static FPSPlayerScriptCall const fps_player_original=(FPSPlayerScriptCall)(uintptr_t)0x4bc300u;
 typedef struct FPSPlayerScriptSample {
@@ -14,10 +15,13 @@ typedef struct FPSPlayerScriptSample {
     uint32_t cursor_valid,cursor,delay_valid,delay,next_opcode,skip;
     uint32_t queue_present,queue_valid,op,words,arg[4],pos[3],anim,frame,done;
     uint32_t input_x,input_y;
+    /* V42: inline scalar observations only, no contact pointers. */
+    uint32_t motion_valid,mode,contact_flags,contact_b,contact_c;
+    uint32_t normal_b_y,normal_c_y,orientation[3],movement[3],motion_params[3];
 } FPSPlayerScriptSample;
 static int fps_player_attempted,fps_player_installed,fps_player_active,fps_player_busy;
 static DWORD fps_player_thread;
-static unsigned fps_player_calls,fps_player_reports;
+static unsigned fps_player_calls,fps_player_reports,fps_player_motion_reports;
 static long fps_player_flip;
 static FPSPlayerScriptSample fps_player_previous_route;
 static SpiderPlayerRouteRun fps_player_route_run;
@@ -93,7 +97,57 @@ static int fps_player_sample(uintptr_t actor,FPSPlayerScriptSample *out){
                 for(i=0;i<s.words-3u && i<4u;++i)s.arg[i]=raw[i+2u];
         }
     }
+    /* Exact field sequence located in the V41 comparison. Restrict
+     * the extra reads to this sequence, independent of report rate.
+     * B/C are two native contact candidates, not authenticated
+     * contact objects; retain only presence and raw normal Y. */
+    if(s.context && s.cursor_valid && !s.skip &&
+       s.cursor>=4022u && s.cursor<=4058u &&
+       fps_player_motion_reports<FPS_PLAYER_MOTION_MAX){
+        BYTE b[0x16],c[0x16],motion[0x70];
+        if(fps_timing_read(actor+0xb74u,b,sizeof(b)) &&
+           fps_timing_read(actor+0xc18u,c,sizeof(c)) &&
+           fps_timing_read(actor+0xe1cu,motion,sizeof(motion))){
+            s.motion_valid=1;s.mode=spider_state_le32(motion);
+            s.contact_flags=spider_animation_word(body+0xe0u);
+            s.contact_b=spider_state_le32(b)!=0u;
+            s.contact_c=spider_state_le32(c)!=0u;
+            s.normal_b_y=spider_animation_word(b+0x12u);
+            s.normal_c_y=spider_animation_word(c+0x12u);
+            for(i=0;i<3u;++i){
+                s.orientation[i]=spider_animation_word(body+0xa8u+2u*i);
+                s.movement[i]=spider_state_le32(body+0x60u+4u*i);
+                s.motion_params[i]=spider_state_le32(motion+0x64u+4u*i);
+            }
+        }
+    }
     *out=s;return 1;
+}
+static void fps_player_motion_line(const FPSPlayerScriptSample *a,
+    const FPSPlayerScriptSample *b,int after_ok){
+    char line[640];
+    if(!a->motion_valid || fps_player_motion_reports>=FPS_PLAYER_MOTION_MAX)return;
+    ++fps_player_motion_reports;
+    /* One line per sampled input interpreter call, with pre-position
+     * and after axes. Physics runs later in the outer AI; the next
+     * call is the next observation, not an immediate physics result.
+     * Normal words are raw unsigned 16-bit, not decoded surfaces. */
+    snprintf(line,sizeof(line),"FPS-PLAYER-MOTION: seq=%u flip_before=%ld call=%u tick=%u delta=%u cursor=%u,%u after_ok=%d context=%u,%u head_valid=%u,%u op=%u,%u action=%u remain=%u axes=%u,%u->%u,%u mode=%08X flags=%04X contact=%u,%u normal_y=%u,%u orientation=%u,%u,%u movement=%ld,%ld,%ld params=%ld,%ld,%ld xyz=%ld,%ld,%ld anim=%u,%u,%u; pre-input state, no collision function called",
+        fps_player_motion_reports,fps_player_flip,fps_player_calls,a->tick,a->delta,
+        a->cursor,b->cursor,after_ok,a->context,b->context,
+        a->queue_valid,b->queue_valid,a->op,b->op,
+        a->op==3u && a->queue_valid?a->arg[0]:65535u,
+        a->op==3u && a->queue_valid?a->arg[1]:0u,
+        a->input_x,a->input_y,b->input_x,b->input_y,(unsigned)a->mode,
+        (unsigned)a->contact_flags,a->contact_b,a->contact_c,a->normal_b_y,a->normal_c_y,
+        a->orientation[0],a->orientation[1],a->orientation[2],
+        (long)(int32_t)a->movement[0],(long)(int32_t)a->movement[1],(long)(int32_t)a->movement[2],
+        (long)(int32_t)a->motion_params[0],(long)(int32_t)a->motion_params[1],(long)(int32_t)a->motion_params[2],
+        (long)(int32_t)a->pos[0],(long)(int32_t)a->pos[1],(long)(int32_t)a->pos[2],
+        a->anim,a->frame,a->done);
+    fps_timing_log(line);
+    if(fps_player_motion_reports==FPS_PLAYER_MOTION_MAX)
+        fps_timing_log("FPS-PLAYER-MOTION: diagnostic sample cap reached");
 }
 static void __attribute__((fastcall)) fps_player_hook(void *obj,void *edx){
     FPSPlayerScriptSample a={0},b={0};
@@ -114,6 +168,7 @@ static void __attribute__((fastcall)) fps_player_hook(void *obj,void *edx){
     if(!watch)return;
     if(before_ok){
         after_ok=fps_player_sample((uintptr_t)obj,&b) && a.resource==b.resource;
+        fps_player_motion_line(&a,&b,after_ok);
         gate_ok=after_ok && a.delay_valid && !a.skip &&
             spider_venom_delay_gate(a.elapsed,a.delta,a.delay,&gate);
         wait_ok=after_ok && a.queue_valid && a.op==9u && !a.skip &&

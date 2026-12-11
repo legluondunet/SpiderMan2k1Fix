@@ -1493,3 +1493,51 @@ Next investigate native player movement/collision/animation
 integration during action9 and subsequent action7, starting
 at matching initial position at cursor4030. No automatic cap,
 no gameplay patch or save-state restoration enabled.
+
+
+## V42: localize the final timed-input movement divergence
+
+Authenticated original PE rehashed locally (same SHA-256). Re-read
+the two actual V41 logs (30 FPS 11:50:35 and 20 FPS 12:04:48).
+Matching action9 countdown 28 and animation21 at cursor4030->4038,
+but at cursor4038->4046 animation224 (20) versus227 (30). Neither
+actor's delay gate alone accounts for this difference. The 20 FPS
+run also ends in Game Over, so it remains a comparison, not a proven
+successful level completion.
+
+Native player update calls input synthesis 0x4BD510 at 0x4B1CF9;
+the script hook observes BEFORE the subsequent movement-state
+dispatch at 0x4B215D, via +E1C and tables 0x4B86EC/0x4B86CC.
+The native input action is not the final physical movement.
+0x4BD5F1..0x4BD636 can also scale the axes after script execution.
+Two native branches can produce animation227 (0x4BFE5F and
+0x4C0069), set movement mode +E1C=1 and zero movement +60/+64/+68.
+The first starts at 0x4BFCE0, requires +64 <=0, +E1 bit0,
++C18 nonzero, native input byte +100 nonzero, signed contact
+normal +C2A >3400, and a material flag test. The second at
+0x4BFEC0 requires mode bit4, +E0 bit0, +B74 nonzero, signed
++B86 in [-2600,3400], a material flag test and a geometry query
+returning -1. Both can place the player at a contact-dependent
+position. Animation224 can be selected at 0x4B26FB after anim223
+finishes, setting +E1C=2 and three motion parameters +E80/E84/E88.
+Animation275 can be selected at 0x4B3CF4 after failed 0x4BFCE0 and
+nonnegative +64, setting +E1C=0x400. Do not equate any single
+animation number to a verified wall/roof collision. Other callers
+may select the same animation, and the actual branch taken remains
+unknown. Do not disable collision or force one animation.
+
+V42 extends the already installed player observer only, with no
+new hooks, game-field writes, input injection, FPS change, or live
+restore. During the exact known script cursor interval 4022..4058,
+log each successful pre-input sample (maximum 256 per process)
+with raw mode, flags, contact candidate presence, signed-normal
+raw words, orientation, movement/parameters, position, animation,
+action/countdown and post-interpreter axes. Never dereference
+contact or material pointers, never run geometry queries.
+A failed optional read does not invalidate the original samples.
+The two samples bracket the interpreter, not the outer AI;
+motion between consecutive calls includes subsequent physics
+and animation updates. The narrow interval and independent cap
+avoid increasing the general observer report count. Tests check
+scope and source invariants. Compare earliest divergent native
+state using this trace before choosing a correction.

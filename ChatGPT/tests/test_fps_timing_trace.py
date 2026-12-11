@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=41' in h
+    assert 'trace_version=42' in h
 
 
 
@@ -606,4 +606,19 @@ def test_v41_distance_is_a_bounded_private_numeric_observation():
     assert "a.tick-fps_player_previous_route.tick<=6u" in h
     assert "if(!eligible)fps_player_reset_route();" in h
     assert "FPS-PLAYER-DISTANCE:" in h and "numeric continuity only" in h
+    assert h.count("fps_player_original(obj,edx);")==1
+
+
+def test_v42_motion_trace_is_bounded_and_does_not_call_physics():
+    h=(ROOT/"fps_player_script_trace.h").read_text()
+    assert "FPS_PLAYER_MOTION_MAX 256u" in h
+    assert "s.cursor>=4022u && s.cursor<=4058u" in h
+    assert "fps_player_motion_reports<FPS_PLAYER_MOTION_MAX" in h
+    assert "fps_timing_read(actor+0xb74u,b,sizeof(b))" in h
+    assert "fps_timing_read(actor+0xc18u,c,sizeof(c))" in h
+    assert "fps_timing_read(actor+0xe1cu,motion,sizeof(motion))" in h
+    assert "s.contact_b=spider_state_le32(b)!=0u" in h
+    assert "s.contact_c=spider_state_le32(c)!=0u" in h
+    assert "fps_player_motion_line(&a,&b,after_ok);" in h
+    assert "pre-input state, no collision function called" in h
     assert h.count("fps_player_original(obj,edx);")==1
