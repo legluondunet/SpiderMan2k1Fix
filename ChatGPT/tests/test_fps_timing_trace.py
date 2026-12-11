@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=38' in h
+    assert 'trace_version=39' in h
 
 
 
@@ -560,3 +560,18 @@ def test_v38_venom_interpreter_observer_preserves_original_call():
     assert "fps_venom_active=0;" in m
     for forbidden in ("WriteProcessMemory(", "SpiderFrameLimiter_", "Sleep("):
         assert forbidden not in h
+
+
+def test_v39_delay_gate_and_player_snapshot_are_diagnostic_only():
+    h=(ROOT/"fps_venom_script_trace.h").read_text()
+    g=(ROOT/"venom_delay_gate.h").read_text()
+    assert "g.elapsed=elapsed+delta;" in g
+    assert "g.ready=g.immediate || g.elapsed>=delay;" in g
+    assert "g.overshoot=g.elapsed-delay;" in g
+    assert "gate_ok=after_ok && a.delay_valid && !a.skip_request" in h
+    assert "a.cursor!=b.cursor && gate.overshoot" in h
+    assert "FPS-VENOM-GATE:" in h and "first gate only" in h
+    assert "if(after_ok)fps_venom_player_line(" in h
+    assert "spider_state_le32(body)!=0x53c464u" in h
+    assert "FPS-VENOM-PLAYER:" in h
+    assert h.count("fps_venom_original(obj,edx);")==1

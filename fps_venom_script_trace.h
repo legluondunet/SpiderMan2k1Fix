@@ -4,6 +4,7 @@
  * Same game thread, opt-in Catch Venom context, original call once.
  * Only the CALL instruction is changed. No game fields are written.
  * This is a bounded diagnostic, not a save/load or timing fix. */
+#include "venom_delay_gate.h"
 #define FPS_VENOM_REPORT_MAX 256u
 #define FPS_VENOM_CALL_MAX 30000u
 typedef void (__attribute__((fastcall)) *FPSVenomCall)(void *,void *);
@@ -11,11 +12,20 @@ static FPSVenomCall const fps_venom_original=(FPSVenomCall)(uintptr_t)0x4e9b00u;
 typedef struct FPSVenomSample {
     uint32_t resource,cursor,tick,delta,elapsed,node,state,substate;
     uint32_t enabled,event,anim,frame,done,op,words;
+    uint32_t delay_valid,delay_word,skip_request;
 } FPSVenomSample;
 static int fps_venom_attempted,fps_venom_installed,fps_venom_active,fps_venom_busy;
 static DWORD fps_venom_thread;
 static unsigned fps_venom_calls,fps_venom_reports;
 static long fps_venom_flip;
+/* Cumulative within one eligible context; only paired samples with
+ * a valid first delay gate contribute. Counts are not game ticks. */
+typedef struct FPSVenomGateStats {
+    uint32_t checked,ready,immediate,overshoot_cases,overshoot_ticks;
+    uint32_t ready_same_cursor,not_ready_cursor_changed;
+} FPSVenomGateStats;
+static FPSVenomGateStats fps_venom_gates;
+static int fps_venom_gate_context;
 
 /* Only observe the current baddy-list head when it is this exact
  * class. Never follow an unbounded live list or cache actor addresses.
@@ -53,6 +63,24 @@ static int fps_venom_sample(uintptr_t actor,FPSVenomSample *out){
     s.anim=spider_animation_word(body+0x12au);
     s.frame=spider_animation_word(body+0x128u);
     s.done=body[0x142u];
+    /* Do not treat a disabled interpreter's cursor as a delay.
+     * Skip handling precedes the gate and may discard the queue. */
+    if(s.enabled==1u && s.cursor>=SPIDER_PHASE_TABLE_END &&
+       s.cursor<=SPIDER_STATE_VENOM_TRG_BYTES-2u &&
+       s.resource>=bounds[2] && s.resource<bounds[3] &&
+       bounds[3]-s.resource>=SPIDER_STATE_VENOM_TRG_BYTES){
+        BYTE delay[2],magic[12],skip;
+        if(fps_timing_read(0x60cfc4u,&skip,1) &&
+           fps_timing_read(s.resource,magic,sizeof(magic)) &&
+           spider_state_le32(magic)==0x4752545fu &&
+           spider_state_le32(magic+4)==0x10002u &&
+           spider_state_le32(magic+8)==SPIDER_PHASE_NODES &&
+           fps_timing_read(ip,delay,sizeof(delay))){
+            s.skip_request=skip;
+            s.delay_word=spider_animation_word(delay);
+            s.delay_valid=1;
+        }
+    }
     queue=spider_state_le32(body+0x35cu);
     if(queue){
         if(queue<bounds[2] || queue>=bounds[3] || bounds[3]-queue<12u ||
@@ -64,12 +92,37 @@ static int fps_venom_sample(uintptr_t actor,FPSVenomSample *out){
     }
     *out=s;return 1;
 }
+/* Sample Spider-Man only when emitting a report, rather than at
+ * every interpreter call. No retained live pointer. Coordinates
+ * are raw signed fixed-point words, not inferred screen positions.
+ * Manager fields match the existing F7/F8 diagnostic labels. */
+static void fps_venom_player_line(unsigned id,long flip,uint32_t resource){
+    uint32_t bounds[4],p=0,again=0,level=0;
+    BYTE body[0x1bcu];
+    char line[320];
+    if(!fps_timing_read(0x60d214u,bounds,sizeof(bounds)) ||
+       !fps_timing_read(0x6a9038u,&p,4) ||
+       bounds[2]>=bounds[3] || p<bounds[2] || p>=bounds[3] ||
+       bounds[3]-p<0xefcu || (p&31u) ||
+       !fps_timing_read(p,body,sizeof(body)) ||
+       spider_state_le32(body)!=0x53c464u ||
+       !fps_timing_read(0x6a9038u,&again,4) || again!=p ||
+       !fps_timing_read(0x6b4668u,&level,4) || level!=resource)return;
+    snprintf(line,sizeof(line),"FPS-VENOM-PLAYER: id=%u flip_before=%ld xyz=%ld,%ld,%ld delta=%u anim=%u,%u script_context=%u script_active=%u script_allow=%u script_step=%u; post-call snapshot",
+        id,flip,(long)(int32_t)spider_state_le32(body+8),
+        (long)(int32_t)spider_state_le32(body+12),(long)(int32_t)spider_state_le32(body+16),
+        spider_state_le32(body+0x80u),spider_animation_word(body+0x12au),
+        spider_animation_word(body+0x128u),(unsigned)body[0x1acu],
+        (unsigned)body[0x1b4u],(unsigned)body[0x1a4u],spider_state_le32(body+0x1a8u));
+    fps_timing_log(line);
+}
 static void __attribute__((fastcall)) fps_venom_hook(void *obj,void *edx){
     FPSVenomSample a={0},b={0};
     int watch=fps_timing_enabled && fps_venom_active && !fps_venom_busy &&
         GetCurrentThreadId()==fps_venom_thread &&
         fps_venom_reports<FPS_VENOM_REPORT_MAX && fps_venom_calls<FPS_VENOM_CALL_MAX;
-    int before_ok=0,after_ok;
+    int before_ok=0,after_ok,gate_ok=0;
+    SpiderVenomDelayGate gate={0};
     char line[512];
     if(watch){
         fps_venom_busy=1;++fps_venom_calls;
@@ -79,6 +132,22 @@ static void __attribute__((fastcall)) fps_venom_hook(void *obj,void *edx){
     if(!watch)return;
     if(before_ok){
         after_ok=fps_venom_sample((uintptr_t)obj,&b) && a.resource==b.resource && a.node==b.node;
+        gate_ok=after_ok && a.delay_valid && !a.skip_request &&
+            spider_venom_delay_gate(a.elapsed,a.delta,a.delay_word,&gate);
+        if(gate_ok){
+            ++fps_venom_gates.checked;
+            if(gate.ready){
+                ++fps_venom_gates.ready;
+                fps_venom_gates.immediate+=gate.immediate;
+                if(a.cursor==b.cursor)++fps_venom_gates.ready_same_cursor;
+                /* A changed cursor is evidence that dispatch occurred,
+                 * not proof of how many instructions were consumed. */
+                if(a.cursor!=b.cursor && gate.overshoot){
+                    ++fps_venom_gates.overshoot_cases;
+                    fps_venom_gates.overshoot_ticks+=gate.overshoot;
+                }
+            }else if(a.cursor!=b.cursor)++fps_venom_gates.not_ready_cursor_changed;
+        }
         if(!after_ok || a.cursor!=b.cursor || a.op!=b.op || a.event!=b.event ||
            a.enabled!=b.enabled || a.state!=b.state || a.substate!=b.substate ||
            (a.op==15u && a.done!=b.done) || fps_venom_calls%120u==0u){
@@ -89,6 +158,14 @@ static void __attribute__((fastcall)) fps_venom_hook(void *obj,void *edx){
                 a.tick,b.tick,a.delta,b.delta,a.elapsed,b.elapsed,a.state,a.substate,b.state,b.substate,
                 a.anim,a.frame,a.done,b.anim,b.frame,b.done);
             fps_timing_log(line);
+            snprintf(line,sizeof(line),"FPS-VENOM-GATE: id=%u flip_before=%ld valid=%d delay_raw=%u accumulated=%u ready=%u immediate=%u overshoot=%u checked=%u ready_total=%u immediate_total=%u overshoot_cases=%u overshoot_ticks=%u ready_same_cursor=%u not_ready_cursor_changed=%u; first gate only, observed context totals",
+                fps_venom_reports,fps_venom_flip,gate_ok,a.delay_word,
+                gate.elapsed,gate.ready,gate.immediate,gate.overshoot,
+                fps_venom_gates.checked,fps_venom_gates.ready,fps_venom_gates.immediate,
+                fps_venom_gates.overshoot_cases,fps_venom_gates.overshoot_ticks,
+                fps_venom_gates.ready_same_cursor,fps_venom_gates.not_ready_cursor_changed);
+            fps_timing_log(line);
+            if(after_ok)fps_venom_player_line(fps_venom_reports,fps_venom_flip,b.resource);
         }
     }else if(fps_venom_calls==1u || fps_venom_calls%120u==0u){
         ++fps_venom_reports;
@@ -134,6 +211,9 @@ done:
 }
 static void fps_venom_onflip(long flip,int eligible){
     fps_venom_active=0;fps_venom_flip=flip;
+    if(!eligible || !fps_venom_gate_context)
+        memset(&fps_venom_gates,0,sizeof(fps_venom_gates));
+    fps_venom_gate_context=eligible;
     if(eligible && fps_venom_reports<FPS_VENOM_REPORT_MAX &&
        fps_venom_calls<FPS_VENOM_CALL_MAX && fps_venom_install())fps_venom_active=1;
 }

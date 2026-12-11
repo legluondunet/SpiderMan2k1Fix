@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <string.h>
 #include "savestate_venom_lifecycle.h"
+#include "venom_delay_gate.h"
 static void put(uint8_t *b,unsigned off,uint32_t v){
     unsigned i; for(i=0;i<4;i++) b[off+i]=(uint8_t)(v>>(i*8));
 }
@@ -1085,6 +1086,20 @@ int main(void){
         view.offsets[3]=view.offsets[2];
         spider_signal_sources(resource,&view,7,&r);
         assert(!r.valid && !r.incoming);
+    }
+    {
+        SpiderVenomDelayGate g,unchanged;
+        assert(spider_venom_delay_gate(0,2,3,&g) && !g.ready && g.elapsed==2);
+        assert(spider_venom_delay_gate(2,2,3,&g) && g.ready && g.overshoot==1);
+        assert(spider_venom_delay_gate(0,3,3,&g) && g.ready && !g.overshoot);
+        assert(spider_venom_delay_gate(12,2,0xffff,&g) && g.immediate && g.ready && !g.overshoot);
+        assert(spider_venom_delay_gate(0,3,0xfffe,&g) && !g.ready && !g.immediate);
+        assert(spider_venom_delay_gate(0,0,0,&g) && g.ready && !g.overshoot);
+        unchanged=g;
+        assert(!spider_venom_delay_gate(UINT32_MAX,1,1,&g));
+        assert(!spider_venom_delay_gate(0,7,1,&g));
+        assert(!spider_venom_delay_gate(0,2,65536,&g));
+        assert(!memcmp(&g,&unchanged,sizeof(g)));
     }
     return 0;
 }

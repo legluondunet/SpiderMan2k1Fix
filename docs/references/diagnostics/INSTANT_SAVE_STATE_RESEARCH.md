@@ -1189,3 +1189,45 @@ can cover V30–V38 with existing FPSTimingTrace=1, at 30 FPS.
 Unlike earlier diagnostics, this records interpreter transitions
 automatically without F3/F4 (which remain available for private
 save-state comparison). No live restore or bug fix is claimed.
+
+
+## V39: first delay gate and player route correlation
+
+V38 both workflows passed (48716738161, 48716738373).
+Rechecked the supplied exact retail PE with objdump.
+At 0x4E9B23..0x4E9B31 the interpreter adds the actor's
+delta +80 to elapsed +350. At 0x4E9BE5..0x4E9BFF it
+sign-extends the delay word, accepts -1 unconditionally,
+otherwise uses unsigned JA (delay > elapsed -> wait).
+0x4E9C02 clears elapsed to zero rather than carrying excess
+ticks forward. A delay of 3 with successive deltas 2,2
+therefore first dispatches after 4 ticks; with delta 3
+it dispatches after 3. This is a plausible cadence-dependent
+difference, NOT proof of the specific player route defect.
+The dispatcher can consume multiple zero/-1-delay instructions
+and mutate queues; the model covers the first gate only.
+
+V39 extends the existing V38 observer, no additional hook.
+Read delay only when script enabled, cursor is within the
+known bounded TRG, header magic/version/count match and
+skip flag is readable. Compare before/after, reject invalid
+delta/overflow and skip requests. Accumulate first-gate
+readiness, unconditional dispatch, predicted positive excess
+ticks on changed cursor, and cursor-change anomalies.
+Totals reset on leaving eligible context; no claim to account
+for every dispatched instruction. Emit FPS-VENOM-GATE next to
+the existing transition/heartbeat line. FPS-VENOM-PLAYER
+adds a post-call player position, delta, animation and raw
+script manager state, sampled only when a valid report is
+emitted. No persistent addresses, game-field edits or changes
+to FPS; existing call observer and limits retained.
+Portable tests exercise 2+2 vs 3, immediate sentinel, negative
+word unsigned comparison, zero delay and overflow rejection.
+
+The actual bug reported in issue #152 concerns Spider-Man's
+scripted movement after the skyscraper chase, not proven
+to be caused by opcode15. Need correlate both actors and
+the user-observed release point (F7/F8) before proposing a
+correction. Prior V29 log measured 120 Flips in approximately
+4000 ms with 238–241 third-clock ticks; no widespread timer
+rate deficit is established. No native restore yet.
