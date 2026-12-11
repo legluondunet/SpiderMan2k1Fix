@@ -2417,3 +2417,23 @@ Tests cover exact node parse, alignment, refusal, all
 field-validated; if the experiment fails, disable it
 and keep V48 playable. Do not extend per-level
 workarounds or merge this trial as a proven global fix.
+
+
+## V50 configuration activation failure and correction
+
+Both initial V50 CI runs passed (48829937536,48829937534).
+Field log SpiderMan2k1Fix(20261211-165913).log,
+build177d6b2, trace50. Lines7–13 show ScriptWaitCadenceTrial
+was unknown to the INI validator and removed during repair;
+33 known settings recovered. Lines55–56 show both heading
+and cadence trials disabled. This session cannot evaluate
+the V50 experiment. Maintainer did not report a visual result.
+The defect is our missing validator registration, not a bad
+user configuration or a failed timing hypothesis.
+Register the option in hidden Debug Boolean keys (0/1).
+Add compiled validation and repair regression tests,
+including the exact combination of test settings; keep
+factory configuration unchanged and default off.
+No timing/SDL3/native hook changes in this follow-up.
+A corrected build must be used and the removed option
+re-added before the next field test.

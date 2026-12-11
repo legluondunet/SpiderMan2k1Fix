@@ -41,3 +41,10 @@ def test_virtual_cfg_and_bootstrap_always_attempted_but_guarded():
     assert 'bootstrap_enabled' not in virtual
     assert 'if(!ready || !image ||' in virtual
     assert 'memcmp(image+' in virtual
+
+
+def test_script_wait_cadence_trial_remains_hidden_and_default_off():
+    assert "ScriptWaitCadenceTrial=" not in example
+    assert "ScriptWaitCadenceTrial=" not in source_ini
+    assert "ScriptWaitCadenceTrial=" not in virtual
+    assert 'GetPrivateProfileIntA("Debug","ScriptWaitCadenceTrial",0,escape_ini)==1' in core
