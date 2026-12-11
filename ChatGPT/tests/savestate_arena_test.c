@@ -2,6 +2,7 @@
 #include <string.h>
 #include "savestate_venom_lifecycle.h"
 #include "venom_delay_gate.h"
+#include "player_script_model.h"
 static void put(uint8_t *b,unsigned off,uint32_t v){
     unsigned i; for(i=0;i<4;i++) b[off+i]=(uint8_t)(v>>(i*8));
 }
@@ -1100,6 +1101,20 @@ int main(void){
         assert(!spider_venom_delay_gate(0,7,1,&g));
         assert(!spider_venom_delay_gate(0,2,65536,&g));
         assert(!memcmp(&g,&unchanged,sizeof(g)));
+    }
+    {
+        SpiderPlayerWaitStep w,unchanged;
+        assert(spider_player_command_words(2)==5 && spider_player_command_words(5)==7);
+        assert(spider_player_command_words(9)==4 && spider_player_command_words(15)==3);
+        assert(!spider_player_command_words(10) && !spider_player_command_words(0));
+        assert(spider_player_wait_step(3,2,&w) && !w.complete && w.next==1);
+        assert(spider_player_wait_step(1,1,&w) && !w.complete && w.next==0);
+        assert(spider_player_wait_step(0,2,&w) && w.complete && w.next==0);
+        assert(spider_player_wait_step(0,0,&w) && !w.complete);
+        unchanged=w;
+        assert(!spider_player_wait_step(0x80000000u,1,&w));
+        assert(!spider_player_wait_step(0,7,&w));
+        assert(!memcmp(&w,&unchanged,sizeof(w)));
     }
     return 0;
 }

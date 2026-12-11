@@ -1231,3 +1231,49 @@ the user-observed release point (F7/F8) before proposing a
 correction. Prior V29 log measured 120 Flips in approximately
 4000 ms with 238–241 third-clock ticks; no widespread timer
 rate deficit is established. No native restore yet.
+
+
+## V40: player CutScene interpreter and route observation
+
+V39 both workflows passed (48717295406, 48717295371).
+Original uploaded PE rehashed locally: exact known 1507328-byte
+SHA-256. GNU objdump confirms CPlayer CutScene initializer
+0x4BC1A0 sets +1AC/+1B4, stores script +1B8; native
+CutScene update 0x4BC300 called by sole direct CALL 0x4BD572
+with ECX=this, no stack args, return unused (jump 0x4BD5F0).
+Entry resets second global clock 0x6B4CA4 and increments
+player elapsed +1B0 by object delta +80. Thus second-clock
+resets during player cinematics are native behavior.
+First dispatch gate 0x4BC460..0x4BC487 compares signed
+delay word (unsigned comparison, -1 sentinel), clears elapsed
+on dispatch, advances cursor, separate from Venom's gate.
+Player queue +1BC has independent dispatch table 0x4BD44C.
+Verified constructor lengths: 2/3/6/8 five words; 5 seven;
+7/9 four; 15 three. Command 2 moves to X/Z target
+(+8/+C), planar distance routine at 0x4BCFD7 with threshold
+64; 0x4BD0B1/0x4BD0F0 write raw synthesized axes +E2D/E2E.
+Command 5 uses XYZ, distance routine 0x4BD126, threshold 64.
+No distance metric semantics assumed beyond these instructions.
+Command 9 (CutSceneWait, 0x5568C0) constructor adds current
+delta to requested wait; handler 0x4BCD68 subtracts delta,
+expires only if signed negative, not when zero. Command 15
+(CutSceneWaitForSignal, 0x5568EC) at 0x4BCB9A consumes
+actor +44 bit0, otherwise may restart animation. Player script
+context +1AC cleared at 0x4BD2CD when queue empty and +1B4
+disabled (special 7-3 condition not relevant to Catch Venom).
+
+New opt-in player observer validates caller/callee signatures,
+preserves original once, only samples exact player root/class,
+bounds, resource header and bounded queue-head data. Logs
+script/context transitions and route at changed states or
+30-call heartbeat, up to 256 reports/30000 calls. Raw queue
+scalar args exclude link; no claim complete queue. Separate
+from Venom observer; share Flip/tick correlation. First-gate
+model reused only with valid enabled cursor/no skip; opcode9
+model restricted to nonnegative countdown and <=6 delta.
+Both before/after actor and resource are revalidated, not
+proof of native allocation lifetime. No native field changes,
+no gameplay fix or live restoration. Hook overhead and actual
+player target/cursor sequence require one consolidated field
+test. Portable tests cover countdown exact-zero, negative
+expiration, delta bounds and command sizes. No new INI key.

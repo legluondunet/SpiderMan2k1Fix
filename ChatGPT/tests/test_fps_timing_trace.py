@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=39' in h
+    assert 'trace_version=40' in h
 
 
 
@@ -575,3 +575,22 @@ def test_v39_delay_gate_and_player_snapshot_are_diagnostic_only():
     assert "spider_state_le32(body)!=0x53c464u" in h
     assert "FPS-VENOM-PLAYER:" in h
     assert h.count("fps_venom_original(obj,edx);")==1
+
+
+def test_v40_player_cutscene_observer_is_independent_and_bounded():
+    h=(ROOT/"fps_player_script_trace.h").read_text()
+    m=(ROOT/"fps_timing_trace.h").read_text()
+    p=(ROOT/"player_script_model.h").read_text()
+    assert "0x4bd572u" in h and "0x4bc300u" in h
+    assert "fps_timing_sig(site-16u,context,sizeof(context))" in h
+    assert h.count("fps_player_original(obj,edx);")==1
+    assert "actor!=root" in h and "spider_state_le32(body)!=0x53c464u" in h
+    assert "spider_player_command_words(s.op)==s.words" in h
+    assert "s.words-3u" in h
+    assert "v.complete=remaining<delta;" in p
+    assert "FPS-PLAYER-ROUTE:" in h and "first gate/head only" in h
+    assert "fps_player_onflip(flip,now.context==0x12u" in m
+    assert "FPS_PLAYER_REPORT_MAX 256u" in h and "FPS_PLAYER_CALL_MAX 30000u" in h
+    assert "memcpy((void*)site,context+16,5)" in h
+    for forbidden in ("WriteProcessMemory(", "SpiderFrameLimiter_", "Sleep("):
+        assert forbidden not in h
