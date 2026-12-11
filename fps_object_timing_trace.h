@@ -79,7 +79,7 @@ static void fps_obj_observe(unsigned site,void *obj,void *edx) {
     /* Common opt-in diagnostic: observe candidates in control runs,
      * write only when the separate cadence trial is explicitly enabled. */
     if(site==2u && obj && !fps_obj_busy && fps_script_trial_active &&
-       fps_timing_enabled && fps_timing_reports<FPS_TIMING_LIMIT &&
+       (fps_timing_script_trial || (fps_timing_enabled && fps_timing_reports<FPS_TIMING_LIMIT)) &&
        GetCurrentThreadId()==fps_obj_thread)
         fps_script_trial_adjust(obj);
     if(GetCurrentThreadId()!=fps_obj_thread || !fps_obj_active ||
