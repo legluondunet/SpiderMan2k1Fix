@@ -2174,3 +2174,69 @@ Source193 dispatched at10488 (player4016 elapsed141).
 changes in this documentation commit. Keep successful
 heading trial intact while designing any separate
 timing experiment. No repeat gameplay requested now.
+
+
+## Root timing work: decouple logical cadence from render cadence
+
+Maintainer explicitly rejects extending the scene-local heading
+workaround to other levels. V48 is only the first playable baseline,
+not a definitive repair. No runtime edits in this commit.
+
+Reverified original PE SHA256 and original TRG hash. Native update
+loop 0x4559D0 calls 0x455400 at 0x455A8B, then
+0x459650 and 0x4555A0 (the latter includes camera update).
+0x45545D..0x455471 increments frame counters once per
+iteration. 0x4554A8..0x455501 updates eight object lists,
+then 0x45551D drains the shared pending trigger queue at
+0x4DE7F0. Thus timer deltas and dispatch cadence are
+different concepts. Skipping entire gameplay updates or
+draining the queue multiple times without auditing ownership
+would affect unrelated actor and input/physics behavior.
+
+Native 0x460ED0 initializes a new body's +80 delta to2,
+even when later frame deltas are3. For the observed
+terminal wait actor203, 0x4078AB..0x4078D2 decrements
+remaining+230 and returns through 0x4079B6, including on
+zero crossing. The next update sees zero, +238 zero,
+and terminal marker4100 at +24C, clears active+20C at
+0x4079A6. The FOLLOWING inactive update calls 0x404320
+with arg0 from 0x4079B1; that function checks the
+completion flag and latch+211, resolves links and calls
+0x4DFD30 at 0x404379, then marks the actor for retirement.
+This separates the zero-active and inactive observations;
+pulse emission may occur in the latter update, and the
+next actor is observed on a subsequent update. V48 data
+supports these stages for the simple chain, not every
+possible actor203 script. Class update also performs
+event processing, particle/audio/other side effects.
+Do NOT call it at an independent rate wholesale.
+
+The earlier approximate 1076/1206-tick formula included
+a final successor interval and assumed uniform initial
+delta. Refined native model explicitly uses init delta2,
+positive wait updates, zero-active, inactive/pulse and
+successor scheduling; for these waits ideal first-to-last
+pulse is1074 at constant2 and1203 at constant3.
+Observed1076 in V48, including real clock jitter.
+The 20FPS reference remains empirical: we have not
+established the original design cadence or that every
+level expects it. Do not hardcode a global +2s delay,
+rewrite TRG nodes, or change all waits by a guessed factor.
+
+Added offline analyze_trigger_cadence.py: audits actual
+per-node observations against the native stages, rejects
+discontinuous/reinitialized/unsupported traces, reports
+counter/terminal/activation time separately. Generic
+logical schedule has no level IDs or per-scene constants.
+It models a chosen fixed cadence and maps logical
+deadlines to render observations without cumulative
+rounding. This is a hypothesis test, not a native
+scheduler: it deliberately makes no calls into the game.
+Tests cover initialization, wrap, malformed samples,
+fixed cadence across render patterns and nonaccumulating
+delivery delay. Native integration will require identifying
+a safe shared scheduling boundary with event ordering,
+clock pause/reset, input and physics preserved. The
+reference cadence must be justified by measurements
+before adopting it; a general runtime fix is not yet
+implemented. V48 runtime remains untouched.
