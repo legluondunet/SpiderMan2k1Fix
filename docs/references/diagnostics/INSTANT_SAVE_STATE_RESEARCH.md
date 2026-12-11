@@ -1939,3 +1939,36 @@ link, malformed length, overflow, unaligned base,
 duplicate offset and unchanged output on refusal.
 New version46 only changes diagnostics; no new test
 requested before CI. PR195 remains draft.
+
+
+## V46 follow-up: offline original TRG reader
+
+Both V46 workflows passed (48798567565, 48798567336).
+Original PE rehashed locally and native loader
+0x4DECBE..0x4DECD6 rechecked: it adds the resource base
+to each original DWORD node offset. Direct CALL references
+to the two signal helpers include 403249,405EC5,447024,
+46B3DA,46B744 (linked), and 405F14,405F21,405F2E,
+41C460,41C544,41D755 (direct node). This is a static
+callsite inventory, not evidence of execution or an
+exhaustive list of inlined writers. No new native hooks.
+
+Added ChatGPT/tools/inspect_catch_venom_links.py:
+accepts only the previously recorded original file size
+and SHA256 (148728a450eda9b95212c8842a13f3ad156eeadab5e0bd0b73e0d3c40f2445f5),
+validates the raw offset table and all node extents,
+lists all decoded incoming links to nodes4/191,
+reports malformed and unknown layouts separately.
+No file writes, game execution, guessed instruction
+decoding, or claim to identify the actual emitter.
+Synthetic fixtures exercise malformed counts, invalid
+targets, duplicate incoming links and table failures.
+The original TRG itself was not found in conversation or
+Library search; no actual incoming indices claimed.
+Both motion/sync comparators now accept V46 trace schema.
+V46 runtime preserved; new changes offline only.
+Preferred next evidence: maintainer supplies original
+L5A1_T.trg (13,434 bytes), instead of another full chase.
+Alternative: V46 runtime link report during a normal
+playthrough. Either provides candidates, not definitive
+dynamic provenance.
