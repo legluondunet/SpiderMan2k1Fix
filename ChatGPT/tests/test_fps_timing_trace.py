@@ -739,12 +739,13 @@ def test_v49_common_update_queue_and_render_census():
         assert forbidden not in h
 
 
-def test_v50_common_wait_trial_opt_in_and_disjoint_from_heading():
+def test_builtin_30fps_common_wait_correction_disjoint_from_heading():
     h=(ROOT/"fps_script_wait_trial.h").read_text()
     t=(ROOT/"fps_timing_trace.h").read_text()
     obj=(ROOT/"fps_object_timing_trace.h").read_text()
     m=(ROOT/"spiderman2k1fix.c").read_text()
-    assert 'GetPrivateProfileIntA("Debug","ScriptWaitCadenceTrial",0,escape_ini)==1' in m
+    assert '"ScriptWaitCadenceTrial"' not in m
+    assert 'GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30,log_line);' in m
     assert "fps_timing_heading_trial=enabled && heading_trial && !script_trial" in t
     assert "fps_script_trial_onflip(flip,now.context==0x12u" in t
     assert "site==2u && obj && !fps_obj_busy && fps_script_trial_active" in obj
