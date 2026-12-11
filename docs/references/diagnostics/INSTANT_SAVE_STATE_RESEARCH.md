@@ -799,3 +799,28 @@ opcode15 refusal unchanged. No native writes, native calls, new
 hooks or settings; no change to 30 FPS. No additional isolated field
 test requested. Native list membership and resource ownership still
 require separate evidence.
+
+
+
+## V28: camera and baddy list membership inventory
+
+V27 both CI runs passed (48709678053, 48709678078). V28 reuses
+the previously authenticated CBody next +0x20 and previous +0x34
+layout for captured roots[1] (camera) and roots[2] (baddy). Other
+captured roots, including effects, are not assumed to be CBody
+lists. The F4 report walks at most 256 items per list in each
+private image, verifies physical allocation extent, backward links,
+nonzero class and unique allocation offsets. Refuses comparisons
+on malformed lists or shared allocations across these two lists.
+Matches offset, allocation ID, size, class and type; counts retained,
+removed, added and relative reordering among retained entries.
+SAVESTATE-BODY-LISTS: validity masks (camera=1, baddy=2), alias
+flags, compared flag, followed by six counts/flags per list:
+saved,current,retained,removed,added,reordered. No addresses logged.
+This is membership observation, not proof of object lifetime or
+native insertion/removal order. Only on F4 before private edits;
+repeated inventory walks can add diagnostic overhead. Synthetic
+fixtures cover unchanged membership, allocation reuse, cross-list
+alias, cycle, incorrect previous link, reorder and removal. No live
+restore, new hooks, settings, or FPS changes. Opcode15 remains
+unsupported. Next consolidated runtime test should include V26–V28.

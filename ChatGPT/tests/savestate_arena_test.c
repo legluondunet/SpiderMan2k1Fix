@@ -144,6 +144,44 @@ int main(void){
         put(now,p+0x7c,198);put(now,cam+0x7c,198);put(now,v+0x7c,198);
         put(now,v+0x334,0xdeadbeef);
         memcpy(original,now,sizeof(now));
+        {
+            SpiderBodyListsReport report;
+            SpiderStateMeta a=oldm,b=newm;
+            spider_body_lists_report(&a,saved,&b,now,8192,&report);
+            assert(report.compared && report.saved_ok==3 && report.current_ok==3);
+            assert(report.lists[0].retained==1 && report.lists[1].retained==1);
+            put(now,5160,20); /* same offset, new allocation identity */
+            spider_body_lists_report(&a,saved,&b,now,8192,&report);
+            assert(report.compared && report.lists[1].retained==0);
+            assert(report.lists[1].removed==1 && report.lists[1].added==1);
+            memcpy(now,original,sizeof(now));
+            b.roots[2]=b.roots[1];
+            spider_body_lists_report(&a,saved,&b,now,8192,&report);
+            assert(report.current_alias && !report.compared);
+            b=newm;
+            put(now,v+0x20,b.roots[2]);
+            spider_body_lists_report(&a,saved,&b,now,8192,&report);
+            assert(report.current_ok==1 && !report.compared);
+            memcpy(now,original,sizeof(now));
+            put(now,v+0x34,b.roots[1]);
+            spider_body_lists_report(&a,saved,&b,now,8192,&report);
+            assert(report.current_ok==1 && !report.compared);
+            memcpy(now,original,sizeof(now));
+            /* Reorder two members of a synthetic single list. */
+            a.roots[1]=b.roots[1]=0;
+            a.roots[2]=oldm.roots[1];b.roots[2]=newm.roots[2];
+            put(saved,cam+0x20,oldm.roots[2]);put(saved,v+0x34,oldm.roots[1]);
+            put(now,v+0x20,newm.roots[1]);put(now,cam+0x34,newm.roots[2]);
+            spider_body_lists_report(&a,saved,&b,now,8192,&report);
+            assert(report.compared && report.lists[1].retained==2 && report.lists[1].reordered);
+            b.roots[2]=newm.roots[1];
+            put(now,v+0x20,0);put(now,cam+0x34,0);
+            spider_body_lists_report(&a,saved,&b,now,8192,&report);
+            assert(report.compared && report.lists[1].retained==1 &&
+                report.lists[1].removed==1 && !report.lists[1].reordered);
+            put(saved,cam+0x20,0);put(saved,v+0x34,0);
+            memcpy(now,original,sizeof(now));
+        }
         assert(spider_state_plan_actors(&oldm,saved,100,&newm,now,200,8192,&group));
         assert(group.count==15);
         assert(spider_state_apply_edits(now,8192,group.edits,group.count,&changed));

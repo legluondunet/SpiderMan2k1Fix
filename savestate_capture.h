@@ -254,6 +254,7 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                 SpiderSegmentPreview old_segments,new_segments;
                 int old_segments_ok,new_segments_ok;
                 SpiderActorPreflight actor_report;
+                SpiderBodyListsReport body_lists;
                 int old_geo_ok,new_geo_ok;
                 unsigned changed_fields=0,commands=0,command_timers=0;
                 SpiderStateVenomResult mission_result=SPIDER_VENOM_ACTOR;
@@ -262,6 +263,16 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                  * even if the actor-group plan is later refused. Both
                  * arenas already passed the same-epoch diff validation.
                  * The detached preview never touches native links. */
+                spider_body_lists_report(&spider_state_capture.meta,spider_state_capture.data,
+                    &before,candidate,bytes,&body_lists);
+                snprintf(line,sizeof(line),"SAVESTATE-BODY-LISTS: flip=%ld saved_ok=%u current_ok=%u alias=%u,%u compared=%u camera=%u,%u,%u,%u,%u,%u baddy=%u,%u,%u,%u,%u,%u; inventory only",
+                    s->flip,body_lists.saved_ok,body_lists.current_ok,
+                    body_lists.saved_alias,body_lists.current_alias,body_lists.compared,
+                    body_lists.lists[0].saved,body_lists.lists[0].current,body_lists.lists[0].retained,
+                    body_lists.lists[0].removed,body_lists.lists[0].added,body_lists.lists[0].reordered,
+                    body_lists.lists[1].saved,body_lists.lists[1].current,body_lists.lists[1].retained,
+                    body_lists.lists[1].removed,body_lists.lists[1].added,body_lists.lists[1].reordered);
+                fps_timing_log(line);
                 old_queue_rc=spider_state_venom_preview(&spider_state_capture.meta,
                     spider_state_capture.data,bytes,&old_queue);
                 new_queue_rc=spider_state_venom_preview(&before,candidate,bytes,&new_queue);

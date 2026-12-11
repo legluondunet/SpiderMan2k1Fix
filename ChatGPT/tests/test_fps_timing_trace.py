@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=27' in h
+    assert 'trace_version=28' in h
 
 
 
@@ -406,3 +406,15 @@ def test_v27_manifest_validation_is_independent_and_private():
     assert "memcmp(&old,&retired,sizeof(old))" in a
     for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_apply_edits("):
         assert forbidden not in a
+
+
+
+def test_v28_body_list_inventory_is_read_only():
+    a=(ROOT/"savestate_actors.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "SPIDER_BODY_LIST_MAX 256u" in a
+    assert "sm->roots[i+1u]" in a and "cm->roots[i+1u]" in a
+    assert "spider_body_list_alias(&a[0],&a[1])" in a
+    assert "spider_state_actor_same(&a->items[i].actor,&b->items[j].actor)" in a
+    assert "SAVESTATE-BODY-LISTS:" in m and "inventory only" in m
+    assert m.index("spider_body_lists_report(&spider_state_capture.meta") < m.index("spider_state_plan_actors(&spider_state_capture.meta")

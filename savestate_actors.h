@@ -52,6 +52,87 @@ static int spider_state_actor_same(const SpiderStateActor *a,const SpiderStateAc
     return a->off==b->off && a->block.off==b->block.off &&
         a->block.id==b->block.id && a->block.size==b->block.size;
 }
+/* V28: bounded read-only inventories of the two CBody lists whose
+ * link layout is already documented above. Other captured roots
+ * may have different layouts, and are deliberately not traversed.
+ * Allocation matches are candidates, not object lifetime proof. */
+#define SPIDER_BODY_LIST_MAX 256u
+typedef struct SpiderBodyListEntry {
+    SpiderStateActor actor;
+    uint32_t vtable,type;
+} SpiderBodyListEntry;
+typedef struct SpiderBodyList {
+    uint32_t count;
+    SpiderBodyListEntry items[SPIDER_BODY_LIST_MAX];
+} SpiderBodyList;
+typedef struct SpiderBodyListDiff {
+    uint32_t saved,current,retained,removed,added,reordered;
+} SpiderBodyListDiff;
+typedef struct SpiderBodyListsReport {
+    uint32_t saved_ok,current_ok,saved_alias,current_alias,compared;
+    SpiderBodyListDiff lists[2];
+} SpiderBodyListsReport;
+
+static int spider_body_list_read(const SpiderStateMeta *m,const uint8_t *image,
+    uint32_t n,uint32_t head,SpiderBodyList *out){
+    uint32_t p=head,previous=0,i;
+    out->count=0;
+    while(p){
+        SpiderBodyListEntry e;
+        if(out->count>=SPIDER_BODY_LIST_MAX ||
+           !spider_state_block_at(m,image,n,p,0x40u,&e.actor.block,&e.actor.off) ||
+           spider_state_le32(image+e.actor.off+0x34u)!=previous)return 0;
+        for(i=0;i<out->count;++i)
+            if(out->items[i].actor.block.off==e.actor.block.off)return 0;
+        e.vtable=spider_state_le32(image+e.actor.off);
+        e.type=spider_state_le32(image+e.actor.off+0x38u)&0xffffu;
+        if(!e.vtable)return 0;
+        out->items[out->count++]=e;
+        previous=p;p=spider_state_le32(image+e.actor.off+0x20u);
+    }
+    return 1;
+}
+static int spider_body_list_alias(const SpiderBodyList *a,const SpiderBodyList *b){
+    uint32_t i,j;
+    for(i=0;i<a->count;++i)
+        for(j=0;j<b->count;++j)
+            if(a->items[i].actor.block.off==b->items[j].actor.block.off)return 1;
+    return 0;
+}
+static void spider_body_list_diff(const SpiderBodyList *a,const SpiderBodyList *b,
+    SpiderBodyListDiff *r){
+    uint32_t i,j,last=0;
+    memset(r,0,sizeof(*r));r->saved=a->count;r->current=b->count;
+    for(i=0;i<a->count;++i){
+        for(j=0;j<b->count;++j){
+            if(spider_state_actor_same(&a->items[i].actor,&b->items[j].actor) &&
+               a->items[i].vtable==b->items[j].vtable &&
+               a->items[i].type==b->items[j].type){
+                if(r->retained && j<last)r->reordered=1;
+                if(!r->retained || j>last)last=j;
+                ++r->retained;break;
+            }
+        }
+    }
+    r->removed=a->count-r->retained;r->added=b->count-r->retained;
+}
+static void spider_body_lists_report(const SpiderStateMeta *sm,const uint8_t *saved,
+    const SpiderStateMeta *cm,const uint8_t *current,uint32_t n,SpiderBodyListsReport *r){
+    SpiderBodyList a[2],b[2];
+    uint32_t i;
+    memset(r,0,sizeof(*r));
+    if(memcmp(sm->bounds,cm->bounds,sizeof(sm->bounds)))return;
+    for(i=0;i<2u;++i){
+        if(spider_body_list_read(sm,saved,n,sm->roots[i+1u],&a[i]))r->saved_ok|=1u<<i;
+        if(spider_body_list_read(cm,current,n,cm->roots[i+1u],&b[i]))r->current_ok|=1u<<i;
+    }
+    if(r->saved_ok==3u)r->saved_alias=spider_body_list_alias(&a[0],&a[1]);
+    if(r->current_ok==3u)r->current_alias=spider_body_list_alias(&b[0],&b[1]);
+    if(r->saved_ok!=3u || r->current_ok!=3u || r->saved_alias || r->current_alias)return;
+    for(i=0;i<2u;++i)spider_body_list_diff(&a[i],&b[i],&r->lists[i]);
+    r->compared=1;
+}
+
 /* CBody::EveryFrame (0x460ED0) reads third native tick minus +0x7C.
  * Preserve the saved relative age under the current monotonic clock.
  * Restrict to initialized and recently updated actors; do not guess
