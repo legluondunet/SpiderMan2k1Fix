@@ -974,3 +974,25 @@ settings, native writes or FPS changes. Tests cover invalid scalar
 plan refusal, byte-for-byte unchanged fixture, and partial evidence
 or inconsistent lifecycle rejection. Future work requires actual
 native dependency evidence, not removal of these guards.
+
+
+
+## V34: batch effect allocation lookup
+
+Avoid a complete allocator inventory and separate header search
+for each independent segment effect. Resolve up to 64 requests
+of equal minimum extent using one full inventory validation and
+one sorted physical-header walk. Require every pointer to satisfy
+the same alignment/adjustment/bounds/extent and allocated-header
+checks as the individual resolver. Reject duplicate headers;
+preserve caller order and leave output unchanged on any failure.
+The helper uses this for its 1–40 effect records, still checking
+vtable and cross-role aliases against the whole graph. At 40
+effects the effect lookup portion needs two passes instead of
+40 inventory and 40 header searches; total F4 time improvement
+is not yet measured. No persistent cache, native pointers in
+serialized output, new hooks, settings, FPS changes or live
+restore. Synthetic tests compare batch and individual results,
+unsorted input, duplicates, misalignment, invalid extent,
+bad adjustment, malformed arena and untouched output on refusal.
+V33 CI was still running when this change was prepared.

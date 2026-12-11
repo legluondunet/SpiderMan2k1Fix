@@ -148,6 +148,32 @@ int main(void){
         put(saved,cam+0xfc,oldm.roots[0]);put(saved,cam+0x2a0,1);
         put(saved,p+0x7c,98);put(saved,cam+0x7c,99);put(saved,v+0x7c,97);
         put(saved,p+8,123);put(saved,cam+8,456);put(saved,v+8,789);
+        {
+            const uint32_t ptrs[3]={oldm.roots[2],oldm.roots[0],oldm.roots[1]};
+            uint32_t bad[3];
+            SpiderStateBatchEntry result[3],unchanged[3];
+            SpiderStateBlock single;
+            uint32_t off;
+            assert(spider_state_blocks_at(&oldm,saved,8192,ptrs,3,0x40,result));
+            for(i=0;i<3u;++i){
+                assert(spider_state_block_at(&oldm,saved,8192,ptrs[i],0x40,&single,&off));
+                assert(result[i].off==off && !memcmp(&result[i].block,&single,sizeof(single)));
+            }
+            memcpy(unchanged,result,sizeof(result));memcpy(bad,ptrs,sizeof(bad));
+            bad[2]=bad[0];assert(!spider_state_blocks_at(&oldm,saved,8192,bad,3,0x40,result));
+            assert(!memcmp(result,unchanged,sizeof(result)));
+            memcpy(bad,ptrs,sizeof(bad));bad[1]++;
+            assert(!spider_state_blocks_at(&oldm,saved,8192,bad,3,0x40,result));
+            assert(!spider_state_blocks_at(&oldm,saved,8192,ptrs,3,4096,result));
+            assert(!spider_state_blocks_at(&oldm,saved,8192,ptrs,0,0x40,result));
+            assert(!spider_state_blocks_at(&oldm,saved,8192,ptrs,65,0x40,result));
+            assert(!memcmp(result,unchanged,sizeof(result)));
+            memcpy(now,saved,sizeof(now));now[v-1]=0;
+            assert(!spider_state_blocks_at(&oldm,now,8192,ptrs,3,0x40,result));
+            memcpy(now,saved,sizeof(now));put(now,6400,1);
+            assert(!spider_state_blocks_at(&oldm,now,8192,ptrs,3,0x40,result));
+            assert(!memcmp(result,unchanged,sizeof(result)));
+        }
         newm=oldm;memcpy(now,saved,sizeof(now));
         put(now,p+8,888);put(now,cam+8,999);put(now,v+8,1000);
         put(now,p+0x7c,198);put(now,cam+0x7c,198);put(now,v+0x7c,198);

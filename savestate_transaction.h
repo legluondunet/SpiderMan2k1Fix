@@ -48,6 +48,57 @@ static int spider_state_block_at(const SpiderStateMeta *m,const uint8_t *data,
     return 0;
 }
 
+/* V34: resolve a bounded batch of independent aligned allocations
+ * with the same minimum extent. Validate the entire arena once,
+ * then walk real physical headers in ascending order. Preserve
+ * caller order in the result. No cached pointers or persistent
+ * indexes; no partial output on malformed/duplicate requests. */
+#define SPIDER_STATE_BATCH_MAX 64u
+typedef struct SpiderStateBatchEntry {
+    SpiderStateBlock block;
+    uint32_t off;
+} SpiderStateBatchEntry;
+static int spider_state_blocks_at(const SpiderStateMeta *m,const uint8_t *data,
+    uint32_t n,const uint32_t *pointers,uint32_t count,uint32_t min_size,
+    SpiderStateBatchEntry *out){
+    SpiderStateBatchEntry entries[SPIDER_STATE_BATCH_MAX];
+    SpiderStateInventory inv;
+    SpiderStateWalk w;
+    SpiderStateBlock b;
+    uint32_t headers[SPIDER_STATE_BATCH_MAX],adjust[SPIDER_STATE_BATCH_MAX];
+    uint32_t order[SPIDER_STATE_BATCH_MAX],i,j,k,p,off,matched=0;
+    int rc;
+    if(!count || count>SPIDER_STATE_BATCH_MAX || !min_size ||
+       !spider_state_inventory(m,data,n,&inv))return 0;
+    for(i=0;i<count;++i){
+        p=pointers[i];
+        if(p<m->bounds[2] || p>=m->bounds[3] ||
+           m->bounds[3]-p<min_size || (p&31u))return 0;
+        off=p-m->bounds[0];
+        if(off<33u)return 0;
+        adjust[i]=data[off-1u];
+        if(!adjust[i] || adjust[i]>32u || off<32u+adjust[i])return 0;
+        headers[i]=off-adjust[i]-32u;entries[i].off=off;
+        j=i;
+        while(j && headers[order[j-1u]]>headers[i]){
+            order[j]=order[j-1u];--j;
+        }
+        if(j && headers[order[j-1u]]==headers[i])return 0;
+        order[j]=i;
+    }
+    spider_state_walk_init(&w,m,data);
+    while(matched<count && (rc=spider_state_walk_next(&w,&b))>0){
+        k=order[matched];
+        if(b.off>headers[k])return 0;
+        if(b.off!=headers[k])continue;
+        if(!b.id || b.size<adjust[k] || b.size-adjust[k]<min_size)return 0;
+        entries[k].block=b;++matched;
+    }
+    if(matched!=count)return 0;
+    memcpy(out,entries,count*sizeof(entries[0]));
+    return 1;
+}
+
 static int spider_state_player_block(const SpiderStateMeta *m,const uint8_t *data,
                                      uint32_t n,SpiderStateBlock *found,uint32_t *off){
     return spider_state_block_at(m,data,n,m->roots[0],SPIDER_STATE_PLAYER_BYTES,found,off);

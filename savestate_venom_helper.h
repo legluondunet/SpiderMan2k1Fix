@@ -65,6 +65,8 @@ static SpiderVenomHelperResult spider_venom_helper_encode(
     SpiderVenomHelperGraph g={0};
     SpiderVenomHelperState s={0};
     uint32_t cmd,helper,web,strip,points,records,strip_points,effect,ptr,i,j;
+    uint32_t effect_ptrs[SPIDER_VENOM_WEB_MAX];
+    SpiderStateBatchEntry effect_blocks[SPIDER_VENOM_WEB_MAX];
     memset(out,0,sizeof(*out));memset(r,0,sizeof(*r));
     if(!spider_state_find_actor(m,image,n,m->roots[2],0x53c6b8u,313u,0x468u,&actor))
         return SPIDER_HELPER_ACTOR;
@@ -110,10 +112,19 @@ static SpiderVenomHelperResult spider_venom_helper_encode(
     /* 0x4F8F90 and destructor 0x4F90A8: effect pointer at +0x14
      * in each 28-byte record. 0x40DAED installs class 0x53B39C.
      * Do not serialize effect pointers or global list links. */
+    for(i=0;i<r->points;++i)
+        effect_ptrs[i]=spider_state_le32(image+records+28u*i+20u);
+    if(!spider_state_blocks_at(m,image,n,effect_ptrs,r->points,0x68u,effect_blocks))
+        return SPIDER_HELPER_GRAPH;
     for(i=0;i<r->points;++i){
-        ptr=spider_state_le32(image+records+28u*i+20u);
-        if(!spider_venom_graph_add(&g,m,image,n,ptr,0x68u,&effect) ||
+        effect=effect_blocks[i].off;
+        /* Batch lookup rejects duplicate effect headers; the graph
+         * still rejects aliasing with all previously resolved roles. */
+        if(g.count>=SPIDER_VENOM_GRAPH_MAX ||
            spider_state_le32(image+effect)!=0x53b39cu)return SPIDER_HELPER_GRAPH;
+        for(j=0;j<g.count;++j)
+            if(g.blocks[j].off==effect_blocks[i].block.off)return SPIDER_HELPER_GRAPH;
+        g.blocks[g.count++]=effect_blocks[i].block;
         {
             const uint8_t *rec=image+records+28u*i,*fx=image+effect;
             SpiderVenomSegment *seg=&s.segments[i];

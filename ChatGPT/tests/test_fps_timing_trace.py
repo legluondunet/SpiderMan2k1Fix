@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=33' in h
+    assert 'trace_version=34' in h
 
 
 
@@ -484,3 +484,16 @@ def test_v33_scalar_undo_and_unified_report_are_private():
     assert "r->private_ready=(r->passed&base)==base" in l
     assert "SAVESTATE-UNIFIED:" in m and "independent private trials, NO live restore" in m
     assert m.index("scalar_ok=spider_state_rehearse_edits(") < m.index("spider_state_apply_edits(candidate,bytes,actors.edits")
+
+
+
+def test_v34_batched_effect_lookup_preserves_arena_validation():
+    a=(ROOT/"savestate_transaction.h").read_text()
+    h=(ROOT/"savestate_venom_helper.h").read_text()
+    s=a[a.index("static int spider_state_blocks_at("):a.index("static int spider_state_player_block(")]
+    assert s.count("spider_state_inventory(")==1
+    assert s.count("spider_state_walk_init(")==1
+    assert "matched!=count" in s and "memcpy(out,entries,count*sizeof(entries[0]))" in s
+    assert "spider_state_blocks_at(m,image,n,effect_ptrs,r->points,0x68u,effect_blocks)" in h
+    assert "g.blocks[j].off==effect_blocks[i].block.off" in h
+    assert "spider_state_le32(image+effect)!=0x53b39cu" in h
