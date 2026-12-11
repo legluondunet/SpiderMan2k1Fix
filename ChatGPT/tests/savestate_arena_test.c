@@ -1326,5 +1326,61 @@ int main(void){
         assert(!spider_wait_trial_plan(65536u,&w));
         assert(!memcmp(&before,&w,sizeof(w)));
     }
+    {
+        /* Same original durations as V50 measured main-chain; no
+         * scene identity or node IDs enter the generic algorithm. */
+        const uint32_t durations[]={32,128,256,128,4,4,4,4,4,4,4,4,4,
+            4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,128,32,128};
+        SpiderScriptWaitTrial w={0},before;
+        unsigned carry=0,other=0,i,rounded_up=0,rounded_down=0;
+        uint32_t target=0,total=0;
+        for(i=0;i<34u;++i){
+            assert(spider_wait_trial_balanced(durations[i],&carry,&w));
+            target+=w.reference_span;total+=w.trial_span;
+            assert(total==target+carry && carry<=1u);
+            assert(w.adjusted>=w.duration);
+            rounded_up+=w.trial_span>w.reference_span;
+            rounded_down+=w.trial_span<w.reference_span;
+        }
+        assert(target==1206u && total==1206u && carry==0u);
+        assert(rounded_up==3u && rounded_down==3u);
+        /* Interleaved independent chains must retain separate carry. */
+        assert(spider_wait_trial_balanced(32u,&carry,&w));
+        assert(carry==1u && w.trial_span==40u);
+        assert(spider_wait_trial_balanced(32u,&other,&w));
+        assert(other==1u && w.trial_span==40u);
+        assert(spider_wait_trial_balanced(4u,&carry,&w));
+        assert(carry==1u && w.trial_span==12u);
+        assert(spider_wait_trial_balanced(32u,&carry,&w));
+        assert(carry==0u && w.trial_span==38u && other==1u);
+        assert(spider_wait_trial_balanced(128u,&other,&w));
+        assert(other==0u && w.trial_span==134u);
+        /* Exhaustively compare both phases of every legal input to
+         * the existing upward-rounded plan. Reject out-of-range. */
+        for(i=1u;i<=65535u;++i){
+            SpiderScriptWaitTrial original={0};
+            int valid=spider_wait_trial_plan(i,&original);
+            unsigned phase;
+            for(phase=0;phase<=1u;++phase){
+                unsigned state=phase;
+                before=w;
+                if(spider_wait_trial_balanced(i,&state,&w)){
+                    assert(valid && w.adjusted>=i);
+                    assert(w.adjusted<=original.adjusted);
+                    assert(w.trial_span+phase==w.reference_span+state);
+                    assert(state<=1u);
+                }else{
+                    assert(!valid);
+                    assert(state==phase && !memcmp(&w,&before,sizeof(w)));
+                }
+            }
+        }
+        carry=2u;before=w;
+        assert(!spider_wait_trial_balanced(32u,&carry,&w));
+        assert(carry==2u && !memcmp(&w,&before,sizeof(w)));
+        carry=1u;
+        assert(!spider_wait_trial_balanced(0u,&carry,&w));
+        assert(carry==1u && !memcmp(&w,&before,sizeof(w)));
+    }
     return 0;
 }

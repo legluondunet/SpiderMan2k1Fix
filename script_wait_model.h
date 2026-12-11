@@ -30,6 +30,32 @@ static int spider_wait_trial_plan(uint32_t duration,SpiderScriptWaitTrial *out){
     *out=v;return 1;
 }
 
+/* Offline refinement: error diffusion ONLY within a verified causal
+ * sequence of terminal waits. Carry is the modeled accumulated
+ * rounding excess in ticks (0 or 1), not measured clock drift.
+ * Never share carry across unrelated actors, fan-out/fan-in,
+ * level epochs or ambiguous/reentrant native dispatches.
+ * V50 runtime still calls spider_wait_trial_plan(), not this helper.
+ * Leave outputs unchanged on refusal. */
+static inline int spider_wait_trial_balanced(uint32_t duration,
+    unsigned *carry,SpiderScriptWaitTrial *out){
+    SpiderScriptWaitTrial v;
+    unsigned next;
+    if(!carry || !out || *carry>1u ||
+       !spider_wait_trial_plan(duration,&v))return 0;
+    next=*carry;
+    if(v.trial_span!=v.reference_span){
+        if(next){
+            if(v.adjusted<=duration)return 0;
+            --v.adjusted;
+            v.trial_span=spider_wait_span(v.adjusted,2u);
+            if(v.trial_span+1u!=v.reference_span)return 0;
+            next=0u;
+        }else next=1u;
+    }
+    *out=v;*carry=next;return 1;
+}
+
 static uint32_t spider_wait_word(const uint8_t *b){
     return (uint32_t)b[0]|((uint32_t)b[1]<<8);
 }

@@ -2506,3 +2506,42 @@ no per-level script or heading patches, no SDL3 change.
 The current normalization is generic but limited to
 authenticated single terminal waits, not a complete
 render-independent scheduler.
+
+
+## Post-V50 precision refinement (detached, no runtime changes)
+
+Reopened field log turn614file0: 63 actual adjustment
+records and 145 trigger observations. All 34 main-chain
+nodes adjusted. Six odd reference spans in that chain
+(32 twice,128 four times); all are rounded upward by
+the current V50 plan. Even spans are exact. At constant
+delta2 the modeled full successor span is1212 instead
+of reference1206; pulse endpoint1210 instead of1203.
+The measured first-to-last inactive span1212 includes
+actual clock jitter and is not equivalent to the ideal
+successor span. Field residual+9 versus ideal1203,
+not entirely attributable to rounding.
+
+Add detached spider_wait_trial_balanced() to existing
+pure model: alternate up/down on odd reference spans
+within a caller-authenticated linear causal chain. Carry
+0/1 represents accumulated modeled rounding only, not
+wall-clock drift. Each prefix stays within one tick of
+reference; full successor span1206 for this sequence,
+predicted final inactive1204 (reference1203). Never
+shorten adjusted literal below original duration; retain
+existing plan restrictions, refuse invalid carry and
+preserve outputs on failure. C tests exercise all 16-bit
+durations with both carry phases, independent interleaved
+chains, exact prefix invariant and real chain durations.
+No game state writes added; V50 runtime still uses
+upward-rounded plan. A global carry, or one keyed only
+by node ID, would contaminate unrelated scripts and
+branch/reentry lifecycles. Native handoff provenance
+must be established before enabling this refinement.
+Do not change reference policy or broaden scope merely
+to eliminate a small residual. Need confirm V50 behavior
+on other levels and assess effects of short waits.
+The V49 common-loop observer refusal at field line718
+remains independent. No extra field test requested
+for this detached experiment.
