@@ -5,6 +5,7 @@
 #include "player_script_model.h"
 #include "player_heading_model.h"
 #include "script_cadence_model.h"
+#include "script_wait_model.h"
 static void put(uint8_t *b,unsigned off,uint32_t v){
     unsigned i; for(i=0;i<4;i++) b[off+i]=(uint8_t)(v>>(i*8));
 }
@@ -1285,6 +1286,45 @@ int main(void){
         assert(!spider_cadence_terminal_wait(&c,UINT64_MAX-1u,4u,&d));
         assert(!memcmp(&keep,&d,sizeof(d)));
         assert(spider_cadence_advance(&c,2u,4u,0)==-1);
+    }
+    {
+        SpiderScriptWaitTrial w={0},before;
+        uint8_t node[40]={1,0,203,0,0,16,2,0,2,0,3,0,0,2,4,255};
+        uint8_t shifted[38]={1,0,203,0,0,16,2,0,2,0,3,0,0,255};
+        size_t command=0;
+        uint32_t duration=0,i,sum_ref=0,sum_trial=0;
+        const uint32_t durations[]={32,128,256,128,4,4,4,4,4,4,4,4,4,
+            4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,128,32,128};
+        node[34]=0x80;node[35]=0x42;node[36]=4;node[38]=0;node[39]=0x41;
+        assert(spider_wait_single_node(node,sizeof(node),0u,10u,&command,&duration));
+        assert(command==34u && duration==4u);
+        shifted[32]=0x80;shifted[33]=0x42;shifted[34]=4;shifted[36]=0;shifted[37]=0x41;
+        assert(spider_wait_single_node(shifted,sizeof(shifted),2u,10u,&command,&duration));
+        assert(command==32u && duration==4u);
+        node[38]=1;
+        assert(!spider_wait_single_node(node,sizeof(node),0u,10u,&command,&duration));
+        node[38]=0;node[8]=10;
+        assert(!spider_wait_single_node(node,sizeof(node),0u,10u,&command,&duration));
+        node[8]=2;
+        assert(!spider_wait_single_node(node,sizeof(node)-1u,0u,10u,&command,&duration));
+        assert(!spider_wait_single_node(node,sizeof(node),1u,10u,&command,&duration));
+        assert(spider_wait_trial_plan(4u,&w));
+        assert(w.adjusted==8u && w.native_span==8u && w.reference_span==12u && w.trial_span==12u);
+        for(i=0;i<34u;++i){
+            assert(spider_wait_trial_plan(durations[i],&w));
+            sum_ref+=w.reference_span;sum_trial+=w.trial_span;
+        }
+        assert(sum_ref==1206u && sum_trial==1212u);
+        for(i=1u;i<=65535u;++i){
+            if(spider_wait_trial_plan(i,&w)){
+                assert(w.adjusted>=i && w.adjusted<=65535u);
+                assert(w.trial_span>=w.reference_span && w.trial_span-w.reference_span<=1u);
+            }
+        }
+        before=w;
+        assert(!spider_wait_trial_plan(0u,&w));
+        assert(!spider_wait_trial_plan(65536u,&w));
+        assert(!memcmp(&before,&w,sizeof(w)));
     }
     return 0;
 }

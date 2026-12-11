@@ -2346,3 +2346,74 @@ Existing scene-specific heading trial unchanged, keep
 V48 playable baseline. V49 schema supported by
 existing motion/sync comparators. New CI pending.
 No selected 20Hz policy and no per-level delay patch.
+
+
+## V49 field census and V50 common terminal-wait trial
+
+V49 both CI workflows passed (48824084937,48824084979).
+Log SpiderMan2k1Fix(20261211-163140).log build63f8b4e:
+authenticated common observers at line1178. One complete
+window line1776: 120 updates,242 ticks,120 queue drains,
+120 camera/render calls, no missing/multiple calls or
+frame errors, 13 occupied slots before drain,0 after.
+Delta histogram 0,1,117,1,1,0,0. This supports one
+logic/queue/render opportunity per native iteration
+at 30FPS on the observed ordinary level, not proof of
+intended original cadence. Rare menu navigation issue
+#198 predates V49 and is separate; no SDL3 changes.
+
+Reverified original PE SHA256 and original TRG. Class203
+allocation size0x330 at4DF014 and constructor4DF038.
+Native type1 node position layout: header links count
+at+6, link words+8, scan after links until FF,
+aligned position at (FF address+4)&~3 (4DEFC2..4DEFD4),
+three DWORD positions then three WORD angles
+(460330,4603A0); constructor stores command pointer
+at407638. All77 observed terminal-wait suffix nodes
+also match the exact single-command layout. The
+original wait setter405FC3 is shared by other
+opcodes/classes and has movement precomputation
+on certain levels; do NOT patch it indiscriminately.
+Native class203 terminal path4078AB..4079B6 verified.
+Use existing site461111 observer before CBody time
+update while native initialization bit4 is set.
+
+V50 implements first **opt-in experimental** common
+wait normalization, Debug ScriptWaitCadenceTrial=1,
+only with Log=1, FPSTimingTrace=1, configured30FPS.
+This flag takes precedence over CatchVenomHeadingTrial
+to separate the experiment from the heading workaround.
+No level IDs/names in the trial, only exact class,
+first-update lifecycle, authentic native signatures,
+world/mode/skip/gate checks, bounded relocated node
+table and exact single literal 4280 wait +4100 end.
+Reject movement, auxiliary timers, frame waits, pending
+events, effect cadence, retirement and other commands.
+Revalidate resource and initial wait then write only
+actor+230 DWORD in verified writable region. Existing
+native timing/class/queue calls retained; no new native
+hook sites, no TRG or global clock/physics/input changes.
+Install existing object observers in ordinary gameplay
+when trial is enabled, diagnostics remain Catch Venom
+scoped. Reporting capped independently of edits; whole
+trial gated by existing timing diagnostic lifetime.
+First actors initialized before eligibility are not
+covered. No claim of all native wait variants supported.
+
+Model: native positive updates N=1+ceil(max(D-2,0)/q).
+Reference successor span=(N+2)*3 at empirical20Hz;
+target wait at30 = reference span -4 ticks. Native
+delta2 rounds to next even tick, so individual ideal
+successor span is reference or reference+1. For the
+34-node chain predicted reference total1206, trial1212
+including final successor interval (pulse endpoints
+1203 and1210). This is derived from the native common
+primitive, not an arbitrary scene offset. It is not a
+true independent scheduler: rounding and clock jitter
+can still accumulate, only simple class203 waits are
+eligible, original design cadence remains unknown.
+Tests cover exact node parse, alignment, refusal, all
+16-bit durations and observed chain model. V50 must be
+field-validated; if the experiment fails, disable it
+and keep V48 playable. Do not extend per-level
+workarounds or merge this trial as a proven global fix.

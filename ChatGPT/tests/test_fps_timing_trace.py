@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=49' in h
+    assert 'trace_version=50' in h
 
 
 
@@ -736,4 +736,25 @@ def test_v49_common_update_queue_and_render_census():
     assert h.count("fps_logic_queue_original();")==1
     assert h.count("fps_logic_render_original();")==1
     for forbidden in ("WriteProcessMemory(", "Sleep(", "SpiderFrameLimiter_"):
+        assert forbidden not in h
+
+
+def test_v50_common_wait_trial_opt_in_and_disjoint_from_heading():
+    h=(ROOT/"fps_script_wait_trial.h").read_text()
+    t=(ROOT/"fps_timing_trace.h").read_text()
+    obj=(ROOT/"fps_object_timing_trace.h").read_text()
+    m=(ROOT/"spiderman2k1fix.c").read_text()
+    assert 'GetPrivateProfileIntA("Debug","ScriptWaitCadenceTrial",0,escape_ini)==1' in m
+    assert "fps_timing_heading_trial=heading_trial && !script_trial" in t
+    assert "fps_script_trial_onflip(flip,now.context==0x12u" in t
+    assert "site==2u && obj && !fps_obj_busy && fps_script_trial_active" in obj
+    assert "fps_script_trial_adjust(obj);" in obj
+    assert "fps_timing_reports<FPS_TIMING_LIMIT" in obj
+    assert "l5a1_t" not in h
+    assert "spider_wait_single_node(" in h and "current!=duration" in h
+    assert "ip!=pair[0]+command+4u" in h
+    assert "memcpy((void*)field,&plan.adjusted,4);" in h
+    assert "field=actor+0x230u" in h
+    assert "mbi.Protect!=PAGE_READWRITE" in h
+    for forbidden in ("VirtualProtect(", "WriteProcessMemory(", "Sleep(", "SendInput(", "SpiderFrameLimiter_"):
         assert forbidden not in h

@@ -5,6 +5,7 @@
  * Install on the game Flip thread; original native calls run exactly once.
  * Only CALL operands are patched. No object, counter, AI, or limiter writes. */
 #include "fps_trigger_wait_trace.h"
+#include "fps_script_wait_trial.h"
 #define FPS_OBJ_SITES 5u
 #define FPS_OBJ_CLASSES 32u
 #define FPS_OBJ_WINDOW_LIMIT 128u
@@ -75,6 +76,11 @@ static void fps_obj_observe(unsigned site,void *obj,void *edx) {
     int init,gate,race,stamp_mismatch,acc_mismatch;
     int32_t delta,expected;
     unsigned i;
+    /* Separate opt-in experiment; diagnostic scope remains unchanged. */
+    if(site==2u && obj && !fps_obj_busy && fps_script_trial_active &&
+       fps_timing_enabled && fps_timing_reports<FPS_TIMING_LIMIT &&
+       GetCurrentThreadId()==fps_obj_thread)
+        fps_script_trial_adjust(obj);
     if(GetCurrentThreadId()!=fps_obj_thread || !fps_obj_active ||
        fps_obj_busy || !obj || !fps_obj_level()){
         fps_obj_original(obj,edx);return;
@@ -209,6 +215,7 @@ static void fps_obj_onflip(long flip,int eligible,int discard,int report) {
                 fps_obj_classes[i].vtable,&fps_obj_classes[i].stats);
         ++fps_obj_windows;fps_obj_reset();
     }
+    if(fps_script_trial_active && !fps_obj_install())fps_script_trial_active=0;
     if(eligible && fps_obj_windows<FPS_OBJ_WINDOW_LIMIT && fps_obj_install())
         fps_obj_active=1;
 }

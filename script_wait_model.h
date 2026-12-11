@@ -1,0 +1,65 @@
+#ifndef SPIDER_SCRIPT_WAIT_MODEL_H
+#define SPIDER_SCRIPT_WAIT_MODEL_H
+#include <stddef.h>
+#include <stdint.h>
+/* Experimental equivalence of a simple terminal wait at constant
+ * native delta2 to the observed working delta3 reference. Includes
+ * initial delta2, zero-active update, inactive/pulse and successor.
+ * The reference is empirical, not a proven original engine policy.
+ * No global carry or assumptions about other opcodes. */
+typedef struct SpiderScriptWaitTrial {
+    uint32_t duration,adjusted,reference_span,native_span,trial_span;
+} SpiderScriptWaitTrial;
+
+static uint32_t spider_wait_span(uint32_t duration,uint32_t step){
+    return (3u+(duration>2u?(duration-2u+step-1u)/step:0u))*step;
+}
+
+static int spider_wait_trial_plan(uint32_t duration,SpiderScriptWaitTrial *out){
+    SpiderScriptWaitTrial v={0};
+    if(!duration || duration>65535u)return 0;
+    v.duration=duration;
+    v.reference_span=spider_wait_span(duration,3u);
+    v.native_span=spider_wait_span(duration,2u);
+    /* At 30 Hz both the initial and later delta are 2. Account for
+     * the two native handoff updates, then round up in the engine. */
+    v.adjusted=v.reference_span-4u;
+    if(v.adjusted>65535u || v.adjusted<duration)return 0;
+    v.trial_span=spider_wait_span(v.adjusted,2u);
+    if(v.trial_span<v.reference_span || v.trial_span-v.reference_span>1u)return 0;
+    *out=v;return 1;
+}
+
+static uint32_t spider_wait_word(const uint8_t *b){
+    return (uint32_t)b[0]|((uint32_t)b[1]<<8);
+}
+
+/* Exact ordinary type1/class203 node with a single literal Wait
+ * (0x4280), positive duration, and terminal marker0x4100.
+ * Reproduce the original constructor's link/header scan and alignment
+ * (4DEFC2..4DEFD4, 460330, 4603A0). Refuse extra commands, excessive
+ * headers or nodes with invalid links; no byte-pattern scanning.
+ * address_mod4 is the relocated node start modulo four. */
+static int spider_wait_single_node(const uint8_t *b,size_t size,
+    unsigned address_mod4,uint32_t node_count,size_t *command,uint32_t *duration){
+    size_t i,p,n;
+    uint32_t d;
+    if(size<32u || size>512u || (address_mod4!=0u && address_mod4!=2u) ||
+       node_count<2u || node_count>8192u ||
+       spider_wait_word(b)!=1u || spider_wait_word(b+2)!=203u)return 0;
+    n=spider_wait_word(b+6);
+    if(n>(size-8u)/2u)return 0;
+    for(i=0;i<n;++i)if(spider_wait_word(b+8u+2u*i)>=node_count)return 0;
+    p=8u+2u*n;
+    for(i=0;i<32u && p+i<size && b[p+i]!=0xffu;++i){}
+    if(i==32u || p+i>=size)return 0;
+    p=((p+i+address_mod4+4u)&~(size_t)3u)-address_mod4;
+    if(p>size || size-p!=24u)return 0;
+    p+=18u;
+    if(spider_wait_word(b+p)!=0x4280u ||
+       spider_wait_word(b+p+4u)!=0x4100u)return 0;
+    d=spider_wait_word(b+p+2u);
+    if(!d)return 0;
+    *command=p;*duration=d;return 1;
+}
+#endif

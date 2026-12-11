@@ -6066,6 +6066,8 @@ static DWORD initialize_body(LPVOID unused) {
           GetPrivateProfileIntA("Debug","FPSTimingTrace",0,escape_ini)==1,
           GetPrivateProfileIntA("Debug","SaveStateTimerGate",0,escape_ini)==1,
           GetPrivateProfileIntA("Debug","CatchVenomHeadingTrial",0,escape_ini)==1 &&
+          GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30,
+          GetPrivateProfileIntA("Debug","ScriptWaitCadenceTrial",0,escape_ini)==1 &&
           GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30,log_line);
       }
       /* Functional recovery is independent of diagnostic logging. */

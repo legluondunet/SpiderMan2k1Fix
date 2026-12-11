@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the scripted pursuit's relative player/Venom timing, V41-V49.
+"""Compare the scripted pursuit's relative player/Venom timing, V41-V50.
 
 Observe consumption of signals, not their production; no claim that
 a matching cursor means identical physical state or camera shot.
@@ -53,7 +53,7 @@ def analyze(lines):
                                     "op": row["op"], "event": row["event"]})
             except (KeyError, ValueError):
                 errors.append(f"{name}: invalid sample on line {number}")
-    if len(versions) != 1 or versions[0] not in range(41, 50):
+    if len(versions) != 1 or versions[0] not in range(41, 51):
         errors.append("requires one supported trace session")
     if len(set(limits)) != 1 or limits[0] not in (20, 30):
         errors.append("requires unambiguous 20 or 30 FPS configuration")
