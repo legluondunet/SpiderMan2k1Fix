@@ -1432,3 +1432,64 @@ This is a diagnostic control only, not a proposed lower
 presentation cap. No additional build or observer required
 until the comparison. No gameplay fix or live restoration
 enabled; keep draft PR195 unmerged.
+
+
+## V41 comparison at 20 FPS — 2026-12-11 12:04:48 (Linux/Wine)
+
+Same binary f7cb4a9/trace41, authenticated original, limiter20.
+21 eligible 120-Flip windows, 5967..6005 ms, median 6001 ms
+(19.997 FPS). Third clock 358 in first, 360 in remaining
+windows. No logged focus pause during sustained chase.
+74 player and 136 Venom paired reports; observer installs
+succeeded. Both opcode2 arrivals passed: sq3970 (native
+integer distance63), 61 samples, flip782; sq1297 (36),
+58 samples, flip2692. No retreat candidates. Six main node4
+opcode15 completions, same cursors as both 30 FPS runs, plus
+node191 opcode15 at flip2729. No evidence of missed main signal.
+
+Align player by actual cursor rather than absolute Flip:
+* 4022->4030: identical raw position (74469376,4411392,14344192)
+  at 20 (flip2730) and second 30 run (3734), same synthesized
+  axes (0,127). Accumulated delay112 versus110; excess2 versus0.
+* 4030->4038: 125 versus124 native ticks after previous
+  dispatch. Raw XYZ 20=(74588032,4399104,19194000);
+  30=(75256338,4403200,18654316). Both opcode3 action9 with
+  remaining28 before dispatch. Animation21 in both.
+* 4038->4046: 20=(74611042,3002304,20529726), anim224 frame9;
+  30=(75166623,3565056,18439564), anim227 frame1.
+* 4046->4058: 20=(74712642,3467137,27456221), anim275 frame31;
+  30=(75166623,3565056,18439564), anim19 frame6. Same action7
+  remaining21 before dispatch; axes after (129,0) in both.
+* Final context1->0, cursor4058: 20 flip2814, raw XYZ
+  (74537899,2420487,28594064), animation52 frame4;
+  30 flip3857, (75162497,3565056,18439639), animation52 frame7.
+  Z displacement between releases approximately 2479 units
+  (fixed-point scale4096). Clear trajectory difference before
+  manual control resumes; no direct roof/wall collision proof.
+
+20 FPS also reaches terminal cursor12500->12506 at flip3190
+(376 Flips after release) then native Game Over at3278,
+88 Flips (~4.4 s) later. Identical stationary failure-sequence
+position and delay880 as 30 FPS. Cannot label this a successful
+20 FPS level completion or infer cause of later failure. Visual
+outcome after release not supplied. The third-clock rate remains
+near60 Hz at either cap, and first-gate overshoot was actually
+larger at several 20 FPS dispatches. Do not patch delay carry
+on this evidence alone.
+
+Re-authenticated original PE and inspected opcode3 dispatch
+0x4BCC2D..0x4BCD63. Record +8 is action index, +C remaining
+signed countdown, +10 next link; subtract object delta,
+expire on negative result, otherwise assert action bit and
+dispatch via byte table 0x4BD49C and DWORD table 0x4BD484.
+Actions 8..11 map to distinct synthesized directional axes
+(8 Y=0x81,9 Y=0x7F,10 X=0x81,11 X=0x7F).
+Action7 uses native action byte record, not a coordinate target.
+0x4BD215..0x4BD274 reconciles held/edge flags and copies them
+to the native input structure. Thus final sequence uses timed
+input commands, not distance-based arrivals. Both runs show
+same scripted action IDs and durations at matching cursors.
+Next investigate native player movement/collision/animation
+integration during action9 and subsequent action7, starting
+at matching initial position at cursor4030. No automatic cap,
+no gameplay patch or save-state restoration enabled.
