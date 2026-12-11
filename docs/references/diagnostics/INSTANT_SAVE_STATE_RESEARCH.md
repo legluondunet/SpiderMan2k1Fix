@@ -1068,3 +1068,59 @@ or claim verified opcode/lifetime semantics. A real original-file run
 remains pending; CI uses synthetic parser/refusal tests only.
 One original PE attachment (or this offline report) can replace
 multiple diagnostic game sessions for the next static research step.
+
+
+## V36: original retail executable re-authenticated — 2026-12-11
+
+Maintainer supplied SpideyPC(4).exe, size 1507328, SHA-256
+0a11a49f3f63d4bb15650f322d654553fc47234b01885b852a058ff074689dea.
+Inspected offline with GNU objdump; not executed or distributed.
+The offline inspector commit 0f153b7 passed both CI runs
+(48715324251, 48715324403).
+
+Opcode15: table 0x4EB464, opcode-2 index 13 -> 0x4EA459.
+Constructor 0x4E9CCE..0x4E9D4B consumes a signed 16-bit script
+argument, allocates 12 bytes, appends [15,3,next=0], disables
+script byte +354, compares actor +12A with argument and if
+different calls RunAnim with literal 8. Handler tests bit 0
+of actor WORD +44, clears that bit, unlinks and frees command
+(0x4EA4A2 -> 0x458210), sets +354 to 1, conditionally sets
+0x60F768 to 300 when 0x60F77C is nonzero. The latter is a HUD
+pulse counter (0x463D40..0x463DD7 reads it for color and subtracts
+2). Without event bit, a nonzero +142 restarts current animation
+number +12A (0x4EA4EA); animation completion alone never removes
+opcode15. Producer and lifetime of the +44 event bit still need
+authentication. No assumption that the earlier +218 flag 0x8000
+is the completion condition. V36 records and models just one
+handler decision, keeps typed queue refusal unchanged.
+
+Graphics: constructor 0x40DA90..0x40DB1E establishes 0x53B39C,
+increments global CBit count 0x56EB48, attaches to 0x56EA50
+with previous +4 and next +8. Vtable first entry 0x40DB20
+calls 0x40DB40; destructor unlinks same list, conditionally
+frees +48 if +44 set, decrements global count; wrapper frees
+object via 0x458210 when requested. Setter 0x408CF0 confirms
+shared animation table at 0x56EA64 (slot4 0x56EA74), initializes
++48/+4C and frame fields. Original assertion at 0x5482A4 names
+mDeleteAnimOnDestruction. Original assertion 0x54828C confirms
++3A protection (not visibility).
+
+Strip vtable 0x53B420 first entry 0x412430 -> 0x412450,
+frees array +40, unlinks list 0x56E9D8 via 0x408900, invokes
+base count decrement 0x4089F0; wrapper releases object through
+0x4553D0, not the flat-effect wrapper's release function.
+0x4123FC..0x412406 attaches same list via 0x4088E0.
+These confirm separate native lists and allocator paths.
+
+Capture both roots, global count and HUD pulse values under the
+existing metadata stability check. F4, if either helper preview
+succeeds, inventory the two lists from private buffers using
+bounded 256-member walks, previous-link validation, then batch
+physical allocation validation, duplicate and cross-list checks.
+Global count is only an upper bound since it covers other lists.
+Compare helper effect and strip allocation identities with the
+appropriate list. Unknown allocator/class or oversized lists are
+refused; membership does not prove complete resource lifetime.
+SAVESTATE-GRAPHICS-LISTS and SAVESTATE-OP15-HANDLER are observations.
+No native list changes, constructor calls, resource release,
+FPS/settings changes, or live restore. CI/field validation pending.

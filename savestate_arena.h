@@ -8,6 +8,8 @@ typedef struct SpiderStateMeta {
     uint32_t roots[11],trg[3],mode;
     /* Opaque captured value, compared only; never dereferenced or restored. */
     uint32_t web_texture_slot4;
+    /* V36 authenticated CBit list roots/count and opcode15 HUD pulse. */
+    uint32_t graphics_roots[2],graphics_count,op15_pulse,op15_pulse_enabled;
 } SpiderStateMeta;
 static uint32_t spider_state_hash(const uint8_t *p,uint32_t n){
     uint32_t h=2166136261u;

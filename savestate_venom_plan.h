@@ -34,15 +34,35 @@ typedef enum SpiderVenomCompositeResult {
     SPIDER_COMPOSITE_HELPER,SPIDER_COMPOSITE_TEXTURE,SPIDER_COMPOSITE_FADE
 } SpiderVenomCompositeResult;
 
-/* V26: opcode15 has a known three-word queue record (header,
- * length, next link), but its execution/completion semantics have
- * not been authenticated. Observe only a single validated command.
- * Do not change V24 acceptance or use this as a restore plan. */
+/* V36: retail jump table 0x4EB464[13] -> 0x4EA459.
+ * Completion tests bit 0 of actor +0x44, NOT animation completion.
+ * On completion clear bit, unlink/free record, enable script,
+ * and conditionally set HUD pulse 0x60F768 to 300. Otherwise
+ * a nonzero +0x142 restarts the current animation via 0x460C10.
+ * Model only the single-command handler decision; no native calls,
+ * global writes, or change to V24 acceptance. */
 typedef struct SpiderVenomOp15Observation {
     SpiderVenomPhase phase;
     SpiderStateAnimation animation;
-    uint32_t flags218;
+    uint32_t flags218,event_flags44,animation_done_raw;
+    uint32_t pulse,pulse_enabled;
 } SpiderVenomOp15Observation;
+typedef struct SpiderOp15Step {
+    uint32_t complete,restart_animation,next_flags44,next_enabled,next_pulse,next_count;
+} SpiderOp15Step;
+static int spider_op15_step(const SpiderVenomOp15Observation *o,SpiderOp15Step *out){
+    SpiderOp15Step v={0};
+    if(o->phase.count!=1u || o->phase.opcode_mask!=(1u<<15) ||
+       o->phase.enabled>1u || o->event_flags44>0xffffu ||
+       o->animation_done_raw>255u || o->pulse_enabled>255u)return 0;
+    v.next_flags44=o->event_flags44;v.next_enabled=o->phase.enabled;
+    v.next_pulse=o->pulse;v.next_count=1;
+    if(o->event_flags44&1u){
+        v.complete=1;v.next_flags44&=~1u;v.next_enabled=1;v.next_count=0;
+        if(o->pulse_enabled)v.next_pulse=300u;
+    }else if(o->animation_done_raw)v.restart_animation=1;
+    *out=v;return 1;
+}
 
 static int spider_venom_op15_observe(const SpiderStateMeta *m,const uint8_t *image,
     uint32_t n,SpiderVenomOp15Observation *out){
@@ -57,6 +77,9 @@ static int spider_venom_op15_observe(const SpiderStateMeta *m,const uint8_t *ima
        spider_animation_venom_preview(m,image,n,&anim)!=SPIDER_ANIM_OK)return 0;
     o.animation=anim.saved;
     o.flags218=spider_state_le32(image+actor.off+0x218u);
+    o.event_flags44=spider_animation_word(image+actor.off+0x44u);
+    o.animation_done_raw=image[actor.off+0x142u];
+    o.pulse=m->op15_pulse;o.pulse_enabled=m->op15_pulse_enabled;
     *out=o;return 1;
 }
 

@@ -75,7 +75,12 @@ static int spider_state_meta(SpiderStateMeta *m){
        !fps_timing_read(0x60d22cu,&m->allocator_id,4) ||
        !fps_timing_read(0x6b4668u,m->trg,sizeof(m->trg)) ||
        !fps_timing_read(0x60cfa4u,&m->mode,4) ||
-       !fps_timing_read(0x56ea74u,&m->web_texture_slot4,4))return 0;
+       !fps_timing_read(0x56ea74u,&m->web_texture_slot4,4) ||
+       !fps_timing_read(0x56ea50u,&m->graphics_roots[0],4) ||
+       !fps_timing_read(0x56e9d8u,&m->graphics_roots[1],4) ||
+       !fps_timing_read(0x56eb48u,&m->graphics_count,4) ||
+       !fps_timing_read(0x60f768u,&m->op15_pulse,4) ||
+       !fps_timing_read(0x60f77cu,&m->op15_pulse_enabled,1))return 0;
     for(i=0;i<sizeof(roots)/sizeof(roots[0]);++i)
         if(!fps_timing_read(roots[i],&m->roots[i],4))return 0;
     return m->mode==0 && m->trg[0] && spider_state_bounds(m) &&
@@ -308,6 +313,16 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                         op15_current.animation.animation,op15_current.animation.frame,op15_current.animation.finished,
                         op15_current.phase.path,op15_current.phase.helper);
                     fps_timing_log(line);
+                    {
+                        SpiderOp15Step a={0},b={0};
+                        int x=saved_ok && spider_op15_step(&op15_saved,&a);
+                        int y=current_ok && spider_op15_step(&op15_current,&b);
+                        snprintf(line,sizeof(line),"SAVESTATE-OP15-HANDLER: flip=%ld saved=%d flags44=%04X complete=%u restart_anim=%u enabled_next=%u pulse=%u,%u current=%d flags44=%04X complete=%u restart_anim=%u enabled_next=%u pulse=%u,%u; detached single-command decision",
+                            s->flip,x,(unsigned)op15_saved.event_flags44,a.complete,a.restart_animation,a.next_enabled,
+                            op15_saved.pulse,a.next_pulse,y,(unsigned)op15_current.event_flags44,b.complete,b.restart_animation,b.next_enabled,
+                            op15_current.pulse,b.next_pulse);
+                        fps_timing_log(line);
+                    }
                 }
                 old_fade_rc=spider_fade_preview(&spider_state_capture.meta,
                     spider_state_capture.data,bytes,&old_fade);
@@ -356,6 +371,23 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                         fps_timing_log(line);
                     }
                     memset(&old_geo,0,sizeof(old_geo));memset(&new_geo,0,sizeof(new_geo));
+                    {
+                        SpiderGraphicsReport a={0},b={0};
+                        /* Skip global list scans in phases with no validated
+                         * helper on either side. Read-only private images. */
+                        if(old_helper_rc==SPIDER_HELPER_OK || new_helper_rc==SPIDER_HELPER_OK){
+                            spider_graphics_report(&spider_state_capture.meta,spider_state_capture.data,
+                                bytes,&old_helper,old_helper_rc==SPIDER_HELPER_OK,&a);
+                            spider_graphics_report(&before,candidate,bytes,&new_helper,
+                                new_helper_rc==SPIDER_HELPER_OK,&b);
+                            snprintf(line,sizeof(line),"SAVESTATE-GRAPHICS-LISTS: flip=%ld saved=%u alias=%u count_ok=%u list=%u,%u global=%u helper=%u effects=%u/%u strip=%u current=%u alias=%u count_ok=%u list=%u,%u global=%u helper=%u effects=%u/%u strip=%u; authenticated links, inventory only",
+                                s->flip,a.valid_mask,a.alias,a.count_ok,a.flat_count,a.strip_count,spider_state_capture.meta.graphics_count,
+                                a.helper_known,a.effects_found,a.effects_expected,a.strip_found,
+                                b.valid_mask,b.alias,b.count_ok,b.flat_count,b.strip_count,before.graphics_count,
+                                b.helper_known,b.effects_found,b.effects_expected,b.strip_found);
+                            fps_timing_log(line);
+                        }
+                    }
                     old_geo_ok=old_helper_rc==SPIDER_HELPER_OK &&
                         spider_geometry_roundtrip(&old_helper_state,clock_before.ticks[2],&old_geo);
                     new_geo_ok=new_helper_rc==SPIDER_HELPER_OK &&

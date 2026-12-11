@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=35' in h
+    assert 'trace_version=36' in h
 
 
 
@@ -511,3 +511,23 @@ def test_v35_helper_diagnostics_reuse_only_successful_private_decode():
     assert "spider_geometry_preview(&spider_state_capture.meta" not in m
     assert "spider_segments_preview(&spider_state_capture.meta" not in m
     assert "SAVESTATE-HELPER-COST:" in m and "excludes composite" in m
+
+
+
+def test_v36_authenticated_handler_and_graphics_observation_only():
+    p=(ROOT/"savestate_venom_plan.h").read_text()
+    h=(ROOT/"savestate_venom_helper.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "o->event_flags44&1u" in p
+    assert "else if(o->animation_done_raw)v.restart_animation=1;" in p
+    assert "if(o->pulse_enabled)v.next_pulse=300u;" in p
+    assert "SAVESTATE-OP15-HANDLER:" in m
+    assert "0x56ea50u,&m->graphics_roots[0]" in m
+    assert "0x56e9d8u,&m->graphics_roots[1]" in m
+    assert "0x56eb48u,&m->graphics_count" in m
+    assert "spider_state_le32(image+off+4u)!=previous" in h
+    assert "p=spider_state_le32(image+off+8u)" in h
+    assert "a.count+b.count<=m->graphics_count" in h
+    assert "SAVESTATE-GRAPHICS-LISTS:" in m
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "spider_state_apply_edits("):
+        assert forbidden not in p and forbidden not in h

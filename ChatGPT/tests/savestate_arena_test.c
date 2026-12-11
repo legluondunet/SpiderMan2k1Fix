@@ -546,6 +546,31 @@ int main(void){
         }
         assert(s.age==2 && s.phase==0x900 && s.count==1 && r.blocks==10);
         {
+            SpiderStateMeta g=m;
+            SpiderGraphicsReport report;
+            g.graphics_roots[0]=g.bounds[0]+ptr[9];
+            g.graphics_roots[1]=g.bounds[0]+ptr[7];g.graphics_count=2;
+            memcpy(now,old,sizeof(now));
+            spider_graphics_report(&g,now,32768,&r,1,&report);
+            assert(report.valid_mask==3 && report.count_ok && report.helper_known);
+            assert(report.effects_expected==1 && report.effects_found==1 && report.strip_found);
+            g.graphics_count=1;spider_graphics_report(&g,now,32768,&r,1,&report);
+            assert(!report.count_ok && !report.effects_found);
+            g.graphics_count=2;g.graphics_roots[1]=g.graphics_roots[0];
+            spider_graphics_report(&g,now,32768,&r,1,&report);
+            assert(report.alias && !report.count_ok);
+            g.graphics_roots[1]=g.bounds[0]+ptr[7];
+            put(now,ptr[9]+8,g.graphics_roots[0]);
+            spider_graphics_report(&g,now,32768,&r,1,&report);
+            assert(report.valid_mask==2 && !report.count_ok);
+            memcpy(now,old,sizeof(now));put(now,ptr[9]+4,g.graphics_roots[1]);
+            spider_graphics_report(&g,now,32768,&r,1,&report);
+            assert(report.valid_mask==2 && !report.count_ok);
+            memcpy(now,old,sizeof(now));g.graphics_roots[0]=0;
+            spider_graphics_report(&g,now,32768,&r,1,&report);
+            assert(report.count_ok && !report.effects_found && report.strip_found);
+        }
+        {
             SpiderVenomHelperReport a=r,b;
             SpiderHelperIdentityReport ir;
             SpiderStateMeta other=m;
@@ -728,6 +753,23 @@ int main(void){
                 assert(obs.phase.count==1 && obs.phase.opcode_mask==(1u<<15));
                 assert(obs.animation.animation==8 && obs.animation.frame==3);
                 assert(!obs.phase.path && !obs.phase.helper);
+                {
+                    SpiderOp15Step step,previous;
+                    SpiderVenomOp15Observation test=obs;
+                    test.event_flags44=0x80;test.animation_done_raw=0;test.phase.enabled=0;
+                    test.pulse=42;test.pulse_enabled=1;
+                    assert(spider_op15_step(&test,&step) && !step.complete && !step.restart_animation);
+                    assert(step.next_count==1 && step.next_flags44==0x80 && step.next_pulse==42);
+                    test.animation_done_raw=1;
+                    assert(spider_op15_step(&test,&step) && !step.complete && step.restart_animation);
+                    test.event_flags44=0x81;
+                    assert(spider_op15_step(&test,&step) && step.complete && !step.restart_animation);
+                    assert(!step.next_count && step.next_enabled && step.next_flags44==0x80 && step.next_pulse==300);
+                    test.pulse_enabled=0;
+                    assert(spider_op15_step(&test,&step) && step.next_pulse==42);
+                    previous=step;test.phase.count=2;
+                    assert(!spider_op15_step(&test,&step) && !memcmp(&step,&previous,sizeof(step)));
+                }
                 memcpy(&unchanged,&obs,sizeof(obs));
                 memcpy(&unchanged_plan,&plan,sizeof(plan));
                 assert(spider_composite_trial(&m,old,100,&m,now,200,16384,&plan,&cr)==SPIDER_COMPOSITE_QUEUE);

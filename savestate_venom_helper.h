@@ -224,6 +224,79 @@ static void spider_helper_identity_compare(const SpiderStateMeta *sm,const Spide
     r->effects_added=r->effects_current-r->effects_retained;
 }
 
+/* V36: authenticated CBit links (+4 previous, +8 next), distinct
+ * from CBody. FlatBit root 0x56EA50 and GPolyLine root 0x56E9D8.
+ * Follow ONLY bounded private image offsets, then validate every
+ * candidate as an actual allocation in batches. Other subclasses
+ * may not use this allocator; refuse rather than guess. The global
+ * CBit count covers more lists, so it is only an upper bound. */
+#define SPIDER_GRAPHICS_LIST_MAX 256u
+typedef struct SpiderGraphicsList {
+    uint32_t count;
+    SpiderStateBlock blocks[SPIDER_GRAPHICS_LIST_MAX];
+} SpiderGraphicsList;
+typedef struct SpiderGraphicsReport {
+    uint32_t valid_mask,alias,count_ok,flat_count,strip_count;
+    uint32_t helper_known,effects_expected,effects_found,strip_found;
+} SpiderGraphicsReport;
+static int spider_graphics_list_read(const SpiderStateMeta *m,const uint8_t *image,
+    uint32_t n,uint32_t head,SpiderGraphicsList *out){
+    SpiderGraphicsList list={0};
+    uint32_t ptrs[SPIDER_GRAPHICS_LIST_MAX],p=head,previous=0,off,i,j,k,batch;
+    SpiderStateBatchEntry entries[SPIDER_STATE_BATCH_MAX];
+    if(!spider_state_bounds(m) || n!=m->bounds[3]-m->bounds[0])return 0;
+    while(p){
+        if(list.count>=SPIDER_GRAPHICS_LIST_MAX || p<m->bounds[2] ||
+           p>=m->bounds[3] || m->bounds[3]-p<0x3cu || (p&31u))return 0;
+        off=p-m->bounds[0];
+        if(!spider_state_le32(image+off) ||
+           spider_state_le32(image+off+4u)!=previous)return 0;
+        for(i=0;i<list.count;++i)if(ptrs[i]==p)return 0;
+        ptrs[list.count++]=p;previous=p;
+        p=spider_state_le32(image+off+8u);
+    }
+    for(i=0;i<list.count;i+=batch){
+        batch=list.count-i;
+        if(batch>SPIDER_STATE_BATCH_MAX)batch=SPIDER_STATE_BATCH_MAX;
+        if(!spider_state_blocks_at(m,image,n,ptrs+i,batch,0x3cu,entries))return 0;
+        for(j=0;j<batch;++j){
+            for(k=0;k<i+j;++k)
+                if(list.blocks[k].off==entries[j].block.off)return 0;
+            list.blocks[i+j]=entries[j].block;
+        }
+    }
+    *out=list;return 1;
+}
+static int spider_graphics_has(const SpiderGraphicsList *list,const SpiderStateBlock *b){
+    uint32_t i;
+    for(i=0;i<list->count;++i)
+        if(spider_helper_block_same(&list->blocks[i],b))return 1;
+    return 0;
+}
+static void spider_graphics_report(const SpiderStateMeta *m,const uint8_t *image,
+    uint32_t n,const SpiderVenomHelperReport *helper,int helper_ok,SpiderGraphicsReport *r){
+    SpiderGraphicsList a,b;
+    uint32_t i,j;
+    memset(r,0,sizeof(*r));
+    if(helper_ok && spider_helper_inventory_valid(helper)){
+        r->helper_known=1;r->effects_expected=helper->points;
+    }
+    if(spider_graphics_list_read(m,image,n,m->graphics_roots[0],&a)){
+        r->valid_mask|=1u;r->flat_count=a.count;
+    }
+    if(spider_graphics_list_read(m,image,n,m->graphics_roots[1],&b)){
+        r->valid_mask|=2u;r->strip_count=b.count;
+    }
+    if(r->valid_mask!=3u)return;
+    for(i=0;i<a.count;++i)for(j=0;j<b.count;++j)
+        if(a.blocks[i].off==b.blocks[j].off)r->alias=1;
+    r->count_ok=!r->alias && a.count+b.count<=m->graphics_count;
+    if(!r->count_ok || !r->helper_known)return;
+    for(i=0;i<helper->points;++i)
+        r->effects_found+=spider_graphics_has(&a,&helper->graph.blocks[9u+i]);
+    r->strip_found=spider_graphics_has(&b,&helper->graph.blocks[7]);
+}
+
 /* Detached clock preview only. Do not copy saved absolute stamp. */
 static SpiderVenomHelperResult spider_venom_helper_preview(
     const SpiderStateMeta *m,const uint8_t *image,uint32_t n,
