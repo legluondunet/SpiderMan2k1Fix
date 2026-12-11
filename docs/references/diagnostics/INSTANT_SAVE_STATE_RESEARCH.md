@@ -1312,3 +1312,28 @@ Portable tests exercise 63/64 boundary, negative fractional
 asymmetry, XZ/XYZ mapping, overflow refusal, minimum/reset/retreat.
 No native data mutation, FPS change, live restoration, or bug fix.
 Next: a consolidated 30 FPS run before further hooks or simulations.
+
+
+## Consolidated V41 field analysis
+
+Added `ChatGPT/tools/analyze_catch_venom_trace.py` (offline,
+standard library only) with synthetic parser tests. It reports
+eligible measured FPS, milestones, observer install/refusal and
+report caps, actor-local transition and event-bit observations,
+first-gate excess and numeric distance/retreat candidates.
+Matches supplementary lines only by actor-local ID and Flip in a
+single-startup log; duplicate, mismatched and refused samples are
+excluded from joins. Older traces lack newer evidence by design.
+No causal claim or assumption that an unreported event did not occur.
+
+```bash
+python3 ChatGPT/tools/analyze_catch_venom_trace.py "SpiderMan2k1Fix(...).log"
+```
+
+A single 30 FPS run through the problematic sequence with existing
+Log=1, FPSTimingTrace=1 is the next useful experiment. F7/F8
+milestones optional (especially if control never returns).
+F3/F4 optional for additional save-state evidence, not required
+for the automatic player/Venom timing observations. No extra
+build or 20 FPS comparison is required until the 30 FPS trace
+is reviewed. Stop adding observers until this evidence exists.
