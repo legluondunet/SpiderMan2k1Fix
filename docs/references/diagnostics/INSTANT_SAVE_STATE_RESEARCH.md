@@ -846,3 +846,41 @@ restore. Synthetic tests include unchanged/reordered lists, missing
 or reused members, malformed local links, and reversal of 256 slots.
 V26–V29 should be validated together in the next field session.
 Opcode15 and effect-list layouts remain unauthenticated here.
+
+
+### V29 field validation — 2026-12-11 04:22:34 (Linux/Wine)
+
+Log SpiderMan2k1Fix(20261211-042234).log identifies trace_version=29
+(build display ae4b9a4), SHA-gated retail PE, Wine 11.19, limiter 30.
+Nine F3 captures and nine F4 comparisons have integrity_ok=1, active
+timer lease and equal sampled clocks. Copies 0–3 ms; other workers
+not excluded. Ten steady 120-flip windows 3986–4009 ms.
+All nine body inventories valid (saved/current masks 3, aliases 0).
+Eight comparisons retain one camera and one baddy each, both topology
+bits set, zero moves. At flip 2067 the baddy list still has one member
+but retained=0, removed=1, added=1; camera retained, topology ok=1,
+membership_blocked=2. Actor preflight found=7,7 identity=4 and
+camera_mode_changed=1; composite result=1. Roots, observed/cleanup
+epochs and TRG unchanged. This establishes an identity mismatch,
+not its exact cause or constructor order. Native game-over follows
+later, at flip 2183. Do not equate root equality with lifetime.
+
+Composite/lifecycle accepted four pairs:
+824 helper38 saved/path current: 2->45 blocks, 600->7468 bytes;
+958 helper40 saved/path current: 1->47, 24->7828;
+1028 helper40 both: 47->47, 7828->7828, peak 15656;
+1515 path saved/helper40 current: 47->2, 7828->600.
+All 141 staged failure positions rolled back in private bookkeeping.
+All accepted plans retain blockers 0x7F. Four opcode15 comparisons
+refused (1214,1341,1661,1788), one actor identity refusal (2067).
+Six valid opcode15 observations: cursors 1990 and 2026, state
+16384/substate 1, flags 0x8000, animation 8, no path/helper.
+At cursor 1990 elapsed 163->261 and 460->514, frames 18->4 and
+40->4. At cursor 2026 elapsed 45 and 257, frames 22 and 2.
+No handler/completion semantics established by these observations.
+V26–V29 validated within observed diagnostic scope; nonzero topology
+moves remain synthetic-only. No live restore, persistent save, or
+30 FPS script fix established. Next prioritize actor lifetime boundary,
+native construction/destruction and camera mode dependencies; do not
+relax identity guards or merge PR195. No additional isolated test
+needed immediately.
