@@ -10,7 +10,7 @@
 
 #define FPS_TIMING_LIMIT 512u
 #define FPS_TIMING_INTERVAL 120u
-static int fps_timing_enabled;
+static int fps_timing_enabled,fps_timing_heading_trial;
 static void (*fps_timing_log)(const char *);
 static DWORD fps_timing_thread;
 static unsigned fps_timing_reports;
@@ -29,7 +29,7 @@ static int fps_timing_sig(uintptr_t address,const BYTE *bytes,SIZE_T length) {
 
 #include "savestate_timer_native.h"
 
-static void SpiderFPSTiming_Init(int enabled,int timer_requested,void (*logger)(const char *)) {
+static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_trial,void (*logger)(const char *)) {
     static const BYTE level_copy[]={
         0x8d,0x0c,0x80,0x6a,0x09,0x68,0x5c,0x28,0x68,0x00,
         0x8b,0x14,0x8d,0x1c,0xa5,0x54,0x00,0x52,0xe8,0x67,0x07,0x09,0x00};
@@ -41,7 +41,7 @@ static void SpiderFPSTiming_Init(int enabled,int timer_requested,void (*logger)(
         0xa1,0xb0,0xcf,0x60,0x00,0x85,0xc0,0x75,0x0d,
         0x8b,0x15,0xa8,0x4c,0x6b,0x00,0x42,0x89,0x15,0xa8,0x4c,0x6b,0x00};
     static const BYTE body_time[]={0x56,0x8b,0xf1,0x66,0x8b,0x46,0x46,0xa8,0x04,0x74,0x27};
-    fps_timing_enabled=0;
+    fps_timing_enabled=0;fps_timing_heading_trial=0;
     if(!enabled || !logger)return;
     if(sizeof(void*)!=4 || (uintptr_t)GetModuleHandleA(NULL)!=0x400000u ||
        !fps_timing_sig(0x455e62u,level_copy,sizeof(level_copy)) ||
@@ -52,9 +52,11 @@ static void SpiderFPSTiming_Init(int enabled,int timer_requested,void (*logger)(
         logger("FPS-TIMING: refused; original native signatures differ");
         return;
     }
-    fps_timing_log=logger;fps_timing_enabled=1;
+    fps_timing_log=logger;fps_timing_enabled=1;fps_timing_heading_trial=heading_trial;
     spider_state_timer_report_startup(timer_requested);
-    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=42; F7 expected release / F8 control regained; F3/F4 detached allocation lifecycle and opcode15 observation; no live restore");
+    logger(heading_trial?"FPS-HEADING-TRIAL: enabled for configured 30 FPS; guarded scene-local experiment":
+                         "FPS-HEADING-TRIAL: disabled; native heading unchanged");
+    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=43; F7 expected release / F8 control regained; F3/F4 detached allocation lifecycle and opcode15 observation; no live restore");
 }
 
 typedef struct SpiderFPSTimingSample {
@@ -153,6 +155,7 @@ static void fps_timing_marker(const SpiderFPSTimingSample *s,int eligible,int va
 #include "savestate_capture.h"
 #include "fps_venom_script_trace.h"
 #include "fps_player_script_trace.h"
+#include "fps_player_heading_trace.h"
 
 static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int pause,int foreground) {
     static SpiderFPSTimingSample prev,last;
@@ -203,6 +206,7 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
         !now.gate1 && !now.gate2 && !strcmp(now.name,"l5a1_t"));
     fps_player_onflip(flip,now.context==0x12u && now.resource &&
         !now.gate1 && !now.gate2 && !strcmp(now.name,"l5a1_t"));
+    fps_heading_onflip(fps_player_active);
     last=now;
     if(!changed && flip-prev.flip<(long)FPS_TIMING_INTERVAL)return;
     snprintf(line,sizeof(line),

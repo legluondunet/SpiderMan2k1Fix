@@ -3,6 +3,7 @@
 #include "savestate_venom_lifecycle.h"
 #include "venom_delay_gate.h"
 #include "player_script_model.h"
+#include "player_heading_model.h"
 static void put(uint8_t *b,unsigned off,uint32_t v){
     unsigned i; for(i=0;i<4;i++) b[off+i]=(uint8_t)(v>>(i*8));
 }
@@ -1150,6 +1151,22 @@ int main(void){
         assert(!spider_player_route_observe(&run,0,&d) && run.count==1 && run.inside_seen);
         d.squared=6000;d.inside=0;
         assert(!spider_player_route_observe(&run,1,&d) && !run.retreat_seen);
+    }
+    {
+        SpiderHeadingAnchor a={0};
+        assert(spider_heading_step(&a,2064,0,2064,1,0,1)==2064 && a.primed && !a.locked);
+        assert(spider_heading_step(&a,2064,0,2064,1,1,1)==2064 && a.locked);
+        assert(spider_heading_step(&a,2100,0,2100,0,1,0)==2100 && a.locked);
+        assert(spider_heading_step(&a,2100,0,2100,0,1,1)==2064);
+        assert(spider_heading_step(&a,2101,1,2100,0,1,1)==2101 && !a.locked);
+        assert(spider_heading_step(&a,123,0,123,1,0,1)==123 && !a.locked);
+        assert(spider_heading_step(&a,124,0,124,1,1,1)==124 && !a.locked);
+        assert(spider_heading_step(&a,124,0,124,1,1,1)==124 && a.locked);
+        assert(spider_heading_step(&a,125,0,124,0,1,1)==125 && !a.locked);
+        assert(spider_heading_step(&a,4,4090,10,1,0,1)==4);
+        assert(spider_heading_step(&a,4,4090,10,1,1,1)==4 && a.locked);
+        assert(spider_heading_step(&a,6,4090,12,0,1,1)==4);
+        assert(spider_heading_step(&a,6,4090,12,0,0,1)==6 && !a.locked);
     }
     return 0;
 }

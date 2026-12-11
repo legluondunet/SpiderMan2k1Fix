@@ -23,6 +23,8 @@ static int fps_player_attempted,fps_player_installed,fps_player_active,fps_playe
 static DWORD fps_player_thread;
 static unsigned fps_player_calls,fps_player_reports,fps_player_motion_reports;
 static long fps_player_flip;
+static int fps_player_heading_window;
+static FPSPlayerScriptSample fps_player_heading_sample;
 static FPSPlayerScriptSample fps_player_previous_route;
 static SpiderPlayerRouteRun fps_player_route_run;
 static unsigned fps_player_previous_call;
@@ -161,6 +163,7 @@ static void __attribute__((fastcall)) fps_player_hook(void *obj,void *edx){
     int same_route=0,continuous=0,entered=0;
     char line[640];
     if(watch){
+        fps_player_heading_window=0;
         fps_player_busy=1;++fps_player_calls;
         before_ok=fps_player_sample((uintptr_t)obj,&a);
     }
@@ -169,6 +172,12 @@ static void __attribute__((fastcall)) fps_player_hook(void *obj,void *edx){
     if(before_ok){
         after_ok=fps_player_sample((uintptr_t)obj,&b) && a.resource==b.resource;
         fps_player_motion_line(&a,&b,after_ok);
+        if(after_ok && b.motion_valid && b.context==1u && b.cursor_valid &&
+           b.cursor==4030u && !b.skip && b.queue_valid && b.op==3u &&
+           b.arg[0]==9u && b.mode==0x10u && b.input_x==0u && b.input_y==127u){
+            fps_player_heading_sample=b;
+            fps_player_heading_window=1;
+        }
         gate_ok=after_ok && a.delay_valid && !a.skip &&
             spider_venom_delay_gate(a.elapsed,a.delta,a.delay,&gate);
         wait_ok=after_ok && a.queue_valid && a.op==9u && !a.skip &&
@@ -260,7 +269,7 @@ done:
     return ok;
 }
 static void fps_player_onflip(long flip,int eligible){
-    fps_player_active=0;fps_player_flip=flip;
+    fps_player_active=0;fps_player_flip=flip;fps_player_heading_window=0;
     if(!eligible)fps_player_reset_route();
     if(eligible && fps_player_reports<FPS_PLAYER_REPORT_MAX &&
        fps_player_calls<FPS_PLAYER_CALL_MAX && fps_player_install())fps_player_active=1;

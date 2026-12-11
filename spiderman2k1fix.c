@@ -6064,7 +6064,9 @@ static DWORD initialize_body(LPVOID unused) {
           GetPrivateProfileIntA("Debug","EscapeBatchTrace",0,escape_ini)==1);
         SpiderFPSTiming_Init(
           GetPrivateProfileIntA("Debug","FPSTimingTrace",0,escape_ini)==1,
-          GetPrivateProfileIntA("Debug","SaveStateTimerGate",0,escape_ini)==1,log_line);
+          GetPrivateProfileIntA("Debug","SaveStateTimerGate",0,escape_ini)==1,
+          GetPrivateProfileIntA("Debug","CatchVenomHeadingTrial",0,escape_ini)==1 &&
+          GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30,log_line);
       }
       /* Functional recovery is independent of diagnostic logging. */
       SpiderDI8Retry_RequestEscapeEdgeRecovery(

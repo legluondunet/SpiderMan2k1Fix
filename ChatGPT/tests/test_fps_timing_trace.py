@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=42' in h
+    assert 'trace_version=43' in h
 
 
 
@@ -622,3 +622,24 @@ def test_v42_motion_trace_is_bounded_and_does_not_call_physics():
     assert "fps_player_motion_line(&a,&b,after_ok);" in h
     assert "pre-input state, no collision function called" in h
     assert h.count("fps_player_original(obj,edx);")==1
+
+
+def test_v43_heading_experiment_is_opt_in_and_scene_local():
+    h=(ROOT/"fps_player_heading_trace.h").read_text()
+    p=(ROOT/"fps_player_script_trace.h").read_text()
+    core=(ROOT/"spiderman2k1fix.c").read_text()
+    ini=(ROOT/"ini_validation.h").read_text()
+    assert "0x4b7168u" in h and "0x4c6970u" in h
+    assert h.count("fps_heading_original(obj,edx,")==1
+    assert "fps_timing_sig(site-16u,ctx,sizeof(ctx))" in h
+    assert "fps_timing_sig(0x4c6970u,entry,sizeof(entry))" in h
+    assert "b.cursor==4030u" in p and "b.arg[0]==9u" in p
+    assert "s->movement[0]==2080u" in h and "s->movement[2]==81856u" in h
+    assert "fps_heading_last_call+1u==fps_player_calls" in h
+    assert "cam+0x23au" in h and "vt==0x53b4bcu" in h
+    assert 'GetPrivateProfileIntA("Debug","CatchVenomHeadingTrial",0,escape_ini)==1' in core
+    assert 'GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30' in core
+    assert '"CatchVenomHeadingTrial"' in ini
+    assert "CatchVenomHeadingTrial=" not in (ROOT/"ChatGPT/tests/fixtures/SpiderMan2k1Fix.generated-example.ini").read_text()
+    for forbidden in ("WriteProcessMemory(", "SpiderFrameLimiter_", "Sleep("):
+        assert forbidden not in h
