@@ -2038,3 +2038,78 @@ or inlined signal paths. Do not equate missing logs to
 nonexecution. V45 playable behavior retained. New build
 and tests pending CI; one field log can now distinguish
 the candidate dispatches without changing the chase.
+
+
+## V47 field result and V48 wait-chain investigation
+
+Log SpiderMan2k1Fix(20261211-145652).log, build17aa325,
+trace47, configured30 FPS. Prior CI passed both runs
+48806633329/48806633456. Authenticated pending CALL and
+structural links observed (342 decoded, zero malformed).
+14 source dispatch reports, no cap. Node21 actually
+raises node4 event0->1 six times, at cursors1990,2026,
+2086,2116,2134,2158. First five preceded in same tick
+by source290,291,34,39,44 respectively. Sixth source21
+at tick9904 has no same-tick observed predecessor from
+those five; player cursor4004 elapsed281. Next native
+Venom update consumes at9905. Player gate400 ends10024
+(elapsed399+delta2), run begins10302; source193 raises
+node191 event at10164, consumed at10166 before its
+initial opcode15 can block. Native game-over later.
+Final player release seq178 tick10548, XYZ
+(74602791,2268303,28560738), no observed animation227
+in the motion interval. Ground20 changed, air9 changed.
+No new visual confirmation supplied. This establishes
+dispatch/consumption, not the enqueue producer.
+
+Rehashed supplied original TRG and PE (recorded hashes).
+Unique structural backward path from type1 actor94 to
+type6 node70 (links include player node71 and actor76):
+70 -> 76 -> 87 -> 78 -> 95 -> 98 -> 106 -> 102 -> 107
+-> 108 -> 115 -> 118 -> 120 -> 123 -> 137 -> 140 -> 138
+-> 136 -> 139 -> 141 -> 143 -> 150 -> 160 -> 152 -> 155
+-> 157 -> 161 -> 166 -> 175 -> 168 -> 171 -> 173 -> 81
+-> 89 -> 94 -> 21. All 34 intermediate nodes type1,
+actor class203, end with words 4280, duration,4100.
+Durations: 32,128,256,128, then 27 times4, then
+128,32,128. Sum940 ticks. Other branch after94:
+84 -> 339 -> 187 -> 192 -> 193 -> node191.
+Actor203 constructor 0x407624 stores type203, class
+vtable53B2E8; slot+8 = 0x407840. Native word4280
+dispatch: 0x405866..0x40587E, byte table406BB8,
+DWORD table406B50 index2 ->405F75, stores duration
+at actor+230 (405FC3). Native update4078AB..4078D2
+subtracts delta+80 or clears when remaining<delta,
+then exits that processing path even when remaining
+became0. A later update handles end marker4100 and
+native completion/pulse path. Separate +238 frame
+countdown decremented by one at4078D7..4078E8; do not
+assume used in these waits. Quantization is cumulative.
+Illustrative constant delta model with zero additional
+updates per node: 940 vs1002 ticks (30 vs20); one:
+1008 vs1104; two:1076 vs1206, difference130 ticks.
+Measured first node71 3890->3894 to final Venom signal
+consumption: clean 30 FPS logs 1076..1084 ticks
+(V47 1081), 20 FPS 1209..1211. First30 log103544
+excluded because confirmed focus interruption.
+The two-update model is close; exact overhead and
+source chain execution remain unproven. Do not insert
+an arbitrary delay or alter all actor203 waits.
+
+V48 adds source70 pending dispatch and reuses the
+existing CBody_EveryFrame observer (site461111, class
+53B2E8 previously observed in V47). After native
+timing update, before class update, reads 38 exact
+actor203 candidate nodes with guarded heap extent,
+resource/table/terminal opcode checks and numeric
+cursor, +230/+238 counters, active/event/latched/pulses
+and +2B0/+2B4. No new native hooks, game data writes,
+clock/physics changes or INI keys. Bounded512 reports,
+first/zero-crossing/state/cursor/gap or 32-tick sample,
+reset continuity at context transition or discarded
+window; no cached actor pointers. Sampling cannot
+prove every native branch; should distinguish per-node
+waiting from inter-node dispatch overhead. Offline TRG
+tool now reconstructs candidate chain and reports three
+constant-delta models; comparators accept schema48.
+Field validation and CI pending, preserve V45 baseline.

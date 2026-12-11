@@ -60,3 +60,21 @@ def test_exact_simple_command_classification():
     assert parsed[8]["command_offset"] == offsets[8]+12
     struct.pack_into("<H", data, offsets[8]+14, 0)
     assert mod.parse(data)[8]["command_pattern"] == "unclassified"
+
+
+def test_constant_delta_model_for_observed_candidate_chain():
+    waits = [32,128,256,128] + [4]*27 + [128,32,128]
+    assert len(waits) == 34 and sum(waits) == 940
+    assert mod.estimate_wait_ticks(waits,2,0) == 940
+    assert mod.estimate_wait_ticks(waits,3,0) == 1002
+    assert mod.estimate_wait_ticks(waits,2,2) == 1076
+    assert mod.estimate_wait_ticks(waits,3,2) == 1206
+    with pytest.raises(ValueError):
+        mod.estimate_wait_ticks([0],2,2)
+    with pytest.raises(ValueError):
+        mod.wait_chain(*_invalid_chain())
+
+
+def _invalid_chain():
+    data, _ = fixture()
+    return data, mod.parse(data)

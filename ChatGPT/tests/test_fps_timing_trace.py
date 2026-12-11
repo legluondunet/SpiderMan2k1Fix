@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=47' in h
+    assert 'trace_version=48' in h
 
 
 
@@ -698,4 +698,19 @@ def test_v47_pending_signal_trace_preserves_dispatch():
     assert "memcpy((void*)site,ctx+16,5)" in h
     assert "source dispatch, not enqueue provenance" in h
     for forbidden in ("WriteProcessMemory(", "Sleep(", "SpiderFrameLimiter_"):
+        assert forbidden not in h
+
+
+def test_v48_trigger_wait_uses_existing_body_timing_observer():
+    h=(ROOT/"fps_trigger_wait_trace.h").read_text()
+    p=(ROOT/"fps_object_timing_trace.h").read_text()
+    assert "site==2u && vt==0x53b2e8u && !gate && !race" in p
+    assert "fps_trigger_wait_observe(obj,after_tick,after_stamp,delta,init)" in p
+    assert "fps_trigger_wait_reports>=FPS_TRIGGER_WAIT_MAX" in h
+    assert "point->opcode_offset" in h and "0x4280u" in h and "0x4100u" in h
+    assert "fps_trigger_wait_u32(body+0x230u)" in h
+    assert "fps_trigger_wait_u32(body+0x238u)" in h
+    assert "fps_trigger_wait_u32(body+0x24cu)" in h
+    assert "before native class update" in h
+    for forbidden in ("VirtualProtect(", "WriteProcessMemory(", "Sleep(", "fps_obj_original("):
         assert forbidden not in h

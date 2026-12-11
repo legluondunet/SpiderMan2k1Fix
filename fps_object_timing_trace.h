@@ -4,6 +4,7 @@
  * and their surrounding bytes were authenticated by the maintainer's preflight.
  * Install on the game Flip thread; original native calls run exactly once.
  * Only CALL operands are patched. No object, counter, AI, or limiter writes. */
+#include "fps_trigger_wait_trace.h"
 #define FPS_OBJ_SITES 5u
 #define FPS_OBJ_CLASSES 32u
 #define FPS_OBJ_WINDOW_LIMIT 128u
@@ -101,6 +102,8 @@ static void fps_obj_observe(unsigned site,void *obj,void *edx) {
     if(expected>6)expected=6;
     stamp_mismatch=!race && expected!=delta;
     acc_mismatch=(after_acc-before_acc)!=(uint32_t)delta;
+    if(site==2u && vt==0x53b2e8u && !gate && !race)
+        fps_trigger_wait_observe(obj,after_tick,after_stamp,delta,init);
     fps_obj_count(&fps_obj_totals[site],init,gate,race,delta,stamp_mismatch,acc_mismatch);
     for(i=0;i<FPS_OBJ_CLASSES;++i){
         FPSObjClass *c=&fps_obj_classes[i];
@@ -191,6 +194,8 @@ static void fps_obj_onflip(long flip,int eligible,int discard,int report) {
     unsigned i;char line[256];
     int was_active=fps_obj_active;
     fps_obj_active=0;
+    fps_trigger_wait_flip=flip;
+    if(!eligible || discard || !was_active)fps_trigger_wait_reset();
     if(!eligible || discard || !was_active)fps_obj_reset();
     else ++fps_obj_frames;
     if(report && eligible && !discard && fps_obj_calls){

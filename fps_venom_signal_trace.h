@@ -12,6 +12,7 @@ typedef struct FPSSignalPoint {
 } FPSSignalPoint;
 static const FPSSignalPoint fps_signal_points[]={
     {21,2444,2456,0,1,10},
+    {70,3848,3868,0xf24c5ef1u,6,134},
     {34,2660,2676,0x6c28cb52u,3,134},
     {39,2748,2764,0x1b2ffbc4u,3,134},
     {44,2862,2888,0x854b6e67u,8,134},

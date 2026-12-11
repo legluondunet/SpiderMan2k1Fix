@@ -88,6 +88,51 @@ def report(nodes, targets=(4, 191)):
             "note": "Structural links only; not proof of actual signal production. Direct signals and unknown layouts can be absent."}
 
 
+def estimate_wait_ticks(waits, step, overhead_updates):
+    """Illustrative constant-delta model, not an engine simulation."""
+    if step not in (2, 3) or overhead_updates not in (0, 1, 2):
+        raise ValueError("unsupported model inputs")
+    if not waits or any(not 1 <= w <= 65535 for w in waits):
+        raise ValueError("invalid wait duration")
+    return sum(((w+step-1)//step+overhead_updates)*step for w in waits)
+
+
+def wait_chain(data, nodes):
+    # Backtrack only the unique structural path to actor94; node21 also
+    # accepts several other sources. The path is not a dynamic trace.
+    current, path = 94, []
+    while current != 70:
+        if current in path or len(path) >= NODES:
+            raise ValueError("cycle in candidate wait chain")
+        path.append(current)
+        parents = [n["node"] for n in nodes
+                   if n["links"] is not None and current in n["links"]]
+        if len(parents) != 1:
+            raise ValueError("ambiguous candidate wait chain")
+        current = parents[0]
+    path.reverse()
+    if 21 not in (nodes[94]["links"] or []):
+        raise ValueError("candidate path no longer targets signal21")
+    waits = []
+    for n in path:
+        start = nodes[n]["offset"]
+        end = nodes[n+1]["offset"] if n+1 < NODES else SIZE
+        if nodes[n]["type"] != 1 or end-start < 10 or u16(data,start+2) != 203:
+            raise ValueError("unexpected actor class")
+        opcode, wait, marker = struct.unpack_from("<HHH", data, end-6)
+        if opcode != 0x4280 or marker != 0x4100 or not wait:
+            raise ValueError("unexpected terminal wait")
+        waits.append({"node": n, "offset": end-6, "ticks": wait})
+    values = [w["ticks"] for w in waits]
+    return {"start": 70, "signal": 21, "candidate_waits": waits,
+            "nominal_sum": sum(values),
+            "models": [{"extra_updates_per_node": h,
+                        "ticks_30": estimate_wait_ticks(values,2,h),
+                        "ticks_20": estimate_wait_ticks(values,3,h)}
+                       for h in (0,1,2)],
+            "note": "Static path and constant-delta hypothesis, not proof of executed path or exact overhead."}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trg", type=Path)
@@ -98,7 +143,9 @@ def main():
             data = stream.read(SIZE+1)
         if len(data) != SIZE or hashlib.sha256(data).hexdigest() != SHA256:
             raise ValueError("file does not match the recorded original L5A1_T.trg")
-        result = report(parse(data))
+        nodes = parse(data)
+        result = report(nodes)
+        result["candidate_wait_chain"] = wait_chain(data, nodes)
     except (OSError, ValueError) as e:
         parser.exit(2, f"{e}\n")
     result["sha256"] = SHA256
