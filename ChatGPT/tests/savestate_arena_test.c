@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <string.h>
-#include "savestate_venom_plan.h"
+#include "savestate_venom_lifecycle.h"
 static void put(uint8_t *b,unsigned off,uint32_t v){
     unsigned i; for(i=0;i<4;i++) b[off+i]=(uint8_t)(v>>(i*8));
 }
@@ -670,6 +670,46 @@ int main(void){
         s.segments[37].shared_slot4=0;
         assert(!spider_composite_helper(&s,100,200,&out));
         assert(out.count==38 && out.segments[37].shared_slot4==1);
+    }
+    {
+        SpiderVenomComposite a={0},b={0};
+        SpiderLifeGraph g;
+        SpiderLifePool pool;
+        SpiderLifeReport r;
+        uint32_t i;
+        a.kind=b.kind=SPIDER_PLAN_HELPER;
+        a.blockers=b.blockers=0x7fu;
+        a.phase.count=b.phase.count=1;
+        a.queue.count=b.queue.count=1;
+        a.queue.words[0][0]=b.queue.words[0][0]=12;
+        a.queue.words[0][1]=b.queue.words[0][1]=5;
+        a.helper.count=38;b.helper.count=40;
+        a.helper.phase=b.helper.phase=0x900;
+        for(i=0;i<40u;++i){
+            a.helper.segments[i].shared_slot4=b.helper.segments[i].shared_slot4=1;
+            a.helper.segments[i].texture_present=b.helper.segments[i].texture_present=1;
+        }
+        assert(spider_life_trial(&a,&b,&r));
+        assert(r.old_objects==47 && r.new_objects==45 && r.rollback_ok==45);
+        assert(r.old_bytes==7828 && r.new_bytes==7468 && r.peak_bytes==15296);
+        assert(r.staged==45 && r.retired==47 && r.commit_ok && r.blockers);
+        assert(spider_life_trial(&b,&a,&r) && r.rollback_ok==47);
+        assert(spider_life_graph(&a,&g));
+        assert(spider_life_stage(&g,4,&pool)==0 && !pool.count && !pool.bytes);
+        assert(spider_life_stage(&g,0xffffffffu,&pool)==1);
+        assert(spider_life_retire(&pool) && !pool.count && !pool.bytes);
+        a.helper.segments[37].owns_texture=1;
+        assert(!spider_life_trial(&a,&b,&r) && !r.commit_ok);
+        a.kind=SPIDER_PLAN_PATH;a.path.length=6;a.path.words[0]=11;a.path.words[1]=6;
+        a.path.count=48;
+        assert(spider_life_trial(&a,&b,&r));
+        assert(r.new_objects==2 && r.new_bytes==600 && r.rollback_ok==2);
+        b.kind=SPIDER_PLAN_FADE;b.phase.count=b.queue.count=2;
+        b.queue.words[0][0]=6;b.queue.words[0][4]=2;
+        b.queue.words[1][0]=14;b.queue.words[1][1]=3;
+        assert(spider_life_trial(&a,&b,&r) && r.old_objects==2 && r.old_bytes==32);
+        b.queue.words[0][4]=1;
+        assert(!spider_life_trial(&a,&b,&r));
     }
     return 0;
 }

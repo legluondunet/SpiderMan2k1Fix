@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=24' in h
+    assert 'trace_version=25' in h
 
 
 
@@ -365,6 +365,18 @@ def test_v24_composite_plan_never_authorizes_live_restore():
     assert "r->blockers=source.blockers|dest.blockers" in a
     assert "SPIDER_BLOCK_WORLD|SPIDER_BLOCK_POSE|SPIDER_BLOCK_NATIVE_QUEUE|SPIDER_BLOCK_SCRIPT_BOUNDARY" in a
     assert "SAVESTATE-VENOM-COMPOSITE:" in m
-    assert m.index("composite_rc=spider_composite_trial(") < m.index("spider_state_plan_actors(&spider_state_capture.meta")
+    assert m.index("composite_rc=spider_composite_pair(") < m.index("spider_state_plan_actors(&spider_state_capture.meta")
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_apply_edits("):
+        assert forbidden not in a
+
+
+def test_v25_lifecycle_is_private_rehearsal():
+    a=(ROOT/"savestate_venom_lifecycle.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "spider_life_stage(&a,i,&staged)!=0" in a
+    assert "retired=old" in a and "spider_life_retire(&retired)" in a
+    assert "g.objects[id-1u].texture_slot=4u" in a
+    assert "r->blockers=saved->blockers|current->blockers" in a
+    assert "SAVESTATE-VENOM-LIFECYCLE:" in m and "private bookkeeping only" in m
     for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_apply_edits("):
         assert forbidden not in a

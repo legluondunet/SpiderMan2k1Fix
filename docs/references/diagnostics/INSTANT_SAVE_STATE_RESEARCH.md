@@ -693,3 +693,28 @@ exhaustive native dependency proof. Status 0 composed subset only;
 unchanged on refusal. Synthetic tests include path-to-fade,
 fade-to-path and helper scalar composition/texture rejection.
 No live restore, persistent file, or FPS changes.
+
+
+## V25: private allocation lifecycle rehearsal
+
+V24 both CI passed (48706700347, 48706700296); no V24 field
+test yet. Expose both detached V24 composites for a separate
+private ownership/size manifest: command records, path array,
+helper, web, point array, record array, per-point effect, strip,
+strip point array. Retained actor and TRG excluded. Borrowed
+resource slot4 is never counted or retired as an allocation.
+Parent-first staging and reverse retirement are abstract
+bookkeeping, not native constructor/destructor order. Validate
+logical command links and requested object sizes. 38/40 helper
+cases request 45/47 blocks (excluding actor and TRG), 7468/7828
+payload bytes; peak staged coexistence 15296 bytes excluding
+allocator overhead. Rehearse every staged allocation failure
+with zero remaining staged slots and unchanged old graph;
+success stages new graph before retiring old private graph.
+SAVESTATE-VENOM-LIFECYCLE reports counts, requested bytes,
+peak, rollback cases and mandatory blocker mask. No actual
+allocator calls, native init, native unlink, resource lifetime
+guarantee, live restore or FPS change. Synthetic tests include
+38/40 both directions, path, fade queue, bad link, owned texture.
+Combine V24/V25 field validation. Native list membership and
+initialization are still unresolved.

@@ -108,10 +108,10 @@ static SpiderVenomCompositeResult spider_composite_one(
  * plan. Same actor allocation and normalized resource are required.
  * Blockers cover both creation of saved state and removal of current
  * state. Output is unchanged on refusal. No native calls or edits. */
-static SpiderVenomCompositeResult spider_composite_trial(
+static SpiderVenomCompositeResult spider_composite_pair(
     const SpiderStateMeta *sm,const uint8_t *saved,uint32_t from,
     const SpiderStateMeta *cm,const uint8_t *current,uint32_t to,uint32_t n,
-    SpiderVenomComposite *out,SpiderVenomCompositeReport *r){
+    SpiderVenomComposite *out,SpiderVenomComposite *current_out,SpiderVenomCompositeReport *r){
     SpiderStateActor a,b;
     SpiderVenomResourceView av,bv;
     SpiderVenomComposite source,dest;
@@ -134,6 +134,13 @@ static SpiderVenomCompositeResult spider_composite_trial(
     r->blockers=source.blockers|dest.blockers;
     r->saved_points=source.helper.count;r->current_points=dest.helper.count;
     r->texture_slots=source.helper.count;r->detached=1;
-    *out=source;return SPIDER_COMPOSITE_OK;
+    *out=source;if(current_out)*current_out=dest;
+    return SPIDER_COMPOSITE_OK;
+}
+static SpiderVenomCompositeResult spider_composite_trial(
+    const SpiderStateMeta *sm,const uint8_t *saved,uint32_t from,
+    const SpiderStateMeta *cm,const uint8_t *current,uint32_t to,uint32_t n,
+    SpiderVenomComposite *out,SpiderVenomCompositeReport *r){
+    return spider_composite_pair(sm,saved,from,cm,current,to,n,out,0,r);
 }
 #endif
