@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=28' in h
+    assert 'trace_version=29' in h
 
 
 
@@ -418,3 +418,17 @@ def test_v28_body_list_inventory_is_read_only():
     assert "spider_state_actor_same(&a->items[i].actor,&b->items[j].actor)" in a
     assert "SAVESTATE-BODY-LISTS:" in m and "inventory only" in m
     assert m.index("spider_body_lists_report(&spider_state_capture.meta") < m.index("spider_state_plan_actors(&spider_state_capture.meta")
+
+
+
+def test_v29_topology_rehearsal_never_relinks_native_objects():
+    a=(ROOT/"savestate_actors.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    assert "saved->count!=current->count" in a
+    assert "r->lists[i].removed || r->lists[i].added" in a
+    assert "spider_body_topology_move_after(&t,target[i],prev)" in a
+    assert "visited==t->count && last==t->tail" in a
+    assert "SAVESTATE-BODY-TOPOLOGY:" in m and "detached slots only, NO live restore" in m
+    section=a[a.index("typedef struct SpiderBodyTopology"):a.index("static void spider_body_lists_report")]
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_apply_edits("):
+        assert forbidden not in section

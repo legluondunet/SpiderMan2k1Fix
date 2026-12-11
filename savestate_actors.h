@@ -71,6 +71,7 @@ typedef struct SpiderBodyListDiff {
 typedef struct SpiderBodyListsReport {
     uint32_t saved_ok,current_ok,saved_alias,current_alias,compared;
     SpiderBodyListDiff lists[2];
+    uint32_t topology_ok,topology_blocked,topology_moves[2];
 } SpiderBodyListsReport;
 
 static int spider_body_list_read(const SpiderStateMeta *m,const uint8_t *image,
@@ -116,6 +117,74 @@ static void spider_body_list_diff(const SpiderBodyList *a,const SpiderBodyList *
     }
     r->removed=a->count-r->retained;r->added=b->count-r->retained;
 }
+/* V29: one-based slots in a detached doubly linked list. Slot zero
+ * is null. No native address or object data is written. Reorder only
+ * when both inventories contain precisely the same object identities;
+ * creation/deletion and migration between native lists remain blocked. */
+typedef struct SpiderBodyTopology {
+    uint32_t count,head,tail;
+    uint32_t next[SPIDER_BODY_LIST_MAX+1u],previous[SPIDER_BODY_LIST_MAX+1u];
+} SpiderBodyTopology;
+
+static int spider_body_topology_valid(const SpiderBodyTopology *t){
+    uint8_t seen[SPIDER_BODY_LIST_MAX+1u]={0};
+    uint32_t p=t->head,last=0,visited=0;
+    if(t->count>SPIDER_BODY_LIST_MAX || t->next[0] || t->previous[0])return 0;
+    while(p){
+        if(p>t->count || seen[p] || t->previous[p]!=last)return 0;
+        seen[p]=1;++visited;last=p;p=t->next[p];
+    }
+    return visited==t->count && last==t->tail;
+}
+static int spider_body_topology_move_after(SpiderBodyTopology *t,uint32_t slot,uint32_t after){
+    uint32_t prev,next;
+    if(!spider_body_topology_valid(t) || !slot || slot>t->count ||
+       after>t->count || slot==after)return 0;
+    if(t->previous[slot]==after)return 1;
+    prev=t->previous[slot];next=t->next[slot];
+    if(prev)t->next[prev]=next;else t->head=next;
+    if(next)t->previous[next]=prev;else t->tail=prev;
+    next=after?t->next[after]:t->head;
+    t->previous[slot]=after;t->next[slot]=next;
+    if(after)t->next[after]=slot;else t->head=slot;
+    if(next)t->previous[next]=slot;else t->tail=slot;
+    return spider_body_topology_valid(t);
+}
+static int spider_body_topology_trial(const SpiderBodyList *saved,const SpiderBodyList *current,
+    uint32_t *moves){
+    SpiderBodyTopology t={0};
+    uint32_t target[SPIDER_BODY_LIST_MAX],i,j,prev=0,p,steps=0;
+    uint8_t used[SPIDER_BODY_LIST_MAX+1u]={0};
+    if(saved->count!=current->count || saved->count>SPIDER_BODY_LIST_MAX)return 0;
+    t.count=current->count;t.head=t.count?1u:0u;t.tail=t.count;
+    for(i=1;i<=t.count;++i){
+        t.next[i]=i<t.count?i+1u:0u;t.previous[i]=i-1u;
+    }
+    for(i=0;i<saved->count;++i){
+        for(j=0;j<current->count;++j){
+            if(spider_state_actor_same(&saved->items[i].actor,&current->items[j].actor) &&
+               saved->items[i].vtable==current->items[j].vtable &&
+               saved->items[i].type==current->items[j].type)break;
+        }
+        if(j==current->count || used[j+1u])return 0;
+        target[i]=j+1u;used[j+1u]=1;
+    }
+    if(!spider_body_topology_valid(&t))return 0;
+    for(i=0;i<t.count;++i){
+        if(t.previous[target[i]]!=prev){
+            if(!spider_body_topology_move_after(&t,target[i],prev))return 0;
+            ++steps;
+        }
+        prev=target[i];
+    }
+    p=t.head;
+    for(i=0;i<t.count;++i){
+        if(p!=target[i])return 0;
+        p=t.next[p];
+    }
+    if(p || !spider_body_topology_valid(&t))return 0;
+    *moves=steps;return 1;
+}
 static void spider_body_lists_report(const SpiderStateMeta *sm,const uint8_t *saved,
     const SpiderStateMeta *cm,const uint8_t *current,uint32_t n,SpiderBodyListsReport *r){
     SpiderBodyList a[2],b[2];
@@ -129,7 +198,12 @@ static void spider_body_lists_report(const SpiderStateMeta *sm,const uint8_t *sa
     if(r->saved_ok==3u)r->saved_alias=spider_body_list_alias(&a[0],&a[1]);
     if(r->current_ok==3u)r->current_alias=spider_body_list_alias(&b[0],&b[1]);
     if(r->saved_ok!=3u || r->current_ok!=3u || r->saved_alias || r->current_alias)return;
-    for(i=0;i<2u;++i)spider_body_list_diff(&a[i],&b[i],&r->lists[i]);
+    for(i=0;i<2u;++i){
+        spider_body_list_diff(&a[i],&b[i],&r->lists[i]);
+        if(r->lists[i].removed || r->lists[i].added)r->topology_blocked|=1u<<i;
+        else if(spider_body_topology_trial(&a[i],&b[i],&r->topology_moves[i]))
+            r->topology_ok|=1u<<i;
+    }
     r->compared=1;
 }
 

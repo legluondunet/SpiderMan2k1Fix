@@ -273,6 +273,10 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                     body_lists.lists[1].saved,body_lists.lists[1].current,body_lists.lists[1].retained,
                     body_lists.lists[1].removed,body_lists.lists[1].added,body_lists.lists[1].reordered);
                 fps_timing_log(line);
+                snprintf(line,sizeof(line),"SAVESTATE-BODY-TOPOLOGY: flip=%ld compared=%u ok=%u membership_blocked=%u moves=%u,%u; detached slots only, NO live restore",
+                    s->flip,body_lists.compared,body_lists.topology_ok,body_lists.topology_blocked,
+                    body_lists.topology_moves[0],body_lists.topology_moves[1]);
+                fps_timing_log(line);
                 old_queue_rc=spider_state_venom_preview(&spider_state_capture.meta,
                     spider_state_capture.data,bytes,&old_queue);
                 new_queue_rc=spider_state_venom_preview(&before,candidate,bytes,&new_queue);

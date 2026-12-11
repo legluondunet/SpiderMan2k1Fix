@@ -824,3 +824,25 @@ fixtures cover unchanged membership, allocation reuse, cross-list
 alias, cycle, incorrect previous link, reorder and removal. No live
 restore, new hooks, settings, or FPS changes. Opcode15 remains
 unsupported. Next consolidated runtime test should include V26–V28.
+
+
+
+## V29: detached same-membership topology rehearsal
+
+V28 both CI runs passed (48711845048, 48711845083). V29 uses
+the already captured camera and baddy inventories, maps matching
+allocation identity/class/type to local one-based slots, then
+rehearses unlink/reinsert operations in a private doubly linked
+list until the saved order is reached. Each operation validates
+the complete list: bounds, unique visits, reciprocal previous links,
+head/tail and count. Final traversal must match the saved slot order.
+Lists with added/removed/replaced members are explicitly blocked;
+native construction, destruction and cross-list migration are not
+modeled. Empty/unchanged lists require zero moves. Report
+SAVESTATE-BODY-TOPOLOGY gives compared, success and membership
+blocked masks (camera=1, baddy=2) and move counts. No native
+addresses, writes, calls, new hooks, settings, FPS changes or live
+restore. Synthetic tests include unchanged/reordered lists, missing
+or reused members, malformed local links, and reversal of 256 slots.
+V26–V29 should be validated together in the next field session.
+Opcode15 and effect-list layouts remain unauthenticated here.

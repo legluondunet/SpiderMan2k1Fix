@@ -150,10 +150,13 @@ int main(void){
             spider_body_lists_report(&a,saved,&b,now,8192,&report);
             assert(report.compared && report.saved_ok==3 && report.current_ok==3);
             assert(report.lists[0].retained==1 && report.lists[1].retained==1);
+            assert(report.topology_ok==3 && !report.topology_blocked &&
+                !report.topology_moves[0] && !report.topology_moves[1]);
             put(now,5160,20); /* same offset, new allocation identity */
             spider_body_lists_report(&a,saved,&b,now,8192,&report);
             assert(report.compared && report.lists[1].retained==0);
             assert(report.lists[1].removed==1 && report.lists[1].added==1);
+            assert(report.topology_ok==1 && report.topology_blocked==2);
             memcpy(now,original,sizeof(now));
             b.roots[2]=b.roots[1];
             spider_body_lists_report(&a,saved,&b,now,8192,&report);
@@ -174,11 +177,13 @@ int main(void){
             put(now,v+0x20,newm.roots[1]);put(now,cam+0x34,newm.roots[2]);
             spider_body_lists_report(&a,saved,&b,now,8192,&report);
             assert(report.compared && report.lists[1].retained==2 && report.lists[1].reordered);
+            assert(report.topology_ok==3 && !report.topology_blocked && report.topology_moves[1]==1);
             b.roots[2]=newm.roots[1];
             put(now,v+0x20,0);put(now,cam+0x34,0);
             spider_body_lists_report(&a,saved,&b,now,8192,&report);
             assert(report.compared && report.lists[1].retained==1 &&
                 report.lists[1].removed==1 && !report.lists[1].reordered);
+            assert(report.topology_ok==1 && report.topology_blocked==2);
             put(saved,cam+0x20,0);put(saved,v+0x34,0);
             memcpy(now,original,sizeof(now));
         }
@@ -813,6 +818,33 @@ int main(void){
         assert(!spider_life_graph_valid(&g));
         b.queue.words[0][4]=1;
         assert(!spider_life_trial(&a,&b,&r));
+    }
+    {
+        SpiderBodyTopology t={0};
+        SpiderBodyList a={0},b={0};
+        uint32_t i,moves=99;
+        assert(spider_body_topology_valid(&t));
+        assert(spider_body_topology_trial(&a,&b,&moves) && moves==0);
+        t.count=3;t.head=1;t.tail=3;
+        t.next[1]=2;t.next[2]=3;t.previous[2]=1;t.previous[3]=2;
+        assert(spider_body_topology_valid(&t));
+        assert(spider_body_topology_move_after(&t,3,0) && t.head==3 && t.tail==2);
+        assert(spider_body_topology_move_after(&t,3,2) && t.head==1 && t.tail==3);
+        assert(spider_body_topology_move_after(&t,2,0) && t.head==2 && t.tail==3);
+        assert(!spider_body_topology_move_after(&t,2,2));
+        t.next[3]=2;assert(!spider_body_topology_valid(&t));
+        t.next[3]=0;t.previous[1]=0;assert(!spider_body_topology_valid(&t));
+        a.count=b.count=SPIDER_BODY_LIST_MAX;
+        for(i=0;i<a.count;++i){
+            a.items[i].actor.block.id=i+1u;
+            a.items[i].actor.off=64u*(i+1u);
+            a.items[i].vtable=1;a.items[i].type=99;
+            b.items[a.count-1u-i]=a.items[i];
+        }
+        assert(spider_body_topology_trial(&a,&b,&moves) && moves==a.count-1u);
+        b.items[0]=b.items[1];moves=99;
+        assert(!spider_body_topology_trial(&a,&b,&moves) && moves==99);
+        b.count--;assert(!spider_body_topology_trial(&a,&b,&moves));
     }
     return 0;
 }
