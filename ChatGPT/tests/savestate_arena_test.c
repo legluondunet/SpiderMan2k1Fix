@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <string.h>
-#include "savestate_venom_segments.h"
+#include "savestate_venom_fade.h"
 static void put(uint8_t *b,unsigned off,uint32_t v){
     unsigned i; for(i=0;i<4;i++) b[off+i]=(uint8_t)(v>>(i*8));
 }
@@ -270,6 +270,18 @@ int main(void){
             assert(spider_state_venom_encode(&m2,now,16384,&q,&report)==SPIDER_LOGICAL_OK);
             assert(q.count==2 && report.first_opcode==6 && report.last_opcode==14);
             assert(report.wait_count==1 && q.wait_flag==1);
+            {
+                SpiderVenomFadeReport fr;
+                put(now,v+0x45c,50);put(now,v+0x454,4);
+                put(now,v+0x3ac,2);put(now,v+0x80,1);
+                assert(spider_fade_preview(&m2,now,16384,&fr)==SPIDER_FADE_OK);
+                assert(fr.waits==1 && fr.waiting==1 && fr.next_waiting==1);
+                assert(fr.next_brightness==0 && fr.next_shade==0);
+                assert(fr.steps==2 && fr.ticks==2);
+                put(now,v+0x218,0x180);
+                assert(spider_fade_preview(&m2,now,16384,&fr)==SPIDER_FADE_SHAPE);
+                put(now,v+0x218,0x100);
+            }
             assert(spider_state_venom_build_preview(&q,344,&preview));
             assert(preview.words[0][4]==2 && preview.words[1][1]==3 && preview.words[1][2]==0);
             assert(spider_state_venom_check_preview(&q,&preview));
@@ -598,6 +610,28 @@ int main(void){
         s.segments[37].rate=256;
         assert(!spider_segments_build(&s,100,200,out,&r));
         assert(!memcmp(out,unchanged,sizeof(out)));
+    }
+    {
+        SpiderVenomFade s={1,0,48,255,254},b,unchanged;
+        SpiderVenomFadeReport r={0};
+        assert(spider_fade_step(&s,1,&b));
+        assert(b.hold==49 && b.shade==255 && b.brightness==255);
+        assert(spider_fade_step(&s,2,&b));
+        assert(b.hold==50 && b.brightness==247 && b.shade==254);
+        s.hold=50;s.brightness=8;s.shade=4;
+        assert(spider_fade_step(&s,2,&b));
+        assert(b.brightness==0 && b.shade==0 && b.waiting==1);
+        assert(spider_fade_step(&b,2,&b));
+        assert(b.waiting==0 && b.hold==0 && b.shade==0);
+        assert(spider_fade_project(&s,2,&r) && r.steps==2 && r.ticks==4);
+        s.hold=0;s.brightness=255;s.shade=0;
+        assert(spider_fade_project(&s,1,&r) && r.steps<256);
+        s.waiting=0;assert(spider_fade_project(&s,2,&r) && !r.steps);
+        s.waiting=1;s.other_wait=1;unchanged=b;
+        assert(!spider_fade_step(&s,2,&b) && !memcmp(&b,&unchanged,sizeof(b)));
+        s.other_wait=0;assert(!spider_fade_step(&s,0,&b));
+        assert(!spider_fade_step(&s,7,&b));
+        s.shade=256;assert(!spider_fade_step(&s,2,&b));
     }
     return 0;
 }

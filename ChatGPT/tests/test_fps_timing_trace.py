@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=22' in h
+    assert 'trace_version=23' in h
 
 
 
@@ -341,3 +341,17 @@ def test_v22_wait_and_texture_identity_are_partial():
     assert "spider_state_le32(fx+0x48u)==m->web_texture_slot4" in h
     assert "spider_state_le32(fx+0x4cu)==m->web_texture_slot4" in h
     assert "SAVESTATE-VENOM-WAIT:" in m and "SAVESTATE-VENOM-TEXTURE:" in m
+
+
+def test_v23_fade_completion_is_detached():
+    a=(ROOT/"savestate_venom_fade.h").read_text()
+    m=(ROOT/"savestate_capture.h").read_text()
+    for off in ("0x218u","0x45cu","0x454u","0x3acu","0x80u"):
+        assert off in a
+    assert "s.hold<50u" in a
+    assert "s.brightness>4u*delta" in a
+    assert "s.shade<2u*delta" in a
+    assert "chain.opcode[i]==14u" in a
+    assert "SAVESTATE-VENOM-FADE:" in m and "fixed-delta model only" in m
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_apply_edits("):
+        assert forbidden not in a

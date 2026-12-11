@@ -635,3 +635,33 @@ lifetime authentication, no old address reuse. Animated/changed frame
 pointer is intentionally unresolved. New texture identity counts log
 and tests for mismatch and owned resources. No actual restore, FPS
 change or new INI. CI and runtime validation pending.
+
+
+## V23: opcode 14 visual-transition completion model
+
+Both V22 CI runs passed (48703623333, 48703623307). No V22
+field log yet. Reverified supplied retail PE SHA256 and disassembled
+0x4E9E1C..0x4E9EA6, 0x4EA573..0x4EA5E5, 0x471EA0..0x471FFA,
+0x4EC554..0x4EC825, 0x460BC0..0x460BFE. Correction to earlier
+external-owner hypothesis: opcode14 sets bit 0x100 at +0x218 and
+launches a positional sound (0x80F1 through 0x471EA0). Its handler
+waits for the bit to clear, and CVenom's own visual transition code
+clears it at 0x4EC664..0x4EC66D; no audio completion test at that site.
+In Catch Venom constructor also sets bit 0x1000 at 0x4E9E9D.
+The fade branch tests incompatible bit 0x80, adds object delta to
+hold +0x45C, if <50 increases shade +0x3AC by 2*delta (max255);
+otherwise reduces brightness +0x454 by 4*delta, clamps at zero,
+then decreases shade by 2*delta. Strict negative shade result
+(JNS 0x4EC651) clears wait bit, shade, hold and byte +0x33D;
+also updates render flags, native color and actor flags. V23 only
+models the three counters and wait bit, bounded delta 1..6,
+nonnegative brightness/shade <=255, initial hold <=512, and no
+simultaneous bit 0x80. It predicts one scalar step and a constant
+delta completion projection (not a measured next frame or guaranteed
+time). Native changes to rendering, actor flags, other AI, sound,
+global state and command removal are not reconstructed. V19
+cross-phase refusal for opcode14 remains intact. Added synthetic
+tests for transition threshold, saturation, strict-negative clear
+including exactly-zero case, mixed queue capture and rejection.
+New SAVESTATE-VENOM-FADE diagnostic. No FPS change, live restore
+or persistent file. Consolidate V22/V23 field test.

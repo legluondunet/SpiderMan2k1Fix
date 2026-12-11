@@ -1,6 +1,6 @@
 #ifndef SPIDER_SAVESTATE_CAPTURE_H
 #define SPIDER_SAVESTATE_CAPTURE_H
-#include "savestate_venom_segments.h"
+#include "savestate_venom_fade.h"
 /* #192 same-process arena capture only. No restoration: external
  * resources and a safe simulation boundary must be established first.
  * Private heap bytes are never written to disk or logged. */
@@ -236,6 +236,8 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                 SpiderStateActorPlan actors;
                 SpiderStateVenomLogicalReport old_queue,new_queue;
                 SpiderStateVenomLogicalResult old_queue_rc,new_queue_rc;
+                SpiderVenomFadeReport old_fade,new_fade;
+                SpiderVenomFadeResult old_fade_rc,new_fade_rc;
                 SpiderVenomPathReport old_path,new_path;
                 SpiderVenomPathResult old_path_rc,new_path_rc;
                 SpiderVenomHelperReport old_helper,new_helper;
@@ -263,9 +265,18 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                     s->flip,(unsigned)old_queue_rc,old_queue.count,(unsigned)old_queue.opcode_mask,old_queue.rebuilt,
                     (unsigned)new_queue_rc,new_queue.count,(unsigned)new_queue.opcode_mask,new_queue.rebuilt);
                 fps_timing_log(line);
-                snprintf(line,sizeof(line),"SAVESTATE-VENOM-WAIT: flip=%ld saved_first_last=%u,%u waits=%u flag=%u current_first_last=%u,%u waits=%u flag=%u; opcode14 external owner unresolved",
+                snprintf(line,sizeof(line),"SAVESTATE-VENOM-WAIT: flip=%ld saved_first_last=%u,%u waits=%u flag=%u current_first_last=%u,%u waits=%u flag=%u; opcode14 completion model separate",
                     s->flip,old_queue.first_opcode,old_queue.last_opcode,old_queue.wait_count,old_queue.wait_flag,
                     new_queue.first_opcode,new_queue.last_opcode,new_queue.wait_count,new_queue.wait_flag);
+                fps_timing_log(line);
+                old_fade_rc=spider_fade_preview(&spider_state_capture.meta,
+                    spider_state_capture.data,bytes,&old_fade);
+                new_fade_rc=spider_fade_preview(&before,candidate,bytes,&new_fade);
+                snprintf(line,sizeof(line),"SAVESTATE-VENOM-FADE: flip=%ld saved=%u waits=%u bit=%u other=%u delta=%u counters=%u,%u,%u next=%u,%u,%u,%u steps=%u ticks=%u current=%u waits=%u bit=%u other=%u delta=%u counters=%u,%u,%u next=%u,%u,%u,%u steps=%u ticks=%u; fixed-delta model only",
+                    s->flip,(unsigned)old_fade_rc,old_fade.waits,old_fade.waiting,old_fade.other_wait,old_fade.delta,old_fade.hold,old_fade.brightness,old_fade.shade,
+                    old_fade.next_waiting,old_fade.next_hold,old_fade.next_brightness,old_fade.next_shade,old_fade.steps,old_fade.ticks,
+                    (unsigned)new_fade_rc,new_fade.waits,new_fade.waiting,new_fade.other_wait,new_fade.delta,new_fade.hold,new_fade.brightness,new_fade.shade,
+                    new_fade.next_waiting,new_fade.next_hold,new_fade.next_brightness,new_fade.next_shade,new_fade.steps,new_fade.ticks);
                 fps_timing_log(line);
                 old_path_rc=spider_venom_path_preview(&spider_state_capture.meta,
                     spider_state_capture.data,bytes,&old_path);
