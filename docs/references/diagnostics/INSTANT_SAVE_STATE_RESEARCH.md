@@ -2113,3 +2113,64 @@ waiting from inter-node dispatch overhead. Offline TRG
 tool now reconstructs candidate chain and reports three
 constant-delta models; comparators accept schema48.
 Field validation and CI pending, preserve V45 baseline.
+
+
+## V48 field validation: first completed Catch Venom at 30 FPS
+
+Maintainer explicitly reports completing the level and progressing
+to the next. Log SpiderMan2k1Fix(20261211-153210).log,
+build616709b, trace48, configured30 FPS, Wine11.19.
+V48 CI passed both runs48809598820/48809599092.
+37 eligible 120-flip timing windows 3980..4008 ms,
+median4000 ms. 178 consecutive motion reports,
+release seq178 tick10870 flip3675, context1->0,
+XYZ(74628969,2482235,28539577), anim52 frame3.
+18 changed ground and 10 changed air heading reports.
+Subsequent native signals237 and242 at12409/13367,
+player final route arrives (sq2768) at13823,
+terminal opcode255 and context1->0 at13825.
+Native 3D cleanup request3, movie context0x16 at
+flip5154, gameplay context0x12 resource present at
+flip5330. Level name reported unknown by strict
+name recognizer; do not infer exact next level from log.
+No GameOver native entry observed. Preserve this
+experimental V48 artifact16537020161 as the first
+maintainer-confirmed full-level-success baseline.
+
+138 FPS-TRIGGER-WAIT reports, all 38 expected nodes,
+no cap. All 34 main-chain nodes observed in exact
+structural order, each starts initialized with full
+duration, ends active0 wait0. Source70 dispatch tick9149,
+first actor76 at9151 (same tick as player3890->3894).
+Actor94 first tick10098, last tick10227, same tick
+as source21 dispatch event0->1 to Venom node4 cursor2158.
+Consumed at10229. Player400-tick gate begins9947,
+signal dispatch at elapsed280, ends10347.
+Run begins10623. Relative consumption=-394 ticks.
+The phase discrepancy remains despite successful play.
+
+Observed main-chain duration from first actor76
+sample to last actor94 sample: 1076 ticks, exactly
+the illustrative 30FPS two-extra-update model.
+Nominal wait sum940; observed per-node spans sum1009
+(+69), 33 between-node gaps sum67. Per-node excess:
+29 nodes +2, 3 nodes +3, 2 nodes +1 tick.
+Between-node gaps: 14 of2, 10 of3, 9 of1 tick.
+Example node98: tick9714 wait4 active1; tick9718
+wait0 active1; tick9720 wait0 active0; next actor106
+starts9721. Thus the counter reaches zero before
+native completion, and the next node begins on a later
+update. This confirms accumulated per-node overhead
+at 30FPS; 20FPS comparison is still aggregate evidence,
+not a measured per-node trace at20. Native countdown
+and activation cadence, not a single bad 400-tick wait,
+are the relevant mechanism. Do not equate exact model
+match to proof of a universal scheduling correction.
+
+Secondary branch84/339/187/192 observed in order:
+10229..10327,10329..10347,10349..10480,10482..10488.
+Source193 dispatched at10488 (player4016 elapsed141).
+16 source dispatches overall, no cap. No runtime
+changes in this documentation commit. Keep successful
+heading trial intact while designing any separate
+timing experiment. No repeat gameplay requested now.
