@@ -1972,3 +1972,69 @@ L5A1_T.trg (13,434 bytes), instead of another full chase.
 Alternative: V46 runtime link report during a normal
 playthrough. Either provides candidates, not definitive
 dynamic provenance.
+
+
+## V47: original TRG verified; distinguish signals from kills
+
+Maintainer supplied L5A1_T(1).trg extracted from data.pkr.
+Actual bytes 13434, SHA256
+148728a450eda9b95212c8842a13f3ad156eeadab5e0bd0b73e0d3c40f2445f5,
+match recorded original. Rehashed SpideyPC(4).exe too
+(0a11a49f3f63d4bb15650f322d654553fc47234b01885b852a058ff074689dea).
+Decoded 342 of 344 structural node link layouts; types4
+and255 not link-bearing in this decoder, no malformed.
+Target4 incoming2,21,331; target191 incoming187,193,221,
+237,242,331. Incoming links alone do not prove signals.
+Native 0x4E029D..0x4E02BE dispatch via tables0x4E2D6C
+and0x4E2BB0: opcode10 ->0x4E1C07 (SendSignal, string
+0x558F84), opcode11 ->0x4E1ED8 (SendKill, 0x558EE4),
+opcode3 ->0x4E1747 (SendPulse, 0x55904C), opcode134
+->0x4E170C (SetInitialPulses,0x55908C).
+Native type6 command allocation 0x4E3650..0x4E36B8
+aligns end of links to DWORD, reads hash, and stores
+pointer to following command words. Original simple lists:
+
+| node | resource command offset | hash | operations | links |
+|---|---:|---|---|---|
+|21|2456|00000000|SendSignal|4|
+|34|2676|6C28CB52|SetInitialPulses(1);SendPulse|21,46,52|
+|39|2764|1B2FFBC4|SetInitialPulses(1);SendPulse|21,47,52|
+|44|2888|854B6E67|SetInitialPulses(1);SendPulse|21,48,53,196,292,300,338,305|
+|193|7848|00000000|SendSignal|191|
+|237|9712|00000000|SendSignal|191|
+|242|9792|00000000|SendSignal|191|
+|290|11448|72E137EF|SetInitialPulses(1);SendPulse|21|
+|291|11468|E25E2A7E|SetInitialPulses(1);SendPulse|21|
+|331|13076|00000000|SendKill|191,4|
+
+Node94 (type1, actor203) also links to21; its exact runtime
+activation is not established. Node331 must NOT be treated
+as a signal producer. Node2,187,221 are type1 structural
+candidates, not decoded as SendSignal command lists.
+Player final sequence resides entirely in node71
+(offset3876..4060), 400-tick delay at4004, 110 at4022,
+123 at4030. Venom node4 wait command15 at2154, delay120
+at2158, and node191 initial delay10 at7626, command15
+at7628. Hash identity and earlier sender provenance
+still unproven; do not assume voice/audio completion.
+
+Offline reader now classifies only exact complete simple
+type6 sequences using aligned header, and comparators
+accept V47. Previous offline reader CI passed
+48799147669/48799147673. V47 additionally wraps the exact
+pending queue CALL 0x4DE806 ->0x4E0210, caller pushes
+(command pointer,node,kind=0), cleans 12 bytes, no return
+value consumed. Byte signatures checked from original PE.
+Opt-in existing FPS trace, same game thread, eligible
+Catch Venom context, cap96, exact node/table pointer,
+hash, type, link count, command offset and command words
+checked before observing. Original dispatch once. Reports
+pre/post Venom event and cursor (only if actor and
+resource identity retained), player cursor/elapsed,
+native tick and source node. No game data writes or
+timing/heading changes, no new INI key. This observes
+dispatch not the enqueue producer and may miss direct
+or inlined signal paths. Do not equate missing logs to
+nonexecution. V45 playable behavior retained. New build
+and tests pending CI; one field log can now distinguish
+the candidate dispatches without changing the chase.

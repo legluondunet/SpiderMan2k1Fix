@@ -27,8 +27,8 @@ def fixture():
 def test_incoming_deduplicated_and_malformed_excluded():
     data, offsets = fixture()
     report = mod.report(mod.parse(data))
-    assert report["targets"]["4"]["incoming"] == [{"node": 8, "type": 6, "offset": offsets[8]}]
-    assert report["targets"]["191"]["incoming"] == [{"node": 9, "type": 6, "offset": offsets[9]}]
+    assert [n["node"] for n in report["targets"]["4"]["incoming"]] == [8]
+    assert [n["node"] for n in report["targets"]["191"]["incoming"]] == [9]
     assert report["counts"]["malformed"] == 2
 
 
@@ -45,3 +45,18 @@ def test_refuse_bad_table_and_header():
         mod.parse(data)
     with pytest.raises(ValueError):
         mod.parse(data[:-1])
+
+
+def test_exact_simple_command_classification():
+    data, offsets = fixture()
+    for i, opcode, target in ((8, 10, 4), (9, 11, 191)):
+        start = offsets[i]
+        struct.pack_into("<HHH", data, start, 6, 1, target)
+        struct.pack_into("<IHH", data, start+8, 0x12345678, opcode, 65535)
+    parsed = mod.parse(data)
+    assert parsed[8]["command_pattern"] == "SendSignal"
+    assert parsed[9]["command_pattern"] == "SendKill"
+    assert parsed[8]["command_hash"] == 0x12345678
+    assert parsed[8]["command_offset"] == offsets[8]+12
+    struct.pack_into("<H", data, offsets[8]+14, 0)
+    assert mod.parse(data)[8]["command_pattern"] == "unclassified"

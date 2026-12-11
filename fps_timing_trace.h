@@ -56,7 +56,7 @@ static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_tri
     spider_state_timer_report_startup(timer_requested);
     logger(heading_trial?"FPS-HEADING-TRIAL: enabled for configured 30 FPS; guarded scene-local experiment":
                          "FPS-HEADING-TRIAL: disabled; native heading unchanged");
-    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=46; F7 expected release / F8 control regained; F3/F4 detached allocation lifecycle and opcode15 observation; no live restore; optional heading trial separately reported");
+    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=47; F7 expected release / F8 control regained; F3/F4 detached allocation lifecycle and opcode15 observation; no live restore; optional heading trial separately reported");
 }
 
 typedef struct SpiderFPSTimingSample {
@@ -156,6 +156,7 @@ static void fps_timing_marker(const SpiderFPSTimingSample *s,int eligible,int va
 #include "fps_venom_script_trace.h"
 #include "fps_player_script_trace.h"
 #include "fps_player_heading_trace.h"
+#include "fps_venom_signal_trace.h"
 
 static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int pause,int foreground) {
     static SpiderFPSTimingSample prev,last;
@@ -207,6 +208,8 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
     fps_player_onflip(flip,now.context==0x12u && now.resource &&
         !now.gate1 && !now.gate2 && !strcmp(now.name,"l5a1_t"));
     fps_heading_onflip(fps_player_active);
+    fps_signal_onflip(flip,now.context==0x12u && now.resource &&
+        !now.gate1 && !now.gate2 && !strcmp(now.name,"l5a1_t"));
     last=now;
     if(!changed && flip-prev.flip<(long)FPS_TIMING_INTERVAL)return;
     snprintf(line,sizeof(line),

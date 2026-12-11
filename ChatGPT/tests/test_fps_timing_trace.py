@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=46' in h
+    assert 'trace_version=47' in h
 
 
 
@@ -682,3 +682,20 @@ def test_v46_signal_links_are_bounded_structural_observation():
     assert h.count("fps_venom_original(obj,edx);")==1
     for forbidden in ("VirtualProtect(", "WriteProcessMemory(", "fps_venom_original(", "Sleep("):
         assert forbidden not in fn
+
+
+def test_v47_pending_signal_trace_preserves_dispatch():
+    h=(ROOT/"fps_venom_signal_trace.h").read_text()
+    assert "0x4de806u" in h and "0x4e0210u" in h
+    assert h.count("fps_signal_original(commands,node,kind);")==1
+    assert "GetCurrentThreadId()==fps_timing_thread" in h
+    assert "fps_signal_reports<FPS_SIGNAL_MAX" in h
+    assert "commands!=resource+point->command_offset" in h
+    assert "fps_signal_point_matches(" in h
+    assert "fps_venom_sample(" in h and "fps_player_sample(" in h
+    assert "fps_timing_sig(site-16u,ctx,sizeof(ctx))" in h
+    assert "fps_timing_sig(0x4e0210u,entry,sizeof(entry))" in h
+    assert "memcpy((void*)site,ctx+16,5)" in h
+    assert "source dispatch, not enqueue provenance" in h
+    for forbidden in ("WriteProcessMemory(", "Sleep(", "SpiderFrameLimiter_"):
+        assert forbidden not in h

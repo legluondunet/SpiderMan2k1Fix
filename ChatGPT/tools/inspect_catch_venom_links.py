@@ -49,6 +49,20 @@ def parse(data):
                     if all(j < NODES for j in links):
                         entry["links"] = links
                         entry["status"] = "decoded"
+        # 0x4E3650..0x4E36B8: after type6 links, align to 4,
+        # read the hash DWORD, and point to the following command.
+        # Classify only complete simple lists with verified opcodes.
+        if kind == 6 and entry["links"] is not None:
+            header = (start + 4 + 2*len(entry["links"]) + 3) & ~3
+            if end-header >= 8:
+                entry["command_hash"] = struct.unpack_from("<I", data, header)[0]
+                entry["command_offset"] = header+4
+                tail = data[header+4:end]
+                entry["command_pattern"] = {
+                    struct.pack("<HH", 10, 65535): "SendSignal",
+                    struct.pack("<HH", 11, 65535): "SendKill",
+                    struct.pack("<HHHH", 134, 1, 3, 65535): "SetInitialPulses(1);SendPulse",
+                }.get(tail, "unclassified")
         nodes.append(entry)
     return nodes
 
@@ -62,11 +76,13 @@ def report(nodes, targets=(4, 191)):
             "target_type": nodes[t]["type"],
             "eligible_for_linked_signal": nodes[t]["type"] in (1, 7),
             "incoming": [
-                {"node": n["node"], "type": n["type"], "offset": n["offset"]}
+                {k: n[k] for k in ("node", "type", "offset", "command_hash",
+                                    "command_offset", "command_pattern") if k in n}
                 for n in nodes if n["links"] is not None and t in n["links"]
             ],
         }
     return {"targets": out,
+            "note_command_patterns": "Only exact simple type6 command lists classified; never evidence of execution.",
             "counts": {s: sum(n["status"] == s for n in nodes)
                        for s in ("decoded", "malformed", "unknown_layout")},
             "note": "Structural links only; not proof of actual signal production. Direct signals and unknown layouts can be absent."}
