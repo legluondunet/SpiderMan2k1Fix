@@ -5,6 +5,13 @@
  * Native heading is (input angle + camera angle) modulo 4096.
  * Anchor only on two consecutive reference-velocity samples with
  * identical angles. Never compensate a change in the input angle. */
+/* V44: both straight-run representations actually observed in V42
+ * and V43. V43 uses X=0 rather than X=2080 on its stable run.
+ * Do not anchor during acceleration, lateral turning or vertical motion. */
+static int spider_heading_reference(uint32_t anim,const uint32_t movement[3]){
+    return anim==21u && (movement[0]==0u || movement[0]==2080u) &&
+        movement[1]==0u && movement[2]==81856u;
+}
 typedef struct SpiderHeadingAnchor {
     uint32_t primed,locked,local,camera,heading;
 } SpiderHeadingAnchor;

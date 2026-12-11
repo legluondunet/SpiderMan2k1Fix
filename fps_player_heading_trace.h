@@ -43,15 +43,16 @@ static void __attribute__((fastcall)) fps_heading_hook(void *obj,void *edx,uint3
             int continuity=fps_heading_last_call+1u==fps_player_calls &&
                 fps_heading_last_resource==resource && fps_heading_last_camera==cam &&
                 s->tick-fps_heading_last_tick<=6u;
-            int reference=s->anim==21u && s->movement[0]==2080u &&
-                s->movement[1]==0u && s->movement[2]==81856u;
+            int reference=spider_heading_reference(s->anim,s->movement);
             actual=spider_heading_step(&fps_heading_anchor,angle,local,cam_angle,
                 reference,continuity,fps_timing_heading_trial);
             ++fps_heading_reports;
-            snprintf(line,sizeof(line),"FPS-PLAYER-HEADING: flip_before=%ld call=%u tick=%u cursor=4030 requested=%u local=%u camera=%u anchor=%u locked=%u reference=%d applied=%u trial=%d changed=%d; scene-local native heading",
+            snprintf(line,sizeof(line),"FPS-PLAYER-HEADING: flip_before=%ld call=%u tick=%u cursor=4030 requested=%u local=%u camera=%u anchor=%u locked=%u reference=%d applied=%u trial=%d changed=%d movement=%ld,%ld,%ld; scene-local native heading",
                 fps_player_flip,fps_player_calls,s->tick,angle&4095u,local&4095u,
                 cam_angle&4095u,fps_heading_anchor.heading,fps_heading_anchor.locked,
-                reference,actual,fps_timing_heading_trial,actual!=(angle&4095u));
+                reference,actual,fps_timing_heading_trial,actual!=(angle&4095u),
+                (long)(int32_t)s->movement[0],(long)(int32_t)s->movement[1],
+                (long)(int32_t)s->movement[2]);
             fps_timing_log(line);
             fps_heading_last_call=fps_player_calls;fps_heading_last_tick=s->tick;
             fps_heading_last_resource=resource;fps_heading_last_camera=cam;

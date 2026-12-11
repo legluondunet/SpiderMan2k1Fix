@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=43' in h
+    assert 'trace_version=44' in h
 
 
 
@@ -634,7 +634,10 @@ def test_v43_heading_experiment_is_opt_in_and_scene_local():
     assert "fps_timing_sig(site-16u,ctx,sizeof(ctx))" in h
     assert "fps_timing_sig(0x4c6970u,entry,sizeof(entry))" in h
     assert "b.cursor==4030u" in p and "b.arg[0]==9u" in p
-    assert "s->movement[0]==2080u" in h and "s->movement[2]==81856u" in h
+    model=(ROOT/"player_heading_model.h").read_text()
+    assert "spider_heading_reference(s->anim,s->movement)" in h
+    assert "(movement[0]==0u || movement[0]==2080u)" in model
+    assert "movement[1]==0u && movement[2]==81856u" in model
     assert "fps_heading_last_call+1u==fps_player_calls" in h
     assert "cam+0x23au" in h and "vt==0x53b4bcu" in h
     assert 'GetPrivateProfileIntA("Debug","CatchVenomHeadingTrial",0,escape_ini)==1' in core

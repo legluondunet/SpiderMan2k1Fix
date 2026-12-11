@@ -1699,3 +1699,39 @@ narrow diagnostic trial, not a validated general correction.
 If it does not activate or the route still diverges, retain
 original behavior and review evidence rather than widening
 the patch. No new save-state restoration; PR195 remains draft.
+
+
+## V43 field trial and V44 activation correction
+
+Maintainer log SpiderMan2k1Fix(20261211-131730).log, build
+b799c1a, trace43, limiter30, CatchVenomHeadingTrial enabled.
+Authenticated heading CALL installed; 61 heading reports,
+all reference=0, locked=0, changed=0. Thus the intervention
+never executed; unchanged visual outcome is not evidence
+against a constant-heading intervention.
+
+V43 stable running movement (0,0,81856), animation21, differs
+from the V42 observed (2080,0,81856). The exact X=2080
+requirement rejected all V43 samples. At flip4258 tick14271,
+local=1024, camera=1029, requested=2053. At flip4259
+tick14272 camera=1295 requested=2319, then at flip4276
+tick14307 camera=2424 requested=3448; local remains1024.
+Requested turn totals1395/4096 of a revolution (~122.6 deg).
+The actual native argument confirms camera-relative steering
+during the deviation. It does not yet prove the trial fixes
+the entire chase. V43 again reaches anim227 frame1 and
+zero movement, at seq128 tick14331, followed by context release seq178 tick14431.
+The 178 motion samples include the same scripted interval.
+
+V44 accepts either observed stable X component, 0 or2080,
+with exact Y=0, Z=81856, anim21; two consecutive identical
+heading observations still required. All scene/ABI/continuity
+guards unchanged, trial remains default OFF, no additional
+INI setting. Logs reference velocity alongside actual
+heading. Synthetic regression replays the V43 anchor values,
+camera change, disabled mode and reset; also refuses
+acceleration, lateral or vertical movement. This corrects
+activation, not a proven gameplay fix. No other change to
+physics, timing, camera, collisions or live restore.
+V43 CI passed 48786203499 and48786203504. V44 requires
+CI and one field test using the same existing option.

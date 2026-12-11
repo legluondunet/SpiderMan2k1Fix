@@ -1168,5 +1168,25 @@ int main(void){
         assert(spider_heading_step(&a,6,4090,12,0,1,1)==4);
         assert(spider_heading_step(&a,6,4090,12,0,0,1)==6 && !a.locked);
     }
+    {
+        /* Reproduce V43's previously rejected stable samples and
+         * first camera rotation; no actual runtime success implied. */
+        SpiderHeadingAnchor a={0};
+        uint32_t motion[3]={0,0,81856};
+        assert(spider_heading_reference(21,motion));
+        assert(spider_heading_step(&a,2053,1024,1029,
+            spider_heading_reference(21,motion),0,1)==2053);
+        assert(spider_heading_step(&a,2053,1024,1029,
+            spider_heading_reference(21,motion),1,1)==2053 && a.locked);
+        assert(spider_heading_step(&a,2319,1024,1295,1,1,1)==2053);
+        assert(spider_heading_step(&a,3448,1024,2424,0,1,1)==2053);
+        assert(spider_heading_step(&a,3448,1024,2424,0,1,0)==3448);
+        motion[0]=2080;assert(spider_heading_reference(21,motion));
+        motion[0]=8352;assert(!spider_heading_reference(21,motion));
+        motion[0]=0;motion[2]=15328;assert(!spider_heading_reference(21,motion));
+        motion[2]=81856;motion[1]=1;assert(!spider_heading_reference(21,motion));
+        motion[1]=0;assert(!spider_heading_reference(1,motion));
+        assert(spider_heading_step(&a,3448,1024,2424,0,0,1)==3448 && !a.locked);
+    }
     return 0;
 }
