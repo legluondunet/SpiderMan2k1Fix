@@ -110,6 +110,7 @@ def analyze(lines, mode):
             if flips != sorted(flips):
                 errors.append(f'epoch {epoch}: out-of-order activation flips')
             nodes.append(dict(node=node, original=duration, count=len(flips),
+                              activation_flips=flips,
                               activation_intervals_flips=[b-a for a,b in zip(flips, flips[1:])]))
         model = [wait_plan(r['original']) for r in rows]
         epochs.append(dict(epoch=epoch, summary=summary, detail_count=len(rows), nodes=nodes,
