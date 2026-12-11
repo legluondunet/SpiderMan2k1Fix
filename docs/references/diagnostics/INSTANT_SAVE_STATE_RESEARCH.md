@@ -1838,3 +1838,65 @@ window shot and variation between jump/landing states,
 without requesting another identical run. Ground/air
 heading counters and release milestone comparisons added
 to offline comparator (V42-V45), no runtime changes.
+
+
+## V45 follow-up: reproducible relative timing mismatch before final run
+
+All eight existing V41-V45 motion/script logs with an unambiguous
+4022->4030 player dispatch were compared offline. No new runtime
+changes and no new field test requested. Native ticks nominally
+60 Hz; align to the player's 4022->4030 dispatch rather than
+absolute flip or clock. Signal observation is consumption of
+node4 opcode15 (cursor2158, op15->0, event1->0, enabled0->1).
+It is not the time or identity of the signal producer.
+
+| log time | FPS | signal rel | player 4004->4016 rel | signal minus player wait end | node191 7626->7632 rel | node191 7632->7638 rel |
+|---|---:|---:|---:|---:|---:|---:|
+| 103544 | 30 | -398 | -276 | -122 | -134 | -34 |
+| 115035 | 30 | -388 | -276 | -112 | -127 | -26 |
+| 120448 | 20 | -280 | -288 | +8 | -7 | +93 |
+| 123828 | 30 | -394 | -276 | -118 | -132 | -32 |
+| 124454 | 20 | -285 | -288 | +3 | -12 | +90 |
+| 131730 | 30 | -393 | -276 | -117 | -132 | -31 |
+| 133248 | 30 | -397 | -277 | -120 | -135 | -35 |
+| 134914 | 30 | -395 | -278 | -117 | -134 | -33 |
+
+V42 20FPS: player delay400 dispatch begins at tick18925
+(3996->4004) and ends19327, observed duration402; node4
+consumes signal19330, just three ticks later. V45 30FPS:
+same player gate starts8514 ends8915, duration401; node4
+consumes signal8798, 117 ticks before end. The player's
+400-tick gate is consistent, not ~120 ticks too slow.
+At node191 dispatch7626->7632, both 20FPS logs observe
+event0->0, opcode0->15 and enabled1->0; then one observed
+interpreter call later opcode15 completes on event1->0.
+All six 30FPS logs instead observe event1->0, opcode0->0,
+enabled1->1: the signal is already present and the wait
+is consumed during dispatch. The subsequent delay100
+still behaves normally. The difference is already present
+at node4 and propagates through node191; it is not explained
+by the two-tick/three-tick quantization of the final run.
+The V45 heading intervention compensates a consequence,
+without removing this earlier relative phase offset.
+Do not globally change clocks, insert a guessed delay,
+or change opcode15 completion semantics.
+
+Rechecked native signal broadcast routine 0x4DFFE0:
+target node index +DE, event bit0 +44 on the baddy list
+and two other lists; individual sender provenance still
+unknown, including inlined broadcast paths. Next useful
+evidence is the actual TRG node/command point that sends
+the final signal to node4, with source timing/condition;
+a later targeted observation may be needed. Existing
+logs do not contain the producer identity, camera script
+cursor, or enough data to establish why the signal is early.
+No claim of a universal 2s error, only this reproduction.
+
+Added standalone compare_catch_venom_sync.py with exact
+milestone matching, original log line numbers, signed
+modular relative ticks and duplicate/missing/invalid
+sample refusal. Synthetic regression cases cover both
+observed timing classes and counter wrap. V45 runtime
+preserved as playable experimental baseline. CI for the
+previous offline comparison commit passed (48796604632,
+48796604549). New tool CI still to verify.
