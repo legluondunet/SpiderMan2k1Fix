@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=48' in h
+    assert 'trace_version=49' in h
 
 
 
@@ -713,4 +713,27 @@ def test_v48_trigger_wait_uses_existing_body_timing_observer():
     assert "fps_trigger_wait_u32(body+0x24cu)" in h
     assert "before native class update" in h
     for forbidden in ("VirtualProtect(", "WriteProcessMemory(", "Sleep(", "fps_obj_original("):
+        assert forbidden not in h
+
+
+def test_v49_common_update_queue_and_render_census():
+    h=(ROOT/"fps_logic_loop_trace.h").read_text()
+    timing=(ROOT/"fps_timing_trace.h").read_text()
+    for addr in ("0x455a8bu","0x45551du","0x455aa1u","0x455400u",
+                 "0x4de7f0u","0x4555a0u"):
+        assert addr in h
+    assert "fps_logic_onflip(now.context==0x12u && now.resource" in timing
+    assert "l5a1_t" not in h
+    assert "fps_timing_sig(sites[i]-16u,ctx[i],sizeof(ctx[i]))" in h
+    assert "fps_timing_sig(entries[i],entry[i],sizeof(entry[i]))" in h
+    assert "memcpy((void*)sites[i],ctx[i]+16,5)" in h
+    assert "records[32]" in h and "i<16u" in h
+    assert "records[2u*i+1u]" in h
+    assert "a.frame-fps_logic_prev.frame!=1u || delta>6u" in h
+    assert "a.resource!=fps_logic_prev.resource" in h
+    assert "fps_logic_windows<FPS_LOGIC_MAX_WINDOWS" in h
+    assert "w->ticks/2u" in h and "w->ticks/3u" in h
+    assert h.count("fps_logic_queue_original();")==1
+    assert h.count("fps_logic_render_original();")==1
+    for forbidden in ("WriteProcessMemory(", "Sleep(", "SpiderFrameLimiter_"):
         assert forbidden not in h

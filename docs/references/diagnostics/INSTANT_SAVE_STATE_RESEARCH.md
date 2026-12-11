@@ -2295,3 +2295,54 @@ documented reference for intended logical cadence, and
 validate the safe shared scheduling boundary; no
 scene-specific workaround added. V48 remains first
 playable baseline, existing heading trial unchanged.
+
+
+## V49: common native loop census, not a level workaround
+
+Both CI workflows for fe38def passed (48817849926 and
+48817849933). Original executable rehashed to recorded
+SHA256; authenticated all three CALL contexts and target
+entries directly from PE section mapping. Original TRG
+contains 91 type1/class203 nodes, 77 ending in 4280,
+positive duration,4100; a suffix is not proof of pure
+timer semantics. The other 14 have different endings.
+Even class203 native update has non-timer behavior
+after 4079B6, including proximity and frame-modulo
+effects at4079C1..407A32, so do not throttle the whole
+class or run it repeatedly as a timer-only handler.
+The original main loop waits at most one first-clock
+tick if no advancement, not a proven fixed 20Hz policy.
+
+V49 observes common native update455A8B->455400,
+pending queue45551D->4DE7F0, and camera/render
+455AA1->4555A0. All three are no-argument CALL sites;
+original call runs once on every path, return value
+not consumed. Preflight all original 32-byte contexts
+and 16-byte entries before patching; same code page,
+all rollback on failed cache flush. Coexists with
+V47 internal queue command observer at4DE806.
+Global FPSTimingTrace diagnostic, same game thread,
+world/foreground/no gate; no level name or actor IDs.
+Read native mode/resource/frame/tick; first update
+establishes baseline, contiguous windows count 120
+intervals. Discard on resource change, nonconsecutive
+native frame, tick gap>6, gate or eligibility failure.
+128 full reports max, no busy-wait or clock writes.
+Counts common update calls, queue drain calls and
+camera/render calls, frame-counter discrepancies,
+pre/post occupied queue slots and holes, native
+tick delta histogram; hypothetical 2/3-tick cadence
+counts and remainders per window (not scheduler steps
+executed). Queue contents not exported and pointers
+not followed; count before/after cannot prove exact
+number of executed commands or enqueue producers.
+Observe only these three call sites, not every possible
+route into native functions. No correction applied.
+
+Purpose: verify shared loop timing on ordinary levels
+and not only Catch Venom; compare native update/queue
+cadence to render and independent reference time.
+Existing scene-specific heading trial unchanged, keep
+V48 playable baseline. V49 schema supported by
+existing motion/sync comparators. New CI pending.
+No selected 20Hz policy and no per-level delay patch.
