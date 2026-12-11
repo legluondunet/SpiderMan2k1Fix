@@ -100,6 +100,31 @@ static void spider_signal_sources(const uint8_t *resource,const SpiderVenomResou
     }
 }
 
+/* V46: validate a detached, exact-length copy of the relocated TRG.
+ * Unlike the save-state view this does not authenticate allocator
+ * ownership. No live pointer dereference; publish only on success. */
+static int spider_signal_relocated_view(const uint8_t *resource,uint32_t bytes,
+    uint32_t base,SpiderVenomResourceView *out){
+    SpiderVenomResourceView v={0};
+    uint32_t i,p,offset;
+    if(bytes!=SPIDER_STATE_VENOM_TRG_BYTES || !base ||
+       base>0xffffffffu-bytes || (base&1u) ||
+       spider_state_le32(resource)!=0x4752545fu ||
+       spider_state_le32(resource+4u)!=0x10002u ||
+       spider_state_le32(resource+8u)!=SPIDER_PHASE_NODES)return 0;
+    for(i=0;i<SPIDER_PHASE_NODES;++i){
+        p=spider_state_le32(resource+12u+4u*i);
+        if(p<base)return 0;
+        offset=p-base;
+        if(offset<SPIDER_PHASE_TABLE_END || (offset&1u) ||
+           offset>bytes-2u || (i && offset<=v.offsets[i-1u]))return 0;
+        v.offsets[i]=offset;
+    }
+    if(spider_animation_word(resource+v.offsets[SPIDER_PHASE_NODES-1u])!=255u)return 0;
+    *out=v;
+    return 1;
+}
+
 typedef struct SpiderVenomOp15Observation {
     SpiderVenomPhase phase;
     SpiderStateAnimation animation;

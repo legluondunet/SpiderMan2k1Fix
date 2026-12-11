@@ -116,6 +116,51 @@ static void fps_venom_player_line(unsigned id,long flip,uint32_t resource){
         (unsigned)body[0x1b4u],(unsigned)body[0x1a4u],spider_state_le32(body+0x1a8u));
     fps_timing_log(line);
 }
+/* One bounded structural report per resource/context, not a sender
+ * trace. Copy twice to refuse unstable data. No F3/F4 capture or
+ * full arena copy required, no calls into the native trigger engine. */
+static unsigned fps_venom_link_attempts;
+static uint32_t fps_venom_link_resource;
+static int fps_venom_links_done;
+static void fps_venom_signal_links(uint32_t resource){
+    static BYTE copy[SPIDER_STATE_VENOM_TRG_BYTES],again[SPIDER_STATE_VENOM_TRG_BYTES];
+    uint32_t bounds[4],trg[3],check[3],targets[2]={4u,191u},i,j;
+    SpiderVenomResourceView view;
+    SpiderSignalReport r;
+    char line[384];
+    if(fps_venom_link_resource!=resource){
+        fps_venom_link_resource=resource;fps_venom_links_done=0;
+    }
+    if(fps_venom_links_done || fps_venom_link_attempts>=4u)return;
+    ++fps_venom_link_attempts;fps_venom_links_done=1;
+    if(!fps_timing_read(0x60d214u,bounds,sizeof(bounds)) ||
+       bounds[2]>=bounds[3] || resource<bounds[2] || resource>=bounds[3] ||
+       bounds[3]-resource<sizeof(copy) ||
+       !fps_timing_read(0x6b4668u,trg,sizeof(trg)) ||
+       trg[0]!=resource || trg[1]!=resource+12u || trg[2]!=SPIDER_PHASE_NODES ||
+       !fps_timing_read(resource,copy,sizeof(copy)) ||
+       !fps_timing_read(resource,again,sizeof(again)) ||
+       memcmp(copy,again,sizeof(copy)) ||
+       !fps_timing_read(0x6b4668u,check,sizeof(check)) ||
+       memcmp(trg,check,sizeof(trg)) ||
+       !spider_signal_relocated_view(copy,sizeof(copy),resource,&view)){
+        fps_timing_log("FPS-VENOM-SIGNAL-LINKS: resource copy/structure refused");
+        return;
+    }
+    for(i=0;i<2u;++i){
+        spider_signal_sources(copy,&view,targets[i],&r);
+        snprintf(line,sizeof(line),"FPS-VENOM-SIGNAL-LINKS: flip_before=%ld target=%u type=%u eligible=%u valid=%u decoded=%u malformed=%u unknown=%u incoming=%u; structural candidates only",
+            fps_venom_flip,r.node,r.node_type,r.eligible,r.valid,r.decoded,r.malformed,r.unknown,r.incoming);
+        fps_timing_log(line);
+        for(j=0;j<r.incoming && j<SPIDER_SIGNAL_SOURCE_MAX;++j){
+            uint32_t n=r.sources[j],off=view.offsets[n];
+            snprintf(line,sizeof(line),"FPS-VENOM-SIGNAL-CANDIDATE: target=%u source=%u type=%u offset=%u; link is not proof of signal production",
+                targets[i],n,spider_animation_word(copy+off),off);
+            fps_timing_log(line);
+        }
+    }
+}
+
 static void __attribute__((fastcall)) fps_venom_hook(void *obj,void *edx){
     FPSVenomSample a={0},b={0};
     int watch=fps_timing_enabled && fps_venom_active && !fps_venom_busy &&
@@ -127,6 +172,8 @@ static void __attribute__((fastcall)) fps_venom_hook(void *obj,void *edx){
     if(watch){
         fps_venom_busy=1;++fps_venom_calls;
         before_ok=fps_venom_sample((uintptr_t)obj,&a);
+        if(before_ok && (a.node==4u || a.node==191u))
+            fps_venom_signal_links(a.resource);
     }
     fps_venom_original(obj,edx);
     if(!watch)return;
@@ -213,6 +260,7 @@ static void fps_venom_onflip(long flip,int eligible){
     fps_venom_active=0;fps_venom_flip=flip;
     if(!eligible || !fps_venom_gate_context)
         memset(&fps_venom_gates,0,sizeof(fps_venom_gates));
+    if(!eligible)fps_venom_links_done=0;
     fps_venom_gate_context=eligible;
     if(eligible && fps_venom_reports<FPS_VENOM_REPORT_MAX &&
        fps_venom_calls<FPS_VENOM_CALL_MAX && fps_venom_install())fps_venom_active=1;

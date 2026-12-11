@@ -1207,5 +1207,34 @@ int main(void){
         a.locked=0;
         assert(spider_heading_air(&a,3523,1024,2499,1,1)==3523);
     }
+    {
+        uint8_t resource[SPIDER_STATE_VENOM_TRG_BYTES]={0};
+        SpiderVenomResourceView v={0},unchanged;
+        SpiderSignalReport r;
+        uint32_t base=0x10000000u,i,off;
+        /* Construct exact relocated table, then verify shared link decoder. */
+        resource[0]='_';resource[1]='T';resource[2]='R';resource[3]='G';
+        resource[4]=2;resource[6]=1;resource[8]=88;resource[9]=1;
+        for(i=0;i<SPIDER_PHASE_NODES;++i){
+            uint32_t p=base+SPIDER_PHASE_TABLE_END+16u*i;
+            off=12u+4u*i;
+            resource[off]=(uint8_t)p;resource[off+1]=(uint8_t)(p>>8);
+            resource[off+2]=(uint8_t)(p>>16);resource[off+3]=(uint8_t)(p>>24);
+        }
+        resource[SPIDER_PHASE_TABLE_END+16u*(SPIDER_PHASE_NODES-1u)]=255;
+        resource[SPIDER_PHASE_TABLE_END+16u*4u]=1;
+        off=SPIDER_PHASE_TABLE_END+16u*8u;
+        resource[off]=6;resource[off+2]=1;resource[off+4]=4;
+        assert(spider_signal_relocated_view(resource,sizeof(resource),base,&v));
+        spider_signal_sources(resource,&v,4,&r);
+        assert(r.valid && r.eligible && r.incoming==1 && r.sources[0]==8);
+        unchanged=v;
+        assert(!spider_signal_relocated_view(resource,sizeof(resource)-1u,base,&v));
+        assert(!spider_signal_relocated_view(resource,sizeof(resource),0xfffffff0u,&v));
+        assert(!spider_signal_relocated_view(resource,sizeof(resource),base+1u,&v));
+        memcpy(resource+16u,resource+12u,4u);
+        assert(!spider_signal_relocated_view(resource,sizeof(resource),base,&v));
+        assert(!memcmp(&v,&unchanged,sizeof(v)));
+    }
     return 0;
 }

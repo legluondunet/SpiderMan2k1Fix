@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=45' in h
+    assert 'trace_version=46' in h
 
 
 
@@ -664,3 +664,21 @@ def test_v45_air_trial_is_paired_and_carries_only_existing_anchor():
     assert "memcpy((void*)facing,face_ctx+16,5)" in h
     assert "memcpy((void*)vector,vec_ctx+16,8)" in h
     assert "fps_timing_heading_trial=0;" in ground
+
+
+
+def test_v46_signal_links_are_bounded_structural_observation():
+    h=(ROOT/"fps_venom_script_trace.h").read_text()
+    p=(ROOT/"savestate_venom_plan.h").read_text()
+    fn=h.split("static void fps_venom_signal_links(",1)[1].split("static void __attribute__((fastcall)) fps_venom_hook",1)[0]
+    assert "fps_venom_link_attempts>=4u" in fn
+    assert "memcmp(copy,again,sizeof(copy))" in fn
+    assert "memcmp(trg,check,sizeof(trg))" in fn
+    assert "spider_signal_relocated_view(copy,sizeof(copy),resource,&view)" in fn
+    assert "targets[2]={4u,191u}" in fn
+    assert "j<SPIDER_SIGNAL_SOURCE_MAX" in fn
+    assert "link is not proof of signal production" in fn
+    assert "offset<=v.offsets[i-1u]" in p
+    assert h.count("fps_venom_original(obj,edx);")==1
+    for forbidden in ("VirtualProtect(", "WriteProcessMemory(", "fps_venom_original(", "Sleep("):
+        assert forbidden not in fn

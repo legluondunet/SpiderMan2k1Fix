@@ -1900,3 +1900,42 @@ observed timing classes and counter wrap. V45 runtime
 preserved as playable experimental baseline. CI for the
 previous offline comparison commit passed (48796604632,
 48796604549). New tool CI still to verify.
+
+
+## V46: bounded incoming-link reconnaissance, V45 runtime trial preserved
+
+Previous synchronization tool CI passed (48797412705 and
+48797413194). Rehashed supplied PE (SHA256
+0a11a49f3f63d4bb15650f322d654553fc47234b01885b852a058ff074689dea).
+Native inlined linked signal path 0x4E1C11..0x4E1D71
+uses the source node index at EBP+0xC to resolve the
+link list, then ORs bit0 at the matching target body +44
+at 0x4E1D18, 0x4E1D39, 0x4E1D5A. This is a separate
+path from the previously described 0x4DFFE0 helper.
+A link may be used for other trigger operations. Do not
+infer which sender executed from the link table.
+
+V46 uses the existing CVenom interpreter observer, no
+additional native hook, to collect a bounded structural
+incoming-link inventory for target nodes4 and191 at the
+first valid observation. It validates heap-range and
+resource globals, copies exactly 13434 bytes twice,
+compares copies and resource globals, validates magic,
+version, node count, all 344 monotonically increasing
+relocated offsets and end marker, then reuses V37's
+bounded link decoder. Logs counts and up to eight
+candidate source indices/types/offsets per target;
+maximum four copy attempts per process, no live
+actor-field or TRG writes, no exported game resource.
+A copy is not allocator ownership authentication or a
+complete native sender trace. Unknown/malformed types
+reported; direct signal opcodes need not use links.
+The source file itself was not available in this session;
+therefore actual source indices remain unknown until
+field observation or access to the TRG. Existing V45
+heading, physics and frame limiter unchanged. Tests
+exercise a synthetic relocated table, valid incoming
+link, malformed length, overflow, unaligned base,
+duplicate offset and unchanged output on refusal.
+New version46 only changes diagnostics; no new test
+requested before CI. PR195 remains draft.
