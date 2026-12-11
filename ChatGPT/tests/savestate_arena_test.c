@@ -1116,5 +1116,40 @@ int main(void){
         assert(!spider_player_wait_step(0,7,&w));
         assert(!memcmp(&w,&unchanged,sizeof(w)));
     }
+    {
+        uint32_t args[4]={0},pos[3]={0};
+        SpiderPlayerDistance d,unchanged;
+        SpiderPlayerRouteRun run={0};
+        args[0]=63u*4096;args[1]=0;pos[1]=5000u*4096;
+        assert(spider_player_distance(2,args,pos,&d) && d.inside && d.squared==3969);
+        args[0]=64u*4096;
+        assert(spider_player_distance(2,args,pos,&d) && !d.inside && d.squared==4096);
+        pos[0]=1; /* +63.999 floors to +63 */
+        assert(spider_player_distance(2,args,pos,&d) && d.inside && d.squared==3969);
+        args[0]=0;pos[0]=63u*4096+1; /* -63.0002 floors to -64 */
+        assert(spider_player_distance(2,args,pos,&d) && !d.inside && d.squared==4096);
+        pos[0]=pos[1]=pos[2]=0;
+        args[0]=3u*4096;args[1]=4u*4096;args[2]=12u*4096;
+        assert(spider_player_distance(2,args,pos,&d) && d.squared==25);
+        assert(spider_player_distance(5,args,pos,&d) && d.squared==169);
+        unchanged=d;args[0]=0x7fffffffu;
+        assert(!spider_player_distance(5,args,pos,&d));
+        pos[0]=0x80000000u;
+        assert(!spider_player_distance(2,args,pos,&d));
+        assert(!spider_player_distance(9,args,pos,&d));
+        assert(!memcmp(&d,&unchanged,sizeof(d)));
+        d.squared=20000;d.inside=0;
+        assert(!spider_player_route_observe(&run,0,&d));
+        d.squared=5000;
+        assert(!spider_player_route_observe(&run,1,&d));
+        d.squared=5100;
+        assert(spider_player_route_observe(&run,1,&d) && run.min_sq==5000);
+        d.squared=5200;
+        assert(!spider_player_route_observe(&run,1,&d) && run.retreat_seen);
+        d.squared=4000;d.inside=1;
+        assert(!spider_player_route_observe(&run,0,&d) && run.count==1 && run.inside_seen);
+        d.squared=6000;d.inside=0;
+        assert(!spider_player_route_observe(&run,1,&d) && !run.retreat_seen);
+    }
     return 0;
 }

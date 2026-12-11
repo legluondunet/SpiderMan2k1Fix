@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=40' in h
+    assert 'trace_version=41' in h
 
 
 
@@ -594,3 +594,16 @@ def test_v40_player_cutscene_observer_is_independent_and_bounded():
     assert "memcpy((void*)site,context+16,5)" in h
     for forbidden in ("WriteProcessMemory(", "SpiderFrameLimiter_", "Sleep("):
         assert forbidden not in h
+
+
+def test_v41_distance_is_a_bounded_private_numeric_observation():
+    h=(ROOT/"fps_player_script_trace.h").read_text()
+    p=(ROOT/"player_script_model.h").read_text()
+    assert "d=spider_player_signed32(target)-spider_player_signed32(pos[i]);" in p
+    assert "q=d>=0?d/4096:-((-d+4095)/4096);" in p
+    assert "if(sum>0x7fffffffu)return 0;" in p
+    assert "r.inside=r.squared<4096u;" in p
+    assert "a.tick-fps_player_previous_route.tick<=6u" in h
+    assert "if(!eligible)fps_player_reset_route();" in h
+    assert "FPS-PLAYER-DISTANCE:" in h and "numeric continuity only" in h
+    assert h.count("fps_player_original(obj,edx);")==1

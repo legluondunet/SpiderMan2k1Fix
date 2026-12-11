@@ -1277,3 +1277,38 @@ no gameplay fix or live restoration. Hook overhead and actual
 player target/cursor sequence require one consolidated field
 test. Portable tests cover countdown exact-zero, negative
 expiration, delta bounds and command sizes. No new INI key.
+
+
+## V41: authenticated player arrival distance and near-target retreat
+
+V40 both CI runs passed (48717871272, 48717871270).
+Original uploaded PE independently rehashed and disassembled.
+Opcode2 handler 0x4BCFB8 passes target then player to 0x4E61A0;
+opcode5 0x4BD0FD similarly calls 0x4E6150. Both subtract target
+minus player, arithmetic-shift signed differences by 12, sum
+squares (XZ or XYZ), call 0x46D430. For nonnegative signed sums
+this calls sqrt (0x529A44, FSQRT at 0x529A6C) and converts to
+integer with truncation (0x529C7C sets x87 rounding toward zero).
+Arrival branches compare integer result <64 (0x4BCFDF/0x4BD12E).
+Thus squared distance <4096 is equivalent for nonoverflowing
+inputs. Private model preserves subtraction direction and negative
+fraction rounding; rejects signed subtraction/squared-sum overflow
+rather than reproducing the native exceptional handling.
+
+V41 uses existing player samples only: no additional live memory
+reads or hooks. Log squared distance and arrival condition at report
+points, plus minimum across consecutive samples of the same numeric
+route (resource, valid cursor, opcode, args, context, bounded tick
+difference). Reset on ineligible context, refused sample or changed
+route. Emit an extra report on first inside sample, route ending or
+first retreat after approaching within 128 units without entering
+the 64-unit radius. This 128-unit observation threshold is diagnostic,
+not a native gameplay constant; a retreat is not evidence of collision
+or an actual crossing. Equal numeric route does not prove command or
+actor lifetime. V40 queue-head-only restriction remains, so movement
+behind other commands is not fully observed.
+
+Portable tests exercise 63/64 boundary, negative fractional
+asymmetry, XZ/XYZ mapping, overflow refusal, minimum/reset/retreat.
+No native data mutation, FPS change, live restoration, or bug fix.
+Next: a consolidated 30 FPS run before further hooks or simulations.

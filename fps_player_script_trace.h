@@ -19,6 +19,21 @@ static int fps_player_attempted,fps_player_installed,fps_player_active,fps_playe
 static DWORD fps_player_thread;
 static unsigned fps_player_calls,fps_player_reports;
 static long fps_player_flip;
+static FPSPlayerScriptSample fps_player_previous_route;
+static SpiderPlayerRouteRun fps_player_route_run;
+static unsigned fps_player_previous_call;
+static int fps_player_previous_valid;
+static int fps_player_same_route(const FPSPlayerScriptSample *a,
+    const FPSPlayerScriptSample *b){
+    return a->queue_valid && b->queue_valid && a->cursor_valid && b->cursor_valid &&
+        a->context && a->context==b->context && !a->skip && !b->skip &&
+        a->resource==b->resource && a->cursor==b->cursor && a->op==b->op &&
+        a->words==b->words && !memcmp(a->arg,b->arg,sizeof(a->arg));
+}
+static void fps_player_reset_route(void){
+    fps_player_previous_valid=0;
+    memset(&fps_player_route_run,0,sizeof(fps_player_route_run));
+}
 
 static int fps_player_sample(uintptr_t actor,FPSPlayerScriptSample *out){
     FPSPlayerScriptSample s={0};
@@ -87,7 +102,9 @@ static void __attribute__((fastcall)) fps_player_hook(void *obj,void *edx){
     int watch=fps_timing_enabled && fps_player_active && !fps_player_busy &&
         GetCurrentThreadId()==fps_player_thread &&
         fps_player_reports<FPS_PLAYER_REPORT_MAX && fps_player_calls<FPS_PLAYER_CALL_MAX;
-    int before_ok=0,after_ok,gate_ok,wait_ok;
+    SpiderPlayerDistance dist={0},after_dist={0};
+    int before_ok=0,after_ok,gate_ok,wait_ok,dist_ok=0,after_dist_ok=0,retreat=0;
+    int same_route=0,continuous=0,entered=0;
     char line[640];
     if(watch){
         fps_player_busy=1;++fps_player_calls;
@@ -101,7 +118,20 @@ static void __attribute__((fastcall)) fps_player_hook(void *obj,void *edx){
             spider_venom_delay_gate(a.elapsed,a.delta,a.delay,&gate);
         wait_ok=after_ok && a.queue_valid && a.op==9u && !a.skip &&
             spider_player_wait_step(a.arg[0],a.delta,&wait);
-        if(!after_ok || fps_player_calls==1u || a.context!=b.context ||
+        dist_ok=a.queue_valid && a.context && !a.skip &&
+            spider_player_distance(a.op,a.arg,a.pos,&dist);
+        if(dist_ok){
+            continuous=fps_player_previous_valid &&
+                fps_player_previous_call+1u==fps_player_calls &&
+                a.tick-fps_player_previous_route.tick<=6u &&
+                fps_player_same_route(&fps_player_previous_route,&a);
+            entered=dist.inside && (!continuous || !fps_player_route_run.inside_seen);
+            retreat=spider_player_route_observe(&fps_player_route_run,continuous,&dist);
+            same_route=after_ok && fps_player_same_route(&a,&b);
+            after_dist_ok=same_route && spider_player_distance(b.op,b.arg,b.pos,&after_dist);
+        }else fps_player_reset_route();
+        if(!after_ok || entered || retreat || (dist_ok && !same_route) ||
+           fps_player_calls==1u || a.context!=b.context ||
            a.enabled!=b.enabled || a.cursor_valid!=b.cursor_valid || a.cursor!=b.cursor ||
            a.queue_present!=b.queue_present || a.op!=b.op || a.event!=b.event ||
            a.anim!=b.anim || a.done!=b.done || fps_player_calls%30u==0u){
@@ -119,13 +149,26 @@ static void __attribute__((fastcall)) fps_player_hook(void *obj,void *edx){
                 a.input_x,a.input_y,b.input_x,b.input_y,gate_ok,a.delay,a.next_opcode,
                 gate.elapsed,gate.ready,gate.overshoot,wait_ok,wait.complete,wait.next);
             fps_timing_log(line);
+            if(dist_ok){
+                snprintf(line,sizeof(line),"FPS-PLAYER-DISTANCE: id=%u flip_before=%ld op=%u sq=%u inside=%u min_sq=%u samples=%u retreat=%d same_route=%d after_valid=%d after_sq=%u after_inside=%u; numeric continuity only, threshold_sq=4096",
+                    fps_player_reports,fps_player_flip,a.op,dist.squared,dist.inside,
+                    fps_player_route_run.min_sq,fps_player_route_run.count,retreat,
+                    same_route,after_dist_ok,after_dist.squared,after_dist.inside);
+                fps_timing_log(line);
+            }
         }
+        if(dist_ok && same_route && after_dist_ok){
+            fps_player_previous_route=b;
+            fps_player_previous_call=fps_player_calls;
+            fps_player_previous_valid=1;
+        }else fps_player_reset_route();
     }else if(fps_player_calls==1u || fps_player_calls%120u==0u){
         ++fps_player_reports;
         snprintf(line,sizeof(line),"FPS-PLAYER-SCRIPT: id=%u flip_before=%ld call=%u sample refused; original call preserved",
             fps_player_reports,fps_player_flip,fps_player_calls);
         fps_timing_log(line);
     }
+    if(!before_ok)fps_player_reset_route();
     fps_player_busy=0;
 }
 static int fps_player_install(void){
@@ -163,6 +206,7 @@ done:
 }
 static void fps_player_onflip(long flip,int eligible){
     fps_player_active=0;fps_player_flip=flip;
+    if(!eligible)fps_player_reset_route();
     if(eligible && fps_player_reports<FPS_PLAYER_REPORT_MAX &&
        fps_player_calls<FPS_PLAYER_CALL_MAX && fps_player_install())fps_player_active=1;
 }
