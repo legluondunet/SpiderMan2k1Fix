@@ -583,7 +583,25 @@ int main(void){
             assert(ir.compared && ir.cross_role==2 && ir.effects_retained==1);
         }
         assert(s.points[0][0]==123 && s.strip[1][0]==456);
-        assert(spider_venom_helper_preview(&m,old,32768,100,200,&r)==SPIDER_HELPER_OK && r.stamp_preview);
+        assert(spider_venom_helper_preview(&m,old,32768,100,200,&r,0)==SPIDER_HELPER_OK && r.stamp_preview);
+        {
+            SpiderVenomHelperState validated,unchanged;
+            SpiderGeometryReport a,b;
+            SpiderSegmentPreview x,y;
+            SpiderVenomSegment segments[SPIDER_VENOM_WEB_MAX];
+            assert(spider_venom_helper_preview(&m,old,32768,100,200,&r,&validated)==SPIDER_HELPER_OK);
+            assert(!memcmp(&validated,&s,sizeof(s)));
+            assert(spider_geometry_roundtrip(&validated,200,&a));
+            assert(spider_geometry_preview(&m,old,32768,100,200,&b));
+            assert(!memcmp(&a,&b,sizeof(a)));
+            assert(spider_segments_build(&validated,100,200,segments,&x));
+            assert(spider_segments_preview(&m,old,32768,100,200,&y));
+            assert(!memcmp(&x,&y,sizeof(x)));
+            memcpy(&unchanged,&validated,sizeof(unchanged));
+            memcpy(now,old,sizeof(now));put(now,ptr[9],0);
+            assert(spider_venom_helper_preview(&m,now,32768,100,200,&r,&validated)==SPIDER_HELPER_GRAPH);
+            assert(!memcmp(&validated,&unchanged,sizeof(validated)));
+        }
         {
             SpiderGeometryReport gr;
             SpiderActorPreflight ar;
@@ -597,17 +615,17 @@ int main(void){
             assert(ar.identity_changed==4);
         }
         memcpy(now,old,sizeof(now));put(now,ptr[3]+0x7c,80);
-        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r)==SPIDER_HELPER_CLOCK);
+        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r,0)==SPIDER_HELPER_CLOCK);
         memcpy(now,old,sizeof(now));put(now,ptr[4]+0x3c,41);
-        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r)==SPIDER_HELPER_GRAPH);
+        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r,0)==SPIDER_HELPER_GRAPH);
         memcpy(now,old,sizeof(now));put(now,ptr[6]+20,m.bounds[0]+ptr[3]);
-        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r)==SPIDER_HELPER_GRAPH);
+        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r,0)==SPIDER_HELPER_GRAPH);
         memcpy(now,old,sizeof(now));put(now,ptr[9],0);
-        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r)==SPIDER_HELPER_GRAPH);
+        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r,0)==SPIDER_HELPER_GRAPH);
         memcpy(now,old,sizeof(now));put(now,ptr[7]+0x3c,3);
-        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r)==SPIDER_HELPER_GRAPH);
+        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r,0)==SPIDER_HELPER_GRAPH);
         memcpy(now,old,sizeof(now));put(now,ptr[0]+0x394,1);
-        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r)==SPIDER_HELPER_PHASE);
+        assert(spider_venom_helper_preview(&m,now,32768,100,200,&r,0)==SPIDER_HELPER_PHASE);
     }
     {
         SpiderStateAnimation a={0},b={0},unchanged;

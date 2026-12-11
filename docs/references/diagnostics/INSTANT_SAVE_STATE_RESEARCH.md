@@ -996,3 +996,23 @@ restore. Synthetic tests compare batch and individual results,
 unsorted input, duplicates, misalignment, invalid extent,
 bad adjustment, malformed arena and untouched output on refusal.
 V33 CI was still running when this change was prepared.
+
+
+
+## V35: reuse validated helper state for diagnostics
+
+V33 both CI runs passed (48714500796, 48714500804). Reuse the
+successfully decoded private helper snapshot for geometry and segment
+diagnostics (one decode attempt per side rather than three).
+Return the validated logical state only on success; failed decode
+cannot supply geometry or segment data. Keep allocation identity
+comparison and all resource guards. The composite model deliberately
+retains independent input validation. No cache across captures.
+The helper-cost line records two decode attempts, valid flags and
+wall-clock duration including diagnostic logging, excluding composite;
+not a render FPS measurement. Tests compare results against the
+previous independent wrappers, including unchanged output on failure.
+V34 CI was still running when this change was prepared. No new
+settings, hooks, live restoration or FPS change. Next field test
+can cover V30–V35 together; further native reconstruction requires
+authenticated executable evidence and lifecycle/resource semantics.

@@ -223,13 +223,16 @@ static void spider_helper_identity_compare(const SpiderStateMeta *sm,const Spide
 /* Detached clock preview only. Do not copy saved absolute stamp. */
 static SpiderVenomHelperResult spider_venom_helper_preview(
     const SpiderStateMeta *m,const uint8_t *image,uint32_t n,
-    uint32_t saved_tick,uint32_t new_tick,SpiderVenomHelperReport *r){
+    uint32_t saved_tick,uint32_t new_tick,SpiderVenomHelperReport *r,
+    SpiderVenomHelperState *validated){
     SpiderVenomHelperState s;
     uint32_t stamp;
     SpiderVenomHelperResult rc=spider_venom_helper_encode(m,image,n,saved_tick,&s,r);
     if(rc!=SPIDER_HELPER_OK)return rc;
     if(!spider_state_rebase_stamp(saved_tick,saved_tick-s.age,new_tick,&stamp) ||
        new_tick-stamp!=s.age)return SPIDER_HELPER_CLOCK;
-    r->stamp_preview=1;return SPIDER_HELPER_OK;
+    r->stamp_preview=1;
+    if(validated)*validated=s;
+    return SPIDER_HELPER_OK;
 }
 #endif

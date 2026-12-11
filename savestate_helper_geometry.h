@@ -74,7 +74,7 @@ static int spider_geometry_roundtrip(const SpiderVenomHelperState *s,uint32_t ti
     r->effect_slots=restored.count;r->rebased_age=tick-stamp;
     return 1;
 }
-static int spider_geometry_preview(const SpiderStateMeta *m,const uint8_t *image,uint32_t n,
+static inline int spider_geometry_preview(const SpiderStateMeta *m,const uint8_t *image,uint32_t n,
     uint32_t captured_tick,uint32_t current_tick,SpiderGeometryReport *r){
     SpiderVenomHelperState state;
     SpiderVenomHelperReport report;

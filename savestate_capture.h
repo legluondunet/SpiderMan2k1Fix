@@ -328,10 +328,17 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                 if(spider_state_timer_requested &&
                    !memcmp(&spider_state_capture.clock_before,&spider_state_capture.clock_after,sizeof(SpiderStateClock)) &&
                    !memcmp(&clock_before,&clock_after,sizeof(SpiderStateClock))){
+                    /* V35: one validated helper snapshot per side for the
+                     * helper/identity/geometry/segment diagnostics. The
+                     * independent composite plan still validates its own
+                     * inputs; nothing is cached across F4 or mutations. */
+                    SpiderVenomHelperState old_helper_state,new_helper_state;
+                    SpiderVenomSegment detached_segments[SPIDER_VENOM_WEB_MAX];
+                    DWORD helper_began=GetTickCount();
                     old_helper_rc=spider_venom_helper_preview(&spider_state_capture.meta,
-                        spider_state_capture.data,bytes,spider_state_capture.clock_before.ticks[2],clock_before.ticks[2],&old_helper);
+                        spider_state_capture.data,bytes,spider_state_capture.clock_before.ticks[2],clock_before.ticks[2],&old_helper,&old_helper_state);
                     new_helper_rc=spider_venom_helper_preview(&before,candidate,bytes,
-                        clock_before.ticks[2],clock_before.ticks[2],&new_helper);
+                        clock_before.ticks[2],clock_before.ticks[2],&new_helper,&new_helper_state);
                     snprintf(line,sizeof(line),"SAVESTATE-VENOM-HELPER: flip=%ld saved=%u phase=%u age=%u points=%u blocks=%u stamp_preview=%u current=%u phase=%u age=%u points=%u blocks=%u stamp_preview=%u; dependency inventory only",
                         s->flip,(unsigned)old_helper_rc,old_helper.phase,old_helper.age,old_helper.points,old_helper.blocks,old_helper.stamp_preview,
                         (unsigned)new_helper_rc,new_helper.phase,new_helper.age,new_helper.points,new_helper.blocks,new_helper.stamp_preview);
@@ -348,18 +355,22 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                             identity.effects_reordered,identity.cross_role);
                         fps_timing_log(line);
                     }
-                    old_geo_ok=spider_geometry_preview(&spider_state_capture.meta,
-                        spider_state_capture.data,bytes,spider_state_capture.clock_before.ticks[2],clock_before.ticks[2],&old_geo);
-                    new_geo_ok=spider_geometry_preview(&before,candidate,bytes,
-                        clock_before.ticks[2],clock_before.ticks[2],&new_geo);
+                    memset(&old_geo,0,sizeof(old_geo));memset(&new_geo,0,sizeof(new_geo));
+                    old_geo_ok=old_helper_rc==SPIDER_HELPER_OK &&
+                        spider_geometry_roundtrip(&old_helper_state,clock_before.ticks[2],&old_geo);
+                    new_geo_ok=new_helper_rc==SPIDER_HELPER_OK &&
+                        spider_geometry_roundtrip(&new_helper_state,clock_before.ticks[2],&new_geo);
                     snprintf(line,sizeof(line),"SAVESTATE-VENOM-GEOMETRY: flip=%ld saved_ok=%d bytes=%u points=%u strip=%u unresolved_effects=%u age=%u current_ok=%d bytes=%u points=%u strip=%u unresolved_effects=%u age=%u; geometry roundtrip only",
                         s->flip,old_geo_ok,old_geo.bytes,old_geo.points,old_geo.strip_points,old_geo.effect_slots,old_geo.rebased_age,
                         new_geo_ok,new_geo.bytes,new_geo.points,new_geo.strip_points,new_geo.effect_slots,new_geo.rebased_age);
                     fps_timing_log(line);
-                    old_segments_ok=spider_segments_preview(&spider_state_capture.meta,
-                        spider_state_capture.data,bytes,spider_state_capture.clock_before.ticks[2],clock_before.ticks[2],&old_segments);
-                    new_segments_ok=spider_segments_preview(&before,candidate,bytes,
-                        clock_before.ticks[2],clock_before.ticks[2],&new_segments);
+                    memset(&old_segments,0,sizeof(old_segments));memset(&new_segments,0,sizeof(new_segments));
+                    old_segments_ok=old_helper_rc==SPIDER_HELPER_OK &&
+                        spider_segments_build(&old_helper_state,spider_state_capture.clock_before.ticks[2],
+                            clock_before.ticks[2],detached_segments,&old_segments);
+                    new_segments_ok=new_helper_rc==SPIDER_HELPER_OK &&
+                        spider_segments_build(&new_helper_state,clock_before.ticks[2],
+                            clock_before.ticks[2],detached_segments,&new_segments);
                     snprintf(line,sizeof(line),"SAVESTATE-VENOM-SEGMENTS: flip=%ld saved_ok=%d count=%u wave=%u rebased=%u angles=%u,%u owned_tex=%u missing_tex=%u current_ok=%d count=%u wave=%u rebased=%u angles=%u,%u owned_tex=%u missing_tex=%u; scalar subset, resources unresolved",
                         s->flip,old_segments_ok,old_segments.count,old_segments.wave_enabled,old_segments.rebased,old_segments.first_angle,old_segments.last_angle,old_segments.owned_textures,old_segments.missing_textures,
                         new_segments_ok,new_segments.count,new_segments.wave_enabled,new_segments.rebased,new_segments.first_angle,new_segments.last_angle,new_segments.owned_textures,new_segments.missing_textures);
@@ -368,6 +379,10 @@ static void spider_state_execute(const SpiderFPSTimingSample *s,unsigned edges,L
                         s->flip,old_segments.shared_slot4,old_segments.count,new_segments.shared_slot4,new_segments.count,
                         spider_state_capture.meta.web_texture_slot4!=0u,before.web_texture_slot4!=0u,
                         spider_state_capture.meta.web_texture_slot4!=0u && spider_state_capture.meta.web_texture_slot4==before.web_texture_slot4);
+                    fps_timing_log(line);
+                    snprintf(line,sizeof(line),"SAVESTATE-HELPER-COST: flip=%ld decode_attempts=2 valid=%u,%u elapsed_ms=%lu; helper diagnostics only, includes logging, excludes composite",
+                        s->flip,old_helper_rc==SPIDER_HELPER_OK,new_helper_rc==SPIDER_HELPER_OK,
+                        (unsigned long)(GetTickCount()-helper_began));
                     fps_timing_log(line);
                 }
                 old_anim_rc=spider_animation_venom_preview(&spider_state_capture.meta,

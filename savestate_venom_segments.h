@@ -50,7 +50,7 @@ static int spider_segments_build(const SpiderVenomHelperState *s,uint32_t from,u
     memcpy(out,local,sizeof(local));
     return 1;
 }
-static int spider_segments_preview(const SpiderStateMeta *m,const uint8_t *image,uint32_t n,
+static inline int spider_segments_preview(const SpiderStateMeta *m,const uint8_t *image,uint32_t n,
     uint32_t from,uint32_t to,SpiderSegmentPreview *r){
     SpiderVenomHelperState s;
     SpiderVenomHelperReport helper;

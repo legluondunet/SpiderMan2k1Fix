@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=34' in h
+    assert 'trace_version=35' in h
 
 
 
@@ -497,3 +497,17 @@ def test_v34_batched_effect_lookup_preserves_arena_validation():
     assert "spider_state_blocks_at(m,image,n,effect_ptrs,r->points,0x68u,effect_blocks)" in h
     assert "g.blocks[j].off==effect_blocks[i].block.off" in h
     assert "spider_state_le32(image+effect)!=0x53b39cu" in h
+
+
+
+def test_v35_helper_diagnostics_reuse_only_successful_private_decode():
+    m=(ROOT/"savestate_capture.h").read_text()
+    h=(ROOT/"savestate_venom_helper.h").read_text()
+    assert "if(validated)*validated=s;" in h
+    assert "old_geo_ok=old_helper_rc==SPIDER_HELPER_OK &&" in m
+    assert "new_geo_ok=new_helper_rc==SPIDER_HELPER_OK &&" in m
+    assert "old_segments_ok=old_helper_rc==SPIDER_HELPER_OK &&" in m
+    assert "new_segments_ok=new_helper_rc==SPIDER_HELPER_OK &&" in m
+    assert "spider_geometry_preview(&spider_state_capture.meta" not in m
+    assert "spider_segments_preview(&spider_state_capture.meta" not in m
+    assert "SAVESTATE-HELPER-COST:" in m and "excludes composite" in m
