@@ -38,6 +38,63 @@ static uint32_t spider_life_add(SpiderLifeGraph *g,uint32_t kind,uint32_t bytes,
     o->kind=kind;o->bytes=bytes;o->owner=owner;
     g->bytes+=bytes;return g->count;
 }
+/* V27 validates the entire detached manifest independently of its
+ * producer. A slot is a logical identifier, never a native address.
+ * The order below is our manifest schema, NOT native list order. */
+static int spider_life_matches(const SpiderLifeGraph *g,uint32_t i,uint32_t kind,
+    uint32_t bytes,uint32_t owner,uint32_t texture){
+    const SpiderLifeObject *o;
+    if(i>=g->count)return 0;
+    o=&g->objects[i];
+    return o->kind==kind && o->bytes==bytes && o->owner==owner &&
+        !o->link && o->texture_slot==texture;
+}
+static int spider_life_graph_valid(const SpiderLifeGraph *g){
+    uint32_t i,k,commands=0,bytes=0,n,helper,web,records,strip;
+    if(g->count>SPIDER_LIFE_MAX)return 0;
+    for(i=0;i<g->count;++i){
+        const SpiderLifeObject *o=&g->objects[i];
+        if(!o->bytes || o->bytes>0xffffffffu-bytes || o->owner>i)return 0;
+        bytes+=o->bytes;
+    }
+    if(bytes!=g->bytes)return 0;
+    while(commands<g->count && g->objects[commands].kind==SPIDER_LIFE_COMMAND)
+        ++commands;
+    if(commands>SPIDER_STATE_VENOM_COMMAND_MAX)return 0;
+    for(i=0;i<commands;++i){
+        const SpiderLifeObject *o=&g->objects[i];
+        if(o->owner || o->texture_slot ||
+           (o->bytes!=12u && o->bytes!=20u && o->bytes!=24u) ||
+           (o->bytes==24u && commands!=1u) ||
+           o->link!=(i+1u<commands?i+2u:0u))return 0;
+    }
+    if(commands==g->count)return 1;
+    if(commands!=1u)return 0;
+    i=commands;
+    if(g->objects[i].kind==SPIDER_LIFE_PATH){
+        n=g->objects[i].bytes;
+        return g->count==2u &&
+            (g->objects[0].bytes==20u || g->objects[0].bytes==24u) &&
+            (n==32u*12u || n==48u*12u || n==64u*12u) &&
+            spider_life_matches(g,i,SPIDER_LIFE_PATH,n,0,0);
+    }
+    /* A helper owns a web, which owns both point arrays indirectly
+     * and the record array. One effect per record borrows slot4.
+     * Counts and payload sizes must agree across the entire graph. */
+    if(g->objects[0].bytes!=20u || g->count<8u)return 0;
+    helper=i+1u;web=i+2u;records=i+4u;
+    n=g->objects[i+2u].bytes/16u;
+    if(!n || n>SPIDER_VENOM_WEB_MAX || g->count!=7u+n ||
+       !spider_life_matches(g,i++,SPIDER_LIFE_HELPER,0x190u,0,0) ||
+       !spider_life_matches(g,i++,SPIDER_LIFE_WEB,0x78u,helper,0) ||
+       !spider_life_matches(g,i++,SPIDER_LIFE_POINTS,16u*n,web,0) ||
+       !spider_life_matches(g,i++,SPIDER_LIFE_RECORDS,28u*n,web,0))return 0;
+    for(k=0;k<n;++k)
+        if(!spider_life_matches(g,i++,SPIDER_LIFE_EFFECT,0x68u,records,4u))return 0;
+    strip=i+1u;
+    return spider_life_matches(g,i++,SPIDER_LIFE_STRIP,0x58u,web,0) &&
+        spider_life_matches(g,i,SPIDER_LIFE_STRIP_POINTS,32u*n,strip,0);
+}
 /* Extract requested sizes from validated logical records. Command links
  * are checked as logical indexes. Shared slot4 is never retired. */
 static int spider_life_graph(const SpiderVenomComposite *p,SpiderLifeGraph *out){
@@ -83,6 +140,7 @@ static int spider_life_graph(const SpiderVenomComposite *p,SpiderLifeGraph *out)
             if(!strip || !spider_life_add(&g,SPIDER_LIFE_STRIP_POINTS,32u*n,strip))return 0;
         }
     }else return 0;
+    if(!spider_life_graph_valid(&g))return 0;
     *out=g;return 1;
 }
 static int spider_life_pool_valid(const SpiderLifePool *p){
@@ -91,8 +149,10 @@ static int spider_life_pool_valid(const SpiderLifePool *p){
     for(i=0;i<p->graph.count;++i){
         const SpiderLifeObject *o=&p->graph.objects[i];
         if(o->owner>i || o->link>p->graph.count || !o->bytes)return 0;
+        if(p->occupied[i]>1u)return 0;
         if(!p->occupied[i])continue;
         if(o->owner && !p->occupied[o->owner-1u])return 0;
+        if(o->bytes>0xffffffffu-bytes)return 0;
         ++count;bytes+=o->bytes;
     }
     return count==p->count && bytes==p->bytes;
@@ -101,6 +161,7 @@ static int spider_life_pool_valid(const SpiderLifePool *p){
  * not published. Retire dependents before their owner. */
 static int spider_life_retire(SpiderLifePool *p){
     uint32_t i=p->graph.count;
+    if(!spider_life_graph_valid(&p->graph) || !spider_life_pool_valid(p))return 0;
     while(i--){
         if(!p->occupied[i])continue;
         p->occupied[i]=0;--p->count;p->bytes-=p->graph.objects[i].bytes;
@@ -110,6 +171,7 @@ static int spider_life_retire(SpiderLifePool *p){
 }
 static int spider_life_stage(const SpiderLifeGraph *g,uint32_t fail_at,SpiderLifePool *p){
     uint32_t i;
+    if(!spider_life_graph_valid(g))return -1;
     memset(p,0,sizeof(*p));p->graph=*g;
     if(!spider_life_pool_valid(p))return -1;
     for(i=0;i<g->count;++i){
@@ -135,9 +197,11 @@ static int spider_life_trial(const SpiderVenomComposite *saved,const SpiderVenom
     r->old_objects=b.count;r->new_objects=a.count;r->old_bytes=b.bytes;r->new_bytes=a.bytes;
     r->peak_bytes=a.bytes+b.bytes;r->blockers=saved->blockers|current->blockers;
     if(!r->blockers)return 0;
+    retired=old; /* reference image for rollback checks */
     for(i=0;i<a.count;++i){
         if(spider_life_stage(&a,i,&staged)!=0 || staged.count || staged.bytes ||
-           !spider_life_pool_valid(&old) || old.count!=b.count || old.bytes!=b.bytes)return 0;
+           !spider_life_pool_valid(&old) || old.count!=b.count || old.bytes!=b.bytes ||
+           memcmp(&old,&retired,sizeof(old)))return 0;
         ++r->rollback_ok;
     }
     if(spider_life_stage(&a,0xffffffffu,&staged)!=1)return 0;

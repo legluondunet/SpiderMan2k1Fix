@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=26' in h
+    assert 'trace_version=27' in h
 
 
 
@@ -393,3 +393,16 @@ def test_v26_opcode15_is_observation_only():
     # The existing typed queue must continue to refuse opcode 15.
     q=(ROOT/"savestate_venom_logical.h").read_text()
     assert "if(op!=6u && op!=8u && op!=14u)return SPIDER_LOGICAL_UNSUPPORTED;" in q
+
+
+
+def test_v27_manifest_validation_is_independent_and_private():
+    a=(ROOT/"savestate_venom_lifecycle.h").read_text()
+    assert "if(!spider_life_graph_valid(g))return -1;" in a
+    assert a.index("if(!spider_life_graph_valid(g))return -1;") < a.index("memset(p,0,sizeof(*p));p->graph=*g;")
+    assert "g->count!=7u+n" in a
+    assert "SPIDER_LIFE_EFFECT,0x68u,records,4u" in a
+    assert "SPIDER_LIFE_STRIP_POINTS,32u*n,strip,0" in a
+    assert "memcmp(&old,&retired,sizeof(old))" in a
+    for forbidden in ("WriteProcessMemory(", "VirtualProtect(", "HeapAlloc(", "spider_state_apply_edits("):
+        assert forbidden not in a

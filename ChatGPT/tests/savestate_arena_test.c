@@ -723,6 +723,37 @@ int main(void){
         assert(r.staged==45 && r.retired==47 && r.commit_ok && r.blockers);
         assert(spider_life_trial(&b,&a,&r) && r.rollback_ok==47);
         assert(spider_life_graph(&a,&g));
+        assert(spider_life_graph_valid(&g));
+        {
+            SpiderLifeGraph bad=g;
+            SpiderLifePool unchanged;
+            assert(spider_life_stage(&g,0xffffffffu,&pool)==1);
+            memcpy(&unchanged,&pool,sizeof(pool));
+            bad.bytes++;
+            assert(!spider_life_graph_valid(&bad));
+            assert(spider_life_stage(&bad,0xffffffffu,&pool)==-1);
+            assert(!memcmp(&pool,&unchanged,sizeof(pool)));
+            bad=g;bad.objects[0].link=1;
+            assert(!spider_life_graph_valid(&bad));
+            bad=g;bad.objects[5].owner=3; /* effect must belong to record array */
+            assert(!spider_life_graph_valid(&bad));
+            bad=g;bad.objects[5].texture_slot=0;
+            assert(!spider_life_graph_valid(&bad));
+            bad=g;bad.objects[5].kind=SPIDER_LIFE_POINTS;
+            assert(!spider_life_graph_valid(&bad));
+            bad=g;bad.objects[5].bytes++;bad.bytes++;
+            assert(!spider_life_graph_valid(&bad));
+            bad=g;bad.objects[bad.count-1].bytes-=32;bad.bytes-=32;
+            assert(!spider_life_graph_valid(&bad));
+            bad=g;bad.objects[0].texture_slot=4;
+            assert(!spider_life_graph_valid(&bad));
+            bad=g;bad.count=SPIDER_LIFE_MAX+1;
+            assert(!spider_life_graph_valid(&bad));
+            pool.occupied[0]=2;
+            assert(!spider_life_pool_valid(&pool));
+            pool=unchanged;pool.occupied[1]=0;
+            assert(!spider_life_pool_valid(&pool));
+        }
         assert(spider_life_stage(&g,4,&pool)==0 && !pool.count && !pool.bytes);
         assert(spider_life_stage(&g,0xffffffffu,&pool)==1);
         assert(spider_life_retire(&pool) && !pool.count && !pool.bytes);
@@ -736,6 +767,12 @@ int main(void){
         b.queue.words[0][0]=6;b.queue.words[0][4]=2;
         b.queue.words[1][0]=14;b.queue.words[1][1]=3;
         assert(spider_life_trial(&a,&b,&r) && r.old_objects==2 && r.old_bytes==32);
+        assert(spider_life_graph(&b,&g) && spider_life_graph_valid(&g));
+        g.objects[0].link=1;
+        assert(!spider_life_graph_valid(&g));
+        assert(spider_life_graph(&a,&g) && spider_life_graph_valid(&g));
+        g.objects[1].bytes=12;g.bytes=36;
+        assert(!spider_life_graph_valid(&g));
         b.queue.words[0][4]=1;
         assert(!spider_life_trial(&a,&b,&r));
     }

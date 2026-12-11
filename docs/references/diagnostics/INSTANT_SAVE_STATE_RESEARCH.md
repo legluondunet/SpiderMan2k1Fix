@@ -778,3 +778,24 @@ snapshots with unchanged output. No live restore, no persistent file.
 No additional field test required until a consolidated diagnostic build.
 Further support requires authenticating the opcode15 handler against
 the original PE, not inferring semantics from animation 8.
+
+
+
+## V27: independent detached manifest validation
+
+V26 both CI runs passed (48709024555, 48709024553); no new runtime
+evidence. V27 checks the complete private ownership manifest before
+staging or retirement: total size, command prefix and exact forward
+links, known object kinds/sizes, unique expected helper hierarchy,
+effect count and parent, shared slot4 only for effects, and point,
+record and strip array dimensions. This checks our schema, not native
+list membership or constructor order. Invalid graph staging leaves
+the output pool unchanged. Partial pool checks reject non-binary
+occupancy and size overflow; all staged allocation failure positions
+also compare the complete old private pool with its reference image.
+Synthetic fixtures exercise malformed sizes, links, owners, kinds,
+texture slots, counts and occupancy. Existing V24 acceptance and
+opcode15 refusal unchanged. No native writes, native calls, new
+hooks or settings; no change to 30 FPS. No additional isolated field
+test requested. Native list membership and resource ownership still
+require separate evidence.
