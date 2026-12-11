@@ -169,3 +169,13 @@ def test_optional_zero_shade_survives_recovery(recover_runner,tmp_path):
                    "[Input]\nPauseDimOpacity=0\nPauseGrid=0\n")
     assert "[Input] PauseDimOpacity=0" in values
     assert not any("PauseGrid" in line for line in values)
+
+
+@pytest.mark.parametrize("value",["0","1"])
+def test_script_wait_cadence_trial_survives_ini_repair(recover_runner,tmp_path,value):
+    values=recover(recover_runner,tmp_path,
+        f"[Debug]\nLog=1\nFPSTimingTrace=1\nCatchVenomHeadingTrial=0\nScriptWaitCadenceTrial={value}\n[Unknown]\nFoo=bar\n")
+    assert f"[Debug] ScriptWaitCadenceTrial={value}" in values
+    assert "[Debug] FPSTimingTrace=1" in values
+    assert "[Debug] CatchVenomHeadingTrial=0" in values
+    assert not any("[Unknown]" in x for x in values)

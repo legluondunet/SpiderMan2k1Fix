@@ -289,7 +289,7 @@ def test_features_boolean(runner,tmp_path,value,valid,key):
     else:
         assert outcome[0]>=1 and outcome[2]==0,detail
 
-@pytest.mark.parametrize("key",["RenderCanvasTrace","ExperimentalWideCulling","EscapeBatchTrace","ExperimentalEscapeEdgeRecovery","ShadowWorldTrace","ExperimentalSoftShadows","ExperimentalHDShadows","ExperimentalProceduralShadows","ShadowDiagnostics","ExperimentalWorldQuadFOV"])
+@pytest.mark.parametrize("key",["RenderCanvasTrace","ExperimentalWideCulling","EscapeBatchTrace","ExperimentalEscapeEdgeRecovery","ShadowWorldTrace","ExperimentalSoftShadows","ExperimentalHDShadows","ExperimentalProceduralShadows","ShadowDiagnostics","ExperimentalWorldQuadFOV","FPSTimingTrace"])
 @pytest.mark.parametrize("value,valid",[("0",True),("1",True),("2",False),("-1",False),("yes",False),("",False)])
 def test_legacy_graphics_diagnostic_keys_are_known_booleans(runner,tmp_path,key,value,valid):
     result,detail=validate(runner,tmp_path,f"[Debug]\nLog=0\n{key}={value}\n")
@@ -307,3 +307,13 @@ def test_wide_culling_requires_no_generated_ini_option(runner,tmp_path):
     legacy=ini.replace("Log=0","Log=0\nRenderCanvasTrace=1\nExperimentalWideCulling=1",1)
     assert legacy!=ini
     assert validate(runner,tmp_path,legacy)[0]==(0,0,1)
+
+
+@pytest.mark.parametrize("value,valid",[("0",True),("1",True),("2",False),("-1",False),("yes",False),("",False)])
+def test_script_wait_cadence_trial_is_known_boolean(runner,tmp_path,value,valid):
+    result,detail=validate(runner,tmp_path,
+        f"[Display]\nFPSLimit=30\n[Debug]\nLog=1\nFPSTimingTrace=1\nCatchVenomHeadingTrial=0\nScriptWaitCadenceTrial={value}\n")
+    if valid:
+        assert result==(0,0,1),detail
+    else:
+        assert result[0]>=1 and result[1]==0 and result[2]==0,detail
