@@ -1160,3 +1160,32 @@ the next field run can derive candidates directly from the
 existing captured resource without another file request.
 Tests cover link offsets, duplicate links, truncated counts,
 out-of-range indices and malformed normalized node table.
+
+
+## V38: targeted native Venom interpreter call observer
+
+Authenticated original executable: sole direct CALL 0x4EB5EF
+to 0x4E9B00, preceding +34D gate and ECX=this setup; following
+pop edi/esi/ebx and plain RET do not consume the return value.
+Original interpreter has no stack arguments and plain RET
+at 0x4EB325. Validate exact 32-byte caller context and 16-byte
+callee entry before replacing only the CALL. Install once on
+the game Flip thread, restore instruction bytes on flush
+failure. Original called exactly once irrespective of observation.
+Opt-in previous Flip context, current level/mode/gate checks,
+current baddy head and class checks, bounded copied actor
+and first command record. No native list walk or stored actor
+address; post-call revalidate head/class/node/resource.
+Log changes in cursor, head opcode, event bit, enabled flag,
+state/substate, opcode15 animation completion flag, and one
+heartbeat per 120 observed calls. Cap 256 reports/30000 calls.
+Report previous Flip, native ticks and delta, elapsed, raw
+animation/frame/done, before/after. Observes the head command
+only (not a complete queue); a failed post-call sample is
+marked invalid. Hook overhead and field evidence need testing.
+No native field edits, no command injections, no FPS changes.
+V37 CI may still be running; next consolidated field session
+can cover V30–V38 with existing FPSTimingTrace=1, at 30 FPS.
+Unlike earlier diagnostics, this records interpreter transitions
+automatically without F3/F4 (which remain available for private
+save-state comparison). No live restore or bug fix is claimed.

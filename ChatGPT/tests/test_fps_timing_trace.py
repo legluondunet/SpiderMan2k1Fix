@@ -65,7 +65,7 @@ def test_v4_keyboard_markers_are_passive_edges_and_separate_from_windows():
     assert "SendInput(" not in m and "keybd_event(" not in m
     assert h.index("fps_timing_marker(&now") < h.index("fps_obj_onflip(flip,")
     assert 'foreground && world && !menu && !pause && now.resource' in h
-    assert 'trace_version=37' in h
+    assert 'trace_version=38' in h
 
 
 
@@ -541,3 +541,22 @@ def test_v37_signal_links_are_bounded_structural_candidates():
     assert "linked>=SPIDER_PHASE_NODES" in p
     assert "r->eligible=r->node_type==1u || r->node_type==7u" in p
     assert "SAVESTATE-OP15-SIGNAL:" in m and "structural candidates only" in m
+
+
+def test_v38_venom_interpreter_observer_preserves_original_call():
+    h=(ROOT/"fps_venom_script_trace.h").read_text()
+    m=(ROOT/"fps_timing_trace.h").read_text()
+    assert "0x4eb5efu" in h and "0x4e9b00u" in h
+    assert "fps_timing_sig(site-16u,context,sizeof(context))" in h
+    assert "fps_timing_sig(0x4e9b00u,entry,sizeof(entry))" in h
+    assert h.count("fps_venom_original(obj,edx);")==1
+    assert "actor!=head" in h and "spider_state_le32(body)!=0x53c6b8u" in h
+    assert "a.resource==b.resource && a.node==b.node" in h
+    assert "a.event!=b.event" in h and "fps_venom_calls%120u==0u" in h
+    assert "FPS_VENOM_REPORT_MAX 256u" in h and "FPS_VENOM_CALL_MAX 30000u" in h
+    assert "GetCurrentThreadId()==fps_venom_thread" in h
+    assert "memcpy((void*)site,context+16,5)" in h
+    assert "fps_venom_onflip(flip,now.context==0x12u" in m
+    assert "fps_venom_active=0;" in m
+    for forbidden in ("WriteProcessMemory(", "SpiderFrameLimiter_", "Sleep("):
+        assert forbidden not in h

@@ -54,7 +54,7 @@ static void SpiderFPSTiming_Init(int enabled,int timer_requested,void (*logger)(
     }
     fps_timing_log=logger;fps_timing_enabled=1;
     spider_state_timer_report_startup(timer_requested);
-    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=37; F7 expected release / F8 control regained; F3/F4 detached allocation lifecycle and opcode15 observation; no live restore");
+    logger("FPS-TIMING: read-only level/timer sampling armed; no FPS changes; trace_version=38; F7 expected release / F8 control regained; F3/F4 detached allocation lifecycle and opcode15 observation; no live restore");
 }
 
 typedef struct SpiderFPSTimingSample {
@@ -151,6 +151,7 @@ static void fps_timing_marker(const SpiderFPSTimingSample *s,int eligible,int va
 
 
 #include "savestate_capture.h"
+#include "fps_venom_script_trace.h"
 
 static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int pause,int foreground) {
     static SpiderFPSTimingSample prev,last;
@@ -170,7 +171,7 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
        !fps_timing_read(0x6b4ca0u,now.timer,sizeof(now.timer)) ||
        !fps_timing_read(0x5fae98u,&now.gate1,sizeof(now.gate1)) ||
        !fps_timing_read(0x60cfb0u,&now.gate2,sizeof(now.gate2))){
-        fps_timing_enabled=0;fps_obj_active=0;
+        fps_timing_enabled=0;fps_obj_active=0;fps_venom_active=0;
         fps_timing_log("FPS-TIMING: read failed; diagnostic disabled");
         return;
     }
@@ -197,6 +198,8 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
         !now.gate1 && !now.gate2 && !strcmp(now.name,"l5a1_t"),
         changed || (valid && (flip-last.flip!=1 || now.ms-last.ms>250u)),
         !changed && flip-prev.flip>=(long)FPS_TIMING_INTERVAL);
+    fps_venom_onflip(flip,now.context==0x12u && now.resource &&
+        !now.gate1 && !now.gate2 && !strcmp(now.name,"l5a1_t"));
     last=now;
     if(!changed && flip-prev.flip<(long)FPS_TIMING_INTERVAL)return;
     snprintf(line,sizeof(line),
@@ -214,7 +217,7 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
     fps_timing_log(line);prev=now;valid=1;
     memset(d3hist,0,sizeof(d3hist));d3gap=0;
     if(++fps_timing_reports==FPS_TIMING_LIMIT){
-        fps_obj_active=0;
+        fps_obj_active=0;fps_venom_active=0;
         fps_timing_log("FPS-TIMING: diagnostic report cap reached; game unchanged");
     }
 }
