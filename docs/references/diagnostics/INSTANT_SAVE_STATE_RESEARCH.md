@@ -1790,3 +1790,51 @@ once with original context. Portable tests cover anchor and
 continuity; actual game test required after CI. Same INI
 option, default OFF, PR195 draft. No assertion that this
 addresses the earlier camera shot timing or whole chase.
+
+
+## V45 field result: scripted exit playable at 30 FPS
+
+Log SpiderMan2k1Fix(20261211-134914).log, build 0cb1051,
+trace45, limiter30, opt-in trial enabled. Both CI runs
+48793851822 and48793851781 passed. Maintainer reports possible
+brief sight of Spider-Man running behind Venom (too far
+behind to confirm), and definitively reports that Spider-Man
+flies out following Venom and manual play can continue.
+The movement does not look identical to 20 FPS. This is
+a partial functional success, not full level validation.
+
+178 consecutive motion samples; anchor seq55 tick9193,
+release seq178 tick9439. Ground heading 61 reports, 19
+changed; air paired sites installed, nine reports (all
+facing, all changed), no vector-site execution observed in
+this run. Do not attribute success specifically to the
+vector intervention. Mode4/anim224 at seq127 then mode0x200
+anim282 and mode0x400 anim275; no animation227 in the
+sampled interval. Final mode0x10 anim52 frame5.
+
+Matched script milestones (raw coordinates):
+- 4030->4038 V45 (74597360,4399104,19332096), relative124.
+- 4038->4046 V45 (74671458,2848704,20756736), relative144.
+- 4046->4058 V45 (74776273,3354893,27336901), relative185.
+- release V45 (74609963,2272486,28557550), relative246,
+  orientation=(63457,65499,62007).
+- release V42 20FPS (74520963,3415945,28591407), relative250,
+  same orientation, animation52 frame3. Difference V45 minus
+  V42 20FPS in world units: X +21.73, Y -279.16, Z -8.27.
+  Not equivalent trajectories despite closely matching Z.
+- release V41 20FPS (74537899,2420487,28594064);
+  closer in Y, illustrating variance between 20 FPS runs.
+  Do not prescribe matching a single reference's Y exactly.
+
+Native Game Over owner reached at flip4268, 844 flips after
+release3424 (~28.1 seconds at nominal30 FPS). Later scripted
+cursor10136 observed rather than the earlier failing route
+12500->12506. No claim of level completion or reason for
+later death. Main blocking wall attachment appears resolved
+in this run. Preserve V45 as known playable experimental
+baseline; do not merge or broaden the hook yet. Next priority:
+investigate relative player/Venom timing during earlier
+window shot and variation between jump/landing states,
+without requesting another identical run. Ground/air
+heading counters and release milestone comparisons added
+to offline comparator (V42-V45), no runtime changes.

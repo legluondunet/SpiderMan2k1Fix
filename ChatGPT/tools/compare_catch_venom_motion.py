@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare V42 motion traces offline at matched script-relative native ticks.
+"""Compare V42 through V45 motion traces offline at matched script-relative native ticks.
 
 Samples precede the outer physics dispatch. Never infer a native branch
 was taken merely because its observed scalar prerequisites are satisfied.
@@ -63,6 +63,8 @@ def parse_sample(line):
 def analyze(lines):
     versions, limits, samples, errors = [], [], [], []
     capped = False
+    heading = {"ground": {"observed": 0, "changed": 0}, "air": {"observed": 0, "changed": 0}}
+    gameover_count = 0
     for line in lines:
         if "FPS-TIMING: read-only" in line:
             m = re.search(r"trace_version=(\d+)", line)
@@ -73,6 +75,22 @@ def analyze(lines):
             limits.append(int(m[1]))
         if "FPS-PLAYER-MOTION: diagnostic sample cap reached" in line:
             capped = True
+        if "SDL3-GAMEOVER-NATIVE: entered exact original" in line:
+            gameover_count += 1
+        for kind, prefix in (("ground", "FPS-PLAYER-HEADING: flip_before="),
+                             ("air", "FPS-PLAYER-AIR-HEADING: flip_before=")):
+            if prefix in line:
+                try:
+                    r = dict(FIELD.findall(line))
+                    changed = scalar(r, "changed", 0, 1)
+                    requested = scalar(r, "requested", 0, 4095)
+                    applied = scalar(r, "applied", 0, 4095)
+                    if changed != int(requested != applied):
+                        raise ValueError("inconsistent heading change")
+                    heading[kind]["observed"] += 1
+                    heading[kind]["changed"] += changed
+                except (KeyError, ValueError):
+                    errors.append("malformed heading sample")
         if "FPS-PLAYER-MOTION: seq=" in line:
             try:
                 samples.append(parse_sample(line))
@@ -80,9 +98,11 @@ def analyze(lines):
                 errors.append("malformed motion sample")
     result = {"versions": versions, "limiter_targets": sorted(set(limits)),
               "samples": len(samples), "capped": capped, "errors": errors,
-              "aligned": False, "transitions": [], "samples_by_tick": []}
-    if versions != [42]:
-        errors.append("requires one V42 session")
+              "aligned": False, "transitions": [], "samples_by_tick": [],
+              "heading": heading, "native_gameover_entries": gameover_count,
+              "release": None, "script_dispatches": []}
+    if len(versions) != 1 or versions[0] not in (42, 43, 44, 45):
+        errors.append("requires one supported V42-V45 session")
     if len(set(limits)) != 1:
         errors.append("ambiguous limiter target")
     if capped:
@@ -116,6 +136,9 @@ def analyze(lines):
             result["transitions"].append(s)
             previous = key
         result["samples_by_tick"].append(s)
+        if s["cursor"][0] != s["cursor"][1]:
+            result["script_dispatches"].append(s)
+    result["release"] = result["samples_by_tick"][-1]
     result["aligned"] = True
     return result
 
@@ -144,8 +167,18 @@ def compare(a, b):
                         "candidate_C": [x["candidate_C"], y["candidate_C"]]})
     first = next((s for s in matches if s["mode"][0] != s["mode"][1]
                   or s["animation"][0] != s["animation"][1]), None)
+    # Release is a matched script milestone, not a simultaneous physics sample.
+    x, y = a["release"], b["release"]
+    release = None
+    if x["cursor"] == y["cursor"] == (4058, 4058):
+        raw = [v-u for u, v in zip(x["xyz"], y["xyz"])]
+        release = {"relative_ticks": [x["relative_tick"], y["relative_tick"]],
+                   "xyz_delta_raw": raw,
+                   "xyz_delta_world": [v/4096 for v in raw],
+                   "animation": [x["anim"], y["anim"]]}
     return {"comparable": bool(matches), "matched_samples": len(matches),
             "first_observed_mode_or_animation_difference": first,
+            "release_comparison": release,
             "matches": matches, "cause_proven": False}
 
 

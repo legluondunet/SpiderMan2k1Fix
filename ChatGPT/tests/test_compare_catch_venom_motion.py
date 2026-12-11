@@ -49,3 +49,32 @@ def test_never_interpolates():
     diff = mod.compare(mod.analyze(run()), mod.analyze(b))
     assert diff["matched_samples"] == 2
     assert diff["first_observed_mode_or_animation_difference"] is None
+
+
+
+def test_v45_heading_counts_and_release_milestone():
+    lines = run()
+    lines[0] = START.replace("42", "45")
+    lines += ["FPS-PLAYER-HEADING: flip_before=2 requested=2319 applied=2053 changed=1",
+              "FPS-PLAYER-AIR-HEADING: flip_before=2 requested=2053 applied=2053 changed=0",
+              "SDL3-GAMEOVER-NATIVE: entered exact original 0x47D830 owner"]
+    a = mod.analyze(lines)
+    assert a["aligned"]
+    assert a["heading"] == {"ground": {"observed": 1, "changed": 1},
+                            "air": {"observed": 1, "changed": 0}}
+    assert a["native_gameover_entries"] == 1
+    assert a["release"]["relative_tick"] == 4
+    b = mod.analyze(run())
+    assert mod.compare(a, b)["release_comparison"]["xyz_delta_world"] == [0, 0, 0]
+    lines.append("FPS-PLAYER-AIR-HEADING: flip_before=3 requested=2053 applied=2053 changed=1")
+    assert not mod.analyze(lines)["aligned"]
+
+
+def test_release_is_not_an_interpolated_tick_match():
+    a = mod.analyze(run())
+    lines = run()
+    lines[-1] = sample(3, 105, "4058,4058", end=0)
+    b = mod.analyze(lines)
+    diff = mod.compare(a, b)
+    assert diff["matched_samples"] == 2
+    assert diff["release_comparison"]["relative_ticks"] == [4, 5]
