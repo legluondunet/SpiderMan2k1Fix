@@ -16,8 +16,12 @@ typedef struct SpiderVenomHelperGraph {
     SpiderStateBlock blocks[SPIDER_VENOM_GRAPH_MAX];
     unsigned count;
 } SpiderVenomHelperGraph;
-/* Observed scalar segment fields only. Effect texture ownership and
- * presence are classified, never serialized as addresses. */
+/* Observed raw scalar segment fields only. The legacy names below
+ * are not authenticated semantics: source-guided CFT4Bit evidence
+ * suggests +44/+48/+4C concern an animation frame array, +3A is
+ * protection, and +54/+56 animation speed/scale. Keep the existing
+ * conservative ownership/presence tests until retail PE verification.
+ * No borrowed resource address is serialized. */
 typedef struct SpiderVenomSegment {
     uint32_t base[3],amplitude,rate,phase,offset,fraction;
     uint32_t effect_position[3],effect_color,effect_size[2],effect_visible;

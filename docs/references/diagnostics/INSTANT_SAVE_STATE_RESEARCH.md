@@ -1016,3 +1016,55 @@ V34 CI was still running when this change was prepared. No new
 settings, hooks, live restoration or FPS change. Next field test
 can cover V30–V35 together; further native reconstruction requires
 authenticated executable evidence and lifecycle/resource semantics.
+
+
+## Offline source research after V35
+
+Both V34 workflows (48714676540, 48714676647) and both V35
+workflows (48714842790, 48714842868) passed. This does not substitute
+for field validation.
+
+Source-guided candidates from spidey-decomp at pinned revision
+[f8a0392](https://github.com/krystalgamer/spidey-decomp/tree/f8a039248908e085f8fba8106769aea7f8f9de67):
+- [bit.cpp, CBit attach/delete](https://github.com/krystalgamer/spidey-decomp/blob/f8a039248908e085f8fba8106769aea7f8f9de67/bit.cpp#L1567-L1600)
+  and [layout validation](https://github.com/krystalgamer/spidey-decomp/blob/f8a039248908e085f8fba8106769aea7f8f9de67/bit.cpp#L2274-L2289)
+  suggest previous +4 and next +8, distinct from CBody links.
+  CBit also increments/decrements a global count; constructors and
+  destructors cannot be modeled as list operations alone.
+- [CFlatBit / CFT4Bit layout](https://github.com/krystalgamer/spidey-decomp/blob/f8a039248908e085f8fba8106769aea7f8f9de67/bit.cpp#L2222-L2248)
+  is consistent with the effect's observed size and offsets.
+  [CFT4Bit destructor and SetAnim](https://github.com/krystalgamer/spidey-decomp/blob/f8a039248908e085f8fba8106769aea7f8f9de67/bit.cpp#L1717-L1767)
+  suggest that the +44 flag controls destruction of an animation
+  frame array, and +48/+4C reference animation/frame data,
+  not a texture object directly. The shared slot4 is therefore
+  better regarded as an opaque shared animation-resource candidate.
+  Legacy field names in the diagnostic are raw labels, not
+  verified semantics: +3A may be protection rather than visibility;
+  +54/+56 may be animation speed/scale rather than dimensions.
+  Preserve all existing guards and raw values.
+- [CGPolyLine constructor/destructor](https://github.com/krystalgamer/spidey-decomp/blob/f8a039248908e085f8fba8106769aea7f8f9de67/bit2.cpp#L80-L136)
+  and [layout](https://github.com/krystalgamer/spidey-decomp/blob/f8a039248908e085f8fba8106769aea7f8f9de67/bit2.cpp#L279-L292)
+  fit the observed strip size 0x58, count +3C and array +40.
+  The source suggests a separate graphics list and owned segment
+  array. Exact retail class, list head and constructor/destructor
+  paths still need verification.
+- The source Venom constructor is incomplete and its Lookaround
+  routine does not establish opcode15's command dispatch/completion.
+
+No new retail PE was accessible in the working environment. These
+are hypotheses, not a basis for live list traversal or restoration.
+
+Added a targeted offline inspector, reusing the existing authenticated
+PE parser. With GNU objdump or llvm-objdump installed:
+
+```bash
+python3 ChatGPT/tools/inspect_spidey_venom_lifecycle.py /path/to/SpideyPC.exe > venom-native.json
+```
+
+It authenticates the exact PE before disassembling a temporary copy,
+collects bounded command/constructor/destructor windows and candidate
+vtable entries, and does not launch the game, change the executable,
+or claim verified opcode/lifetime semantics. A real original-file run
+remains pending; CI uses synthetic parser/refusal tests only.
+One original PE attachment (or this offline report) can replace
+multiple diagnostic game sessions for the next static research step.
