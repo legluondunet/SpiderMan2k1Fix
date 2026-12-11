@@ -2596,3 +2596,54 @@ malformed links and invalid offsets. Results can guide
 other-level coverage but do not authorize runtime edits.
 No new gameplay test requested. Prioritize robust V50
 behavior across levels over marginal precision gains.
+
+
+## Full-graph cycle safety and short-duration audit
+
+CI c381350: unified run48843759570 succeeded;
+Windows run48843759498 failed in regression test,
+job150190433532: 1209 passed,1 failed. The original
+linear_candidates filtered edges before looking for
+cycles; a cycle4->5->4 could survive as apparent
+linear4->5 because incoming3->4 caused exclusion
+of return edge. This is a real offline audit defect,
+not a reason to weaken the assertion. Detect all
+strongly connected components of the decoded graph
+first, including self-loops and non-wait classes,
+exclude cyclic nodes from candidate edges. Iterative
+algorithm covers up to8192 nodes without recursion.
+Test actual cycle expectation [4,5,6], mixed-class
+cycles, long chain/ring, and seeded reachability oracle.
+Unknown/malformed layouts remain disclosed, so absence
+of a decoded cycle is not proof of actual native
+causal independence.
+
+Independent local audit of mounted original
+L5A1_T(1).trg (SHA256 reverified against recorded
+148728a450eda9b95212c8842a13f3ad156eeadab5e0bd0b73e0d3c40f2445f5)
+found no cycles in decoded links, same77 literal waits,
+same seven candidate paths. Duration inventory:
+1:5,4:32,16:4,32:5,48:5,64:6,96:2,105:1,
+115:2,128:7,256:6,356:1,656:1.
+37/77 have duration<=4 ticks; native handoff dominates
+their total span. V50 field log174119 contains63
+adjustments including3 original1 (nodes182,183,315)
+and31 original4. Original1 becomes5, theoretical
+native successor span6->10 versus reference9.
+Original4 becomes8, successor span8->12 matching
+reference12. Do not equate changed literal with
+fivefold slowdown of actual command. Do not exempt
+short waits merely due to relative literal growth;
+27 of them are on the formerly failing main chain.
+
+Add per-duration model profile and very-short count
+to generic audit, report adjusted literal, native,
+reference and trial successor span and absolute
+added ticks, rounding. Out-of-range adjusted
+durations refused. Tests cover1,4,32,65535.
+No native modifications, V50 preserved. For other
+levels, audit the original TRG and compare runtime
+eligibility/scene behavior; currently only one
+original level resource available. Next useful
+evidence is independent level coverage, not enabling
+the detached balanced model prematurely.

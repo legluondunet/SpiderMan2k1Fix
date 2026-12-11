@@ -69,7 +69,53 @@ def inventory(b):
     return links,waits,unknown,malformed
 
 
+def cyclic_nodes(links):
+    """SCCs of the full decoded graph, before filtering any edges.
+
+    Iterative Kosaraju avoids recursion on long original level graphs.
+    Unknown layouts are still unknown, not evidence of absent links.
+    """
+    vertices = set(links)
+    reverse = defaultdict(list)
+    for source, targets in links.items():
+        vertices.update(targets)
+        for target in targets:
+            reverse[target].append(source)
+    seen, order = set(), []
+    for root in sorted(vertices):
+        if root in seen:
+            continue
+        seen.add(root)
+        stack = [(root, iter(links.get(root, ())))]
+        while stack:
+            node, children = stack[-1]
+            target = next(children, None)
+            if target is None:
+                order.append(node)
+                stack.pop()
+            elif target not in seen:
+                seen.add(target)
+                stack.append((target, iter(links.get(target, ()))))
+    seen, cycles = set(), set()
+    for root in reversed(order):
+        if root in seen:
+            continue
+        seen.add(root)
+        stack, component = [root], []
+        while stack:
+            node = stack.pop()
+            component.append(node)
+            for parent in reverse[node]:
+                if parent not in seen:
+                    seen.add(parent)
+                    stack.append(parent)
+        if len(component) > 1 or root in links.get(root, ()):
+            cycles.update(component)
+    return cycles
+
+
 def linear_candidates(links, waits):
+    cycles = cyclic_nodes(links)
     incoming = defaultdict(list)
     for source, targets in links.items():
         for target in targets:
@@ -77,10 +123,10 @@ def linear_candidates(links, waits):
     edges = {}
     for source in sorted(waits):
         targets = links.get(source, [])
-        if len(targets) != 1:
+        if len(targets) != 1 or source in cycles:
             continue
         target = targets[0]
-        if target != source and target in waits and incoming[target] == [source]:
+        if target != source and target not in cycles and target in waits and incoming[target] == [source]:
             edges[source] = target
     roots = sorted(set(edges)-set(edges.values()))
     paths,visited = [],set()
@@ -92,7 +138,33 @@ def linear_candidates(links, waits):
             visited.add(path[-1])
             path.append(edges[path[-1]])
         paths.append(path)
-    return paths, sorted(set(edges)-visited)
+    if visited != set(edges):
+        raise ValueError("unexpected cycle after full-graph exclusion")
+    return paths, sorted(cycles)
+
+
+def wait_span(duration, step):
+    return (3+(max(0,duration-2)+step-1)//step)*step
+
+
+def duration_profile(waits):
+    """Offline V50 constant-step estimate; not a runtime eligibility test."""
+    rows = []
+    for duration, count in sorted(Counter(waits.values()).items()):
+        native = wait_span(duration,2)
+        reference = wait_span(duration,3)
+        adjusted = reference-4
+        eligible = duration <= adjusted <= 65535
+        trial = wait_span(adjusted,2) if eligible else None
+        rows.append({"duration":duration,"count":count,
+                     "native_successor_span":native,
+                     "reference_successor_span":reference,
+                     "adjusted_literal":adjusted if eligible else None,
+                     "trial_successor_span":trial,
+                     "trial_added_ticks":trial-native if eligible else None,
+                     "rounding_excess":trial-reference if eligible else None,
+                     "very_short_literal":duration<=4})
+    return rows
 
 
 def report(b):
@@ -102,11 +174,14 @@ def report(b):
         "sha256":hashlib.sha256(b).hexdigest(),
         "literal_wait_count":len(waits),
         "duration_counts":dict(sorted(Counter(waits.values()).items())),
+        "duration_profile":duration_profile(waits),
+        "very_short_wait_count":sum(d<=4 for d in waits.values()),
         "decoded_links":len(links),
         "unknown_layout":unknown,
         "malformed":malformed,
         "linear_candidates":[{"nodes":p,"durations":[waits[i] for i in p]} for p in paths],
         "excluded_cycle_sources":cycles,
+        "cycle_scope":"All decoded graph nodes in a cycle, including non-wait nodes and self-loops.",
         "note":"Candidates only: static links cannot establish actual activation provenance; no runtime edit authorized."
     }
 
