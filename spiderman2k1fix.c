@@ -5335,6 +5335,7 @@ static void pause_at_flip_if_background(void) {
 }
 static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD flags) {
   HRESULT hr; LONG count=InterlockedIncrement(&flip_count);
+  native_text_begin_frame();
   shadow_hd_finish_frame(count);
   focus_timeline_pulse(1,count,self);
   if(debug_log_enabled &&
@@ -5512,6 +5513,7 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
   if(permitted && borderless_back) {
     RECT content={menu_map.left,menu_map.top,menu_map.right,menu_map.bottom};
     SpiderSDL3ControllerSetup_DrawToSurface(borderless_back,&content);
+    native_text_draw(borderless_back,&content);
   }
   /* F9 also supports the two static title/slate screens before the main
    * menu: these draw a single 3D primitive each frame. Keep the stricter
