@@ -42,6 +42,7 @@
 #include "input_notacquired_retry.h"
 #include "pickup_shadow_trace.h"
 #include "fps_timing_trace.h"
+#include "native_text_entry_trace.h"
 #include "alt_latch_recovery.h"
 #include "native_joystick_unplug.h"
 #include "native_joystick_reconnect.h"
@@ -6039,6 +6040,7 @@ static DWORD initialize_body(LPVOID unused) {
   /* The supported executable is already SHA-verified and the logger is
    * enabled only with [Debug] Log=1. Read-only inventory, never DllMain. */
   if(debug_log_enabled)SpiderSystemDiagnostics_Log(log_line);
+  if(debug_log_enabled)native_text_trace_install(log_line);
   /* Passive profile setup only: independent DI8 discovery begins later,
    * on the game's real window and Flip thread, never under loader lock.
    * All original gameplay controls are preserved. */
