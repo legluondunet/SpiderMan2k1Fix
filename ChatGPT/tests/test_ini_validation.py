@@ -313,5 +313,6 @@ def test_wide_culling_requires_no_generated_ini_option(runner,tmp_path):
 def test_retired_script_wait_cadence_trial_requires_migration(runner,tmp_path,value):
     result,detail=validate(runner,tmp_path,
         f"[Display]\nFPSLimit=30\n[Debug]\nLog=1\nScriptWaitCadenceTrial={value}\n")
-    assert result[0]>=1 and result[2]==0,detail
-    assert "Unknown key" in detail
+    # Unknown keys are warnings; startup repair handles warnings as well as errors.
+    assert result==(0,1,1),detail
+    assert "Unknown key [Debug] ScriptWaitCadenceTrial" in detail
