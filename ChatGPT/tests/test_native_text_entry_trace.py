@@ -8,11 +8,11 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_native_editor_trace_scopes_only_verified_calls():
     h = (ROOT / "native_text_entry_trace.h").read_text()
     core = (ROOT / "spiderman2k1fix.c").read_text()
-    targets = [0x48DC10] * 4 + [0x505720, 0x50A650, 0x50C180, 0x50C180, 0x458700, 0x471C50]
-    sites = [0x49E5B3, 0x49E609, 0x4A02B5, 0x4A04E0, 0x48DFE5, 0x48E032, 0x48E111, 0x48E301, 0x48DE90, 0x49E5DD]
+    targets = [0x48DC10] * 4 + [0x505720, 0x50A650, 0x50C180, 0x50C180, 0x458700, 0x471C50, 0x471C50]
+    sites = [0x49E5B3, 0x49E609, 0x4A02B5, 0x4A04E0, 0x48DFE5, 0x48E032, 0x48E111, 0x48E301, 0x48DE90, 0x49E5DD, 0x49E5F0]
     block = h.split("static const BYTE expected[][5]={", 1)[1].split("};", 1)[0]
     signatures = re.findall(r"\{([^{}]+)\}", block)
-    assert len(signatures) == 10
+    assert len(signatures) == 11
     for site, target, signature in zip(sites, targets, signatures):
         raw = bytes(int(value, 16) for value in signature.split(","))
         assert raw[0] == 0xE8 and len(raw) == 5
@@ -84,12 +84,14 @@ def test_navigation_sound_uses_native_menu_effect_only_on_actual_directional_mov
     assert "move-sound-calls=%u" in h
 
 
-def test_valid_cheat_sound_boost_is_scoped_to_native_success_branch():
+def test_cheat_result_sound_boost_is_scoped_to_both_native_result_branches():
     h = (ROOT / "native_text_entry_trace.h").read_text()
-    wrapper = h.split("static int __cdecl native_text_cheat_success_sound(", 1)[1].split("static void native_text_prepare_iteration", 1)[0]
-    assert "native_text_cheat_sound_verified && effect==0x1du && volume==0x2000u && pan==0u" in wrapper
+    wrapper = h.split("static int __cdecl native_text_cheat_result_sound(", 1)[1].split("static void native_text_prepare_iteration", 1)[0]
+    assert "native_text_cheat_sound_verified && (effect==0x1du || effect==0x1bu) && volume==0x2000u && pan==0u" in wrapper
     assert "volume=0x3fffu;" in wrapper
     assert wrapper.count("return original(effect,volume,pan);") == 1
     assert "0x49e5cfu,success_branch,sizeof(success_branch)" in h
     sites = h.split("static const uintptr_t sites[]={", 1)[1].split("};", 1)[0]
-    assert "0x49e5ddu" in sites and "0x49e5f0u" not in sites and "0x49e5d4u" not in sites
+    assert "0x49e5ddu" in sites and "0x49e5f0u" in sites and "0x49e5d4u" not in sites
+    assert "0x49e5eeu,rejection_branch,sizeof(rejection_branch)" in h
+    assert "invalid cheat sound 0x1B volume 0x2000 -> 0x3FFF" in wrapper
