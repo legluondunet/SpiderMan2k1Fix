@@ -36,3 +36,10 @@ No runtime changes or Dreamcast UI fidelity claim. Original table report is offl
 ## Isolated controller selector policy
 
 `text_selector.h` provides a provisional 6x6 A-Z/0-9 grid and three double-width bottom-row commands (SPACE, BACK, OK). It returns one semantic command per neutral-armed press, never stores or edits the text itself, and rejects conflicting inputs. Physical keyboard activity, lost eligibility and changes in the verified nonzero session token disarm input. No autorepeat or persistent pending command. Cross/A selects a cell, Circle/B cancels and Square/X deletes in the proposed adapter. The caller still needs to authenticate editor ownership, supply the session token, render the grid and arbitrate keyboard/controller inputs before delivering a single native editor command. The selector has no runtime call site yet. This provisional layout is not claimed to match Dreamcast. Host C regression tests cover all glyphs, directional bounds, editing commands and neutral/focus/owner guards.
+
+
+## First runtime ownership diagnostic
+
+With `[Debug] Log=1`, five source-verified CALL wrappers observe the four known editor callers and the original editor input update at 0x48DFE5. All original arguments, return values and native calls are preserved; no text buffer contents or characters are logged. The diagnostic reports entry type, first native update and exit result/update count for at most 32 outer sessions. It does not activate the selector, modify controller routing or change game timing. All five signatures must match before code changes; the original calls are restored if post-write verification fails. Log=0 does not install these wrappers.
+
+Field test: enter SPECIAL > CHEATS, type a short string, cancel; enter again, submit a known code. At a normal save opportunity, open INPUT NAME, type a test name and cancel (or confirm a disposable new slot). Return to normal menus. Collect the game log and check TEXT-OWNER entry/update/exit pairs. No controller-only typing yet; this tests the lifetime evidence needed before wiring the selector. Native Windows and Wine field validation pending.
