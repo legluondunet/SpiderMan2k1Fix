@@ -964,7 +964,7 @@ void SpiderSDL3Universal_OnFlip(HWND hwnd,int menu,int gameplay,
     }
     return;
   }
-  /* The authenticated CHEATS editor owns controller actions exclusively.
+  /* The authenticated CHEATS or SAVE NAME editor owns controller actions exclusively.
    * Never leak generic Enter/Escape or direction keys into its input loop.
    * Keep the existing selected controller and native DI isolation. */
   if(SpiderTextEntry_Active()) {
