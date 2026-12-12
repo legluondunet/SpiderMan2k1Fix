@@ -1,4 +1,4 @@
-"""Source contracts for the guarded experimental CHEATS editor."""
+"""Source contracts for the guarded experimental CHEATS and SAVE NAME editor."""
 from pathlib import Path
 import re
 
@@ -30,14 +30,15 @@ def test_native_editor_trace_scopes_only_verified_calls():
         assert forbidden not in h
 
 
-def test_cheats_controller_route_requires_verified_owner_and_visible_grid():
+def test_shared_controller_route_requires_verified_owner_and_visible_grid():
     h = (ROOT / "native_text_entry_trace.h").read_text()
     core = (ROOT / "spiderman2k1fix.c").read_text()
     route = (ROOT / "sdl3_universal_gameplay.c").read_text()
     active = h.split("int SpiderTextEntry_Active(void) {", 1)[1].split("}", 1)[0]
     assert "native_text_depth==1u" in active
     assert "native_text_site==0x49e5b3u || native_text_site==0x49e609u" in active
-    assert "0x4a02b5u" not in active and "0x4a04e0u" not in active
+    assert "native_text_site==0x4a02b5u || native_text_site==0x4a04e0u" in active
+    assert set(re.findall(r"native_text_site==0x([0-9a-f]+)u", active)) == {"49e5b3", "49e609", "4a02b5", "4a04e0"}
     assert "native_text_pad_ready &&" in h and "native_text_grid_ready &&" in h
     assert "native_text_read(0x6b792cu,latch,sizeof(latch))" in h
     assert "if(latch[i]==0xffu){physical=1;break;}" in h
