@@ -8,11 +8,11 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_native_editor_trace_scopes_only_verified_calls():
     h = (ROOT / "native_text_entry_trace.h").read_text()
     core = (ROOT / "spiderman2k1fix.c").read_text()
-    targets = [0x48DC10] * 4 + [0x505720, 0x50A650, 0x50C180, 0x50C180]
-    sites = [0x49E5B3, 0x49E609, 0x4A02B5, 0x4A04E0, 0x48DFE5, 0x48E032, 0x48E111, 0x48E301]
+    targets = [0x48DC10] * 4 + [0x505720, 0x50A650, 0x50C180, 0x50C180, 0x458700]
+    sites = [0x49E5B3, 0x49E609, 0x4A02B5, 0x4A04E0, 0x48DFE5, 0x48E032, 0x48E111, 0x48E301, 0x48DE90]
     block = h.split("static const BYTE expected[][5]={", 1)[1].split("};", 1)[0]
     signatures = re.findall(r"\{([^{}]+)\}", block)
-    assert len(signatures) == 8
+    assert len(signatures) == 9
     for site, target, signature in zip(sites, targets, signatures):
         raw = bytes(int(value, 16) for value in signature.split(","))
         assert raw[0] == 0xE8 and len(raw) == 5
@@ -43,9 +43,16 @@ def test_cheats_controller_route_requires_verified_owner_and_visible_grid():
     assert "if(latch[i]==0xffu){physical=1;break;}" in h
     assert "spider_text_editor_map_valid(&native_text_map)" in h
     assert "if(!original && result)native_text_delivered" in h
-    assert "if(ok)native_text_grid_ready=1;" in h
+    assert "native_text_drawn=1;" in h
+    assert "native_text_grid_ready=native_text_drawn;" in h
     assert "native_text_begin_frame();" in core
-    assert core.index("native_text_draw(borderless_back,&content)") < core.index("f9_capture_completed_menu_flip(count,f9_still_ready)")
+    assert "native_text_draw(borderless_back,&content)" not in core
+    assert "FillRect(" not in h and "CreateFontA(" not in h
+    assert "color(rgb[0],rgb[1],rgb[2]);" in h
+    assert "y!=167" in h
+    assert 'draw(x,y,label,arg4,arg5)' in h
+    assert "y-95+(int)(i/13u)*30" in h
+    assert "physical,GetTickCount()" in h
     exclusive = route.split("if(SpiderTextEntry_Active()) {", 1)[1].split("/* Check the native shell", 1)[0]
     assert "if(!release_all())" in exclusive
     assert "menu_arm=menu_previous=0;" in exclusive
