@@ -120,15 +120,16 @@ static void native_text_move_sound(void) {
     ((int (__cdecl *)(unsigned,unsigned,unsigned))(uintptr_t)0x471c50u)(0x29u,0x3fffu,0u);
     ++native_text_move_sounds;
 }
-/* This wrapper is reached only from the successful Shell_Cheats branch,
- * after native code validation. Do not change the shared volume PUSH
- * (the invalid-code branch also uses it), or play a second sample. */
-static int __cdecl native_text_cheat_success_sound(unsigned effect,unsigned volume,unsigned pan) {
+/* Both verified Shell_Cheats result branches use the original effects.
+ * Raise only their request gain; keep one native playback per result. */
+static int __cdecl native_text_cheat_result_sound(unsigned effect,unsigned volume,unsigned pan) {
     typedef int (__cdecl *SoundFn)(unsigned,unsigned,unsigned);
     SoundFn original=(SoundFn)(uintptr_t)0x471c50u;
-    if(native_text_cheat_sound_verified && effect==0x1du && volume==0x2000u && pan==0u) {
+    if(native_text_cheat_sound_verified && (effect==0x1du || effect==0x1bu) && volume==0x2000u && pan==0u) {
         volume=0x3fffu;
-        native_text_report("TEXT-PAD: valid cheat sound 0x1D volume 0x2000 -> 0x3FFF");
+        native_text_report(effect==0x1du?
+            "TEXT-PAD: valid cheat sound 0x1D volume 0x2000 -> 0x3FFF":
+            "TEXT-PAD: invalid cheat sound 0x1B volume 0x2000 -> 0x3FFF");
     }
     return original(effect,volume,pan);
 }
@@ -268,27 +269,27 @@ static void __cdecl native_text_update(void) {
     }
 }
 
-/* All ten original relative CALLs must agree before the first write.
+/* All eleven original relative CALLs must agree before the first write.
  * Protect each distinct page exactly once.
  * Abort without writing if any preflight/protection acquisition fails. */
 static int native_text_trace_install(void (*logger)(const char *)) {
-    static const uintptr_t sites[]={0x49e5b3u,0x49e609u,0x4a02b5u,0x4a04e0u,0x48dfe5u,0x48e032u,0x48e111u,0x48e301u,0x48de90u,0x49e5ddu};
+    static const uintptr_t sites[]={0x49e5b3u,0x49e609u,0x4a02b5u,0x4a04e0u,0x48dfe5u,0x48e032u,0x48e111u,0x48e301u,0x48de90u,0x49e5ddu,0x49e5f0u};
     static const BYTE expected[][5]={
         {0xe8,0x58,0xf6,0xfe,0xff},{0xe8,0x02,0xf6,0xfe,0xff},
         {0xe8,0x56,0xd9,0xfe,0xff},{0xe8,0x2b,0xd7,0xfe,0xff},
         {0xe8,0x36,0x77,0x07,0x00},
         {0xe8,0x19,0xc6,0x07,0x00},{0xe8,0x6a,0xe0,0x07,0x00},
         {0xe8,0x7a,0xde,0x07,0x00},{0xe8,0x6b,0xa8,0xfc,0xff},
-        {0xe8,0x6e,0x36,0xfd,0xff}
+        {0xe8,0x6e,0x36,0xfd,0xff},{0xe8,0x5b,0x36,0xfd,0xff}
     };
     const uintptr_t hooks[]={(uintptr_t)native_text_cheats1,(uintptr_t)native_text_cheats2,
                              (uintptr_t)native_text_save1,(uintptr_t)native_text_save2,
                              (uintptr_t)native_text_update,(uintptr_t)native_text_key,
                              (uintptr_t)native_text_action,(uintptr_t)native_text_action,(uintptr_t)native_text_draw,
-                             (uintptr_t)native_text_cheat_success_sound};
-    uintptr_t pages[10];
-    DWORD old[10],discard;
-    BYTE patches[10][5];
+                             (uintptr_t)native_text_cheat_result_sound,(uintptr_t)native_text_cheat_result_sound};
+    uintptr_t pages[11];
+    DWORD old[11],discard;
+    BYTE patches[11][5];
     SYSTEM_INFO si;
     unsigned i,j,n=0,protected_count=0;
     int ok=1;
@@ -323,18 +324,20 @@ static int native_text_trace_install(void (*logger)(const char *)) {
             !memcmp((const void*)(uintptr_t)0x49403du,menu_sound,sizeof(menu_sound)) &&
             !memcmp((const void*)(uintptr_t)0x471c50u,sound_entry,sizeof(sound_entry));
         /* Original CMP/JE distinguishes an accepted cheat from failure.
-         * The volume immediate is shared, so authenticate the branch and
-         * replace only its success CALL; the rejection CALL is untouched. */
+         * Authenticate both result branches and retain the original
+         * shared volume immediate and all other callers. */
         {
             static const BYTE success_branch[]={0x83,0xfe,0xff,0x6a,0x00,
                 0x68,0x00,0x20,0x00,0x00,0x74,0x13,0x6a,0x1d,
                 0xe8,0x6e,0x36,0xfd,0xff};
+            static const BYTE rejection_branch[]={0x6a,0x1b,0xe8,0x5b,0x36,0xfd,0xff,0x83,0xc4,0x0c};
             native_text_cheat_sound_verified=
                 !memcmp((const void*)(uintptr_t)0x49e5cfu,success_branch,sizeof(success_branch)) &&
+                !memcmp((const void*)(uintptr_t)0x49e5eeu,rejection_branch,sizeof(rejection_branch)) &&
                 !memcmp((const void*)(uintptr_t)0x471c50u,sound_entry,sizeof(sound_entry));
             logger(native_text_cheat_sound_verified?
-                "TEXT-PAD: valid cheat volume boost verified (0x1D)":
-                "TEXT-PAD: valid cheat volume boost refused; native volume retained");
+                "TEXT-PAD: cheat result volume boost verified (0x1D and 0x1B)":
+                "TEXT-PAD: cheat result volume boost refused; native volume retained");
         }
         logger(native_text_move_sound_verified?
             "TEXT-PAD: original menu navigation sound verified (0x29)":
@@ -342,7 +345,7 @@ static int native_text_trace_install(void (*logger)(const char *)) {
     }
     GetSystemInfo(&si);
     if(!si.dwPageSize || (si.dwPageSize&(si.dwPageSize-1u)))return 0;
-    for(i=0;i<10u;i++) {
+    for(i=0;i<11u;i++) {
         uintptr_t page=sites[i]&~((uintptr_t)si.dwPageSize-1u);
         uint32_t relative=(uint32_t)(hooks[i]-(sites[i]+5u));
         if(sites[i]+4u-page>=si.dwPageSize ||
@@ -368,12 +371,12 @@ static int native_text_trace_install(void (*logger)(const char *)) {
         logger("TEXT-OWNER: refused code-page protection change");
         return 0;
     }
-    for(i=0;i<10u;i++)memcpy((void*)sites[i],patches[i],5u);
-    for(i=0;i<10u;i++)
+    for(i=0;i<11u;i++)memcpy((void*)sites[i],patches[i],5u);
+    for(i=0;i<11u;i++)
         if(memcmp((const void*)sites[i],patches[i],5u)!=0 ||
            !FlushInstructionCache(GetCurrentProcess(),(void*)sites[i],5u))ok=0;
     if(!ok) {
-        for(i=0;i<10u;i++) {
+        for(i=0;i<11u;i++) {
             memcpy((void*)sites[i],expected[i],5u);
             FlushInstructionCache(GetCurrentProcess(),(void*)sites[i],5u);
         }
@@ -387,7 +390,7 @@ static int native_text_trace_install(void (*logger)(const char *)) {
     }
     native_text_report=logger;
     native_text_installed=1;
-    logger("TEXT-OWNER: verified ten CALLs; Dreamcast-style native CHEATS and SAVE NAME letters with directional repeat");
+    logger("TEXT-OWNER: verified eleven CALLs; Dreamcast-style native CHEATS and SAVE NAME letters with directional repeat");
     return 1;
 }
 #endif
