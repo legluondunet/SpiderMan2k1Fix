@@ -1,7 +1,7 @@
 #ifndef SPIDER_NATIVE_TEXT_ENTRY_TRACE_H
 #define SPIDER_NATIVE_TEXT_ENTRY_TRACE_H
-/* Experimental CHEATS-only controller editor. Native save callers remain
- * diagnostic only. Install after exact SHA verification, with Log=1.
+/* Experimental shared CHEATS and SAVE NAME controller editor.
+ * Install after exact SHA verification, with Log=1.
  * Original text buffers, edit/validation/sound code stay game-owned. */
 #include <windows.h>
 #include <stdint.h>
@@ -29,7 +29,8 @@ static SpiderTextEditorMap native_text_map;
 int SpiderTextEntry_Active(void) {
     return native_text_installed && native_text_depth==1u &&
         native_text_thread==GetCurrentThreadId() &&
-        (native_text_site==0x49e5b3u || native_text_site==0x49e609u);
+        (native_text_site==0x49e5b3u || native_text_site==0x49e609u ||
+         native_text_site==0x4a02b5u || native_text_site==0x4a04e0u);
 }
 void SpiderTextEntry_ResetPad(void) {
     native_text_pad_id=0;native_text_hwnd=NULL;
@@ -358,7 +359,7 @@ static int native_text_trace_install(void (*logger)(const char *)) {
     }
     native_text_report=logger;
     native_text_installed=1;
-    logger("TEXT-OWNER: verified nine CALLs; Dreamcast-style native CHEATS letters and directional repeat, saves diagnostic only");
+    logger("TEXT-OWNER: verified nine CALLs; Dreamcast-style native CHEATS and SAVE NAME letters with directional repeat");
     return 1;
 }
 #endif
