@@ -136,12 +136,11 @@ static int __cdecl native_text_draw(int x,int y,const char *label,int arg4,int a
         "A","B","C","D","E","F","G","H","I","J","K","L","M",
         "N","O","P","Q","R","S","T","U","V","W","X","Y","Z"
     };
-    static const char *const button_names[]={"","A","B","X","Y","CROSS","CIRCLE","SQUARE","TRIANGLE"};
     SpiderNativeTextDrawFn draw=(SpiderNativeTextDrawFn)(uintptr_t)0x458700u;
     SpiderNativeTextColorFn color=(SpiderNativeTextColorFn)(uintptr_t)0x458640u;
     unsigned rgb[3],i,labels[4]={0};
     uint16_t vid=0;uint32_t id=0;
-    const char *south="SELECT",*east="BACK";
+    const char *guide="SOUTH SELECT   EAST BACK";
     int result;
     if(!SpiderTextEntry_Active() || !native_text_pad_ready ||
        !native_text_hwnd || GetForegroundWindow()!=native_text_hwnd ||
@@ -169,14 +168,12 @@ static int __cdecl native_text_draw(int x,int y,const char *label,int arg4,int a
             if(vid==0x054cu){labels[0]=5;labels[1]=6;}
             else if(vid==0x045eu){labels[0]=1;labels[1]=2;}
         }
-        if(labels[0]>0 && labels[0]<=8)south=button_names[labels[0]];
-        if(labels[1]>0 && labels[1]<=8)east=button_names[labels[1]];
+        if(labels[0]==5 && labels[1]==6)guide="CROSS SELECT   CIRCLE BACK";
+        else if(labels[0]==1 && labels[1]==2)guide="A SELECT   B BACK";
+        else if(labels[0]==2 && labels[1]==1)guide="B SELECT   A BACK";
     }
     color(128u,128u,128u);
-    if(strcmp(south,"SELECT"))draw(x-91,y+56,south,arg4,arg5);
-    draw(x-42,y+56,"SELECT",arg4,arg5);
-    if(strcmp(east,"BACK"))draw(x+29,y+56,east,arg4,arg5);
-    draw(x+86,y+56,"BACK",arg4,arg5);
+    draw(x,y+56,guide,arg4,arg5);
     color(rgb[0],rgb[1],rgb[2]);
     native_text_drawn=1;
     return result;
