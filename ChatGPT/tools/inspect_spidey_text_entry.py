@@ -24,7 +24,7 @@ KEY_NAME_CALL = 0x48E048
 KEY_NAME_SIGNATURE = bytes.fromhex("e8 03 35 07 00")
 KEY_NAME = 0x501550
 WINDOWS = (
-    ("input_name_context", INPUT_NAME, 0x48E400),
+    ("input_name_context", INPUT_NAME, 0x48E4A9),
     ("cheats_context", CHEATS, CHEATS + 0x500),
     ("key_name_context", KEY_NAME, KEY_NAME + 0x100),
 )
