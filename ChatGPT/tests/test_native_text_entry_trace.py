@@ -59,3 +59,25 @@ def test_cheats_controller_route_requires_verified_owner_and_visible_grid():
     assert "SpiderTextEntry_StagePad(hwnd,id,held);" in exclusive
     assert "return;" in exclusive and "pulse(" not in exclusive
     assert "SpiderTextEntry_ResetPad();" in route.split("static void restore_original(const char *reason) {", 1)[1]
+
+
+def test_navigation_sound_uses_native_menu_effect_only_on_actual_directional_move():
+    h = (ROOT / "native_text_entry_trace.h").read_text()
+    sound = h.split("static void native_text_move_sound(void) {", 1)[1].split("}", 1)[0]
+    assert "if(!native_text_move_sound_verified)return;" in sound
+    assert "0x471c50u)(0x29u,0x3fffu,0u);" in sound
+    assert "++native_text_move_sounds;" in sound
+    prepare = h.split("static void native_text_prepare_iteration(void) {", 1)[1].split("/* Use the game's own FINISH", 1)[0]
+    assert prepare.index("if(!native_text_eligible()") < prepare.index("previous_cell=native_text_selector.cell;")
+    assert prepare.index("previous_cell=native_text_selector.cell;") < prepare.index("command=spider_text_update")
+    assert prepare.index("command=spider_text_update") < prepare.index("native_text_move_sound();")
+    assert "previous_session==native_text_sessions" in prepare
+    assert "previous_cell<=SPIDER_TEXT_CELL_OK" in prepare
+    assert "native_text_selector.cell!=previous_cell" in prepare
+    assert "command.action==SPIDER_TEXT_NONE" in prepare
+    assert "!physical && native_text_held && native_text_held<=SPIDER_TEXT_RIGHT" in prepare
+    assert "!(native_text_held&(native_text_held-1u))" in prepare
+    assert h.count("native_text_move_sound();") == 1
+    assert "0x49403du,menu_sound,sizeof(menu_sound)" in h
+    assert "0x471c50u,sound_entry,sizeof(sound_entry)" in h
+    assert "move-sound-calls=%u" in h
