@@ -80,7 +80,7 @@ int main(void) {
     clock_ms=UINT32_MAX-100u;
     assert(tick(&s,0).action==SPIDER_TEXT_NONE);
     assert(tick(&s,SPIDER_TEXT_LEFT).action==SPIDER_TEXT_NONE && s.cell==3);
-    clock_ms=249;
+    clock_ms=250;
     assert(tick(&s,SPIDER_TEXT_LEFT).action==SPIDER_TEXT_NONE && s.cell==2);
     assert(tick(&s,SPIDER_TEXT_LEFT|SPIDER_TEXT_SELECT).action==SPIDER_TEXT_NONE);
     clock_ms+=500;
