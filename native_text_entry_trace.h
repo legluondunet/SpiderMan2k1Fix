@@ -7,7 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <ddraw.h>
+#include "sdl3_gamepad_probe.h"
 #include "native_text_entry_api.h"
 #include "text_editor_adapter.h"
 
@@ -17,7 +17,7 @@ static void (*native_text_report)(const char *);
 static unsigned native_text_depth,native_text_iterations,native_text_sessions;
 static DWORD native_text_thread;
 static int native_text_installed;
-static unsigned native_text_site,native_text_pad_ready,native_text_grid_ready;
+static unsigned native_text_site,native_text_pad_ready,native_text_grid_ready,native_text_drawn;
 static unsigned native_text_held,native_text_map_checked,native_text_reports;
 static uint32_t native_text_pad_id;
 static HWND native_text_hwnd;
@@ -32,12 +32,14 @@ int SpiderTextEntry_Active(void) {
 }
 void SpiderTextEntry_ResetPad(void) {
     native_text_pad_id=0;native_text_hwnd=NULL;
-    native_text_pad_ready=native_text_grid_ready=0;
+    native_text_pad_ready=native_text_grid_ready=native_text_drawn=0;
     spider_text_reset(&native_text_selector);
     spider_text_editor_clear(&native_text_adapter);
 }
 static void native_text_begin_frame(void) {
-    native_text_pad_ready=native_text_grid_ready=0;
+    native_text_grid_ready=native_text_drawn;
+    native_text_drawn=0;
+    native_text_pad_ready=0;
 }
 static int native_text_read(uintptr_t address,void *out,SIZE_T length) {
     SIZE_T n=0;
@@ -112,67 +114,72 @@ static void native_text_prepare_iteration(void) {
     BYTE latch[256];unsigned i;int physical=0;
     SpiderTextCommand command;
     if(!native_text_eligible() || !native_text_read(0x6b792cu,latch,sizeof(latch))) {
-        SpiderTextEntry_ResetPad();return;
+        /* The first SDL3 sample must survive until the next native draw.
+         * Never deliver an action before its grid has been rendered. */
+        spider_text_reset(&native_text_selector);
+        spider_text_editor_clear(&native_text_adapter);
+        return;
     }
     for(i=0;i<256u;i++)if(latch[i]==0xffu){physical=1;break;}
-    command=spider_text_update(&native_text_selector,1,native_text_sessions,native_text_held,physical);
+    command=spider_text_update(&native_text_selector,1,native_text_sessions,native_text_held,physical,GetTickCount());
     spider_text_editor_prepare(&native_text_adapter,1,native_text_sessions,
         native_text_iterations,physical,&native_text_map,command);
 }
 
-/* Provisional in-backbuffer UI, inside the existing centered 4:3 canvas.
- * No external HWND, message loop, font-table writes or native asset edits.
- * A failed draw keeps the editor on its original keyboard input path. */
-static RECT native_text_rect(const RECT *content,int l,int t,int r,int b) {
-    RECT q;
-    int w=content->right-content->left,h=content->bottom-content->top;
-    q.left=content->left+MulDiv(l,w,640);q.right=content->left+MulDiv(r,w,640);
-    q.top=content->top+MulDiv(t,h,480);q.bottom=content->top+MulDiv(b,h,480);
-    return q;
-}
-static void native_text_draw(IDirectDrawSurface7 *surface,const RECT *content) {
-    static const char glyphs[]="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    static const char *const actions[]={"SPACE","BACK","OK"};
-    HDC dc=NULL;HFONT font;int saved,ok=1;unsigned i;
-    HBRUSH brush=(HBRUSH)GetStockObject(DC_BRUSH);
-    RECT panel;
-    if(!SpiderTextEntry_Active() || !native_text_pad_ready || !surface || !content ||
-       content->right-content->left<320 || content->bottom-content->top<240 ||
-       GetForegroundWindow()!=native_text_hwnd)return;
-    if(FAILED(IDirectDrawSurface7_GetDC(surface,&dc)) || !dc)return;
-    saved=SaveDC(dc);
-    if(!saved){IDirectDrawSurface7_ReleaseDC(surface,dc);return;}
-    font=CreateFontA(-MulDiv(19,content->bottom-content->top,480),0,0,0,FW_BOLD,
-        FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,
-        ANTIALIASED_QUALITY,DEFAULT_PITCH|FF_SWISS,"Arial");
-    if(!font)ok=0;
-    if(ok) {
-        HGDIOBJ previous=SelectObject(dc,font);
-        if(!previous || previous==HGDI_ERROR || !brush)ok=0;
+/* Use the game's own FINISH label render call, in its original native
+ * render queue. Coordinate space: 512x240. The message at y=55 and
+ * the native entry at y=196 remain untouched. No opaque panel or GDI. */
+typedef int (__cdecl *SpiderNativeTextDrawFn)(int,int,const char *,int,int);
+typedef void (__cdecl *SpiderNativeTextColorFn)(unsigned,unsigned,unsigned);
+static int __cdecl native_text_draw(int x,int y,const char *label,int arg4,int arg5) {
+    static const char glyphs[26][2]={
+        "A","B","C","D","E","F","G","H","I","J","K","L","M",
+        "N","O","P","Q","R","S","T","U","V","W","X","Y","Z"
+    };
+    static const char *const button_names[]={"","A","B","X","Y","CROSS","CIRCLE","SQUARE","TRIANGLE"};
+    SpiderNativeTextDrawFn draw=(SpiderNativeTextDrawFn)(uintptr_t)0x458700u;
+    SpiderNativeTextColorFn color=(SpiderNativeTextColorFn)(uintptr_t)0x458640u;
+    unsigned rgb[3],i,labels[4]={0};
+    uint16_t vid=0;uint32_t id=0;
+    const char *south="SELECT",*east="BACK";
+    int result;
+    if(!SpiderTextEntry_Active() || !native_text_pad_ready ||
+       !native_text_hwnd || GetForegroundWindow()!=native_text_hwnd ||
+       y!=167 || !native_text_read(0x60d24cu,rgb,sizeof(rgb)))
+        return draw(x,y,label,arg4,arg5);
+    for(i=0;i<26u;i++) {
+        unsigned selected=native_text_selector.cell==i;
+        color(selected?128u:78u,selected?128u:68u,selected?128u:115u);
+        draw(x-188+(int)(i%13u)*31,y-95+(int)(i/13u)*30,glyphs[i],arg4,arg5);
     }
-    if(ok) {
-        SetBkMode(dc,TRANSPARENT);
-        panel=native_text_rect(content,140,96,500,304);
-        SetDCBrushColor(dc,RGB(12,21,39));
-        if(!FillRect(dc,&panel,brush))ok=0;
-        for(i=0;i<39u && ok;i++) {
-            int row=i<36u?(int)(i/6u):6;
-            int column=i<36u?(int)(i%6u):(int)(2u*(i-36u));
-            int x=150+column*57,y=102+row*28,width=i<36u?53:110;
-            RECT cell=native_text_rect(content,x,y,x+width,y+25);
-            char letter[2]={i<36u?glyphs[i]:0,0};
-            const char *label=i<36u?letter:actions[i-36u];
-            int selected=native_text_selector.cell==i;
-            SetDCBrushColor(dc,selected?RGB(158,45,38):RGB(36,52,77));
-            if(!FillRect(dc,&cell,brush))ok=0;
-            SetTextColor(dc,selected?RGB(255,230,158):RGB(232,237,251));
-            if(!DrawTextA(dc,label,-1,&cell,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX))ok=0;
+    for(i=SPIDER_TEXT_CELL_SPACE;i<=SPIDER_TEXT_CELL_BACK;i++) {
+        unsigned selected=native_text_selector.cell==i;
+        color(selected?128u:78u,selected?128u:68u,selected?128u:115u);
+        draw(x,y-36+(int)(i-SPIDER_TEXT_CELL_SPACE)*18,
+             i==SPIDER_TEXT_CELL_SPACE?"SPACE":"BACKSPACE",arg4,arg5);
+    }
+    /* Keep the native localized FINISH string, render it only once. */
+    i=native_text_selector.cell==SPIDER_TEXT_CELL_OK;
+    color(i?128u:78u,i?128u:68u,i?128u:115u);
+    result=draw(x,y,label,arg4,arg5);
+    /* Native font guide, based on the actual SDL face labels.
+     * Text-only approximation of the Dreamcast button icons. */
+    if(SpiderSDL3Probe_SelectedGuideLabels(labels,&vid,&id) && id==native_text_pad_id) {
+        if(!labels[0] && !labels[1]) {
+            if(vid==0x054cu){labels[0]=5;labels[1]=6;}
+            else if(vid==0x045eu){labels[0]=1;labels[1]=2;}
         }
+        if(labels[0]>0 && labels[0]<=8)south=button_names[labels[0]];
+        if(labels[1]>0 && labels[1]<=8)east=button_names[labels[1]];
     }
-    RestoreDC(dc,saved);
-    if(font)DeleteObject(font);
-    if(FAILED(IDirectDrawSurface7_ReleaseDC(surface,dc)))ok=0;
-    if(ok)native_text_grid_ready=1;
+    color(128u,128u,128u);
+    if(strcmp(south,"SELECT"))draw(x-91,y+56,south,arg4,arg5);
+    draw(x-42,y+56,"SELECT",arg4,arg5);
+    if(strcmp(east,"BACK"))draw(x+29,y+56,east,arg4,arg5);
+    draw(x+86,y+56,"BACK",arg4,arg5);
+    color(rgb[0],rgb[1],rgb[2]);
+    native_text_drawn=1;
+    return result;
 }
 
 static int native_text_call(unsigned site,char *buffer,int first,int second,const char *label) {
@@ -231,25 +238,25 @@ static void __cdecl native_text_update(void) {
     }
 }
 
-/* All eight original relative CALLs must agree before the first write.
+/* All nine original relative CALLs must agree before the first write.
  * Protect each distinct page exactly once.
  * Abort without writing if any preflight/protection acquisition fails. */
 static int native_text_trace_install(void (*logger)(const char *)) {
-    static const uintptr_t sites[]={0x49e5b3u,0x49e609u,0x4a02b5u,0x4a04e0u,0x48dfe5u,0x48e032u,0x48e111u,0x48e301u};
+    static const uintptr_t sites[]={0x49e5b3u,0x49e609u,0x4a02b5u,0x4a04e0u,0x48dfe5u,0x48e032u,0x48e111u,0x48e301u,0x48de90u};
     static const BYTE expected[][5]={
         {0xe8,0x58,0xf6,0xfe,0xff},{0xe8,0x02,0xf6,0xfe,0xff},
         {0xe8,0x56,0xd9,0xfe,0xff},{0xe8,0x2b,0xd7,0xfe,0xff},
         {0xe8,0x36,0x77,0x07,0x00},
         {0xe8,0x19,0xc6,0x07,0x00},{0xe8,0x6a,0xe0,0x07,0x00},
-        {0xe8,0x7a,0xde,0x07,0x00}
+        {0xe8,0x7a,0xde,0x07,0x00},{0xe8,0x6b,0xa8,0xfc,0xff}
     };
     const uintptr_t hooks[]={(uintptr_t)native_text_cheats1,(uintptr_t)native_text_cheats2,
                              (uintptr_t)native_text_save1,(uintptr_t)native_text_save2,
                              (uintptr_t)native_text_update,(uintptr_t)native_text_key,
-                             (uintptr_t)native_text_action,(uintptr_t)native_text_action};
-    uintptr_t pages[8];
-    DWORD old[8],discard;
-    BYTE patches[8][5];
+                             (uintptr_t)native_text_action,(uintptr_t)native_text_action,(uintptr_t)native_text_draw};
+    uintptr_t pages[9];
+    DWORD old[9],discard;
+    BYTE patches[9][5];
     SYSTEM_INFO si;
     unsigned i,j,n=0,protected_count=0;
     int ok=1;
@@ -265,9 +272,18 @@ static int native_text_trace_install(void (*logger)(const char *)) {
             return 0;
         }
     }
+    /* Native font entry and RGB setter are original retail code. */
+    {
+        static const BYTE draw_sig[]={0xa1,0xa8,0xd5,0x60,0x00,0x25,0xff,0x00,0x00,0x00};
+        static const BYTE color_sig[]={0x8b,0x44,0x24,0x04,0x8b,0x4c,0x24,0x08,0x8b,0x54,0x24,0x0c};
+        if(memcmp((const void*)(uintptr_t)0x458700u,draw_sig,sizeof(draw_sig)) ||
+           memcmp((const void*)(uintptr_t)0x458640u,color_sig,sizeof(color_sig))) {
+            logger("TEXT-OWNER: refused native font signature");return 0;
+        }
+    }
     GetSystemInfo(&si);
     if(!si.dwPageSize || (si.dwPageSize&(si.dwPageSize-1u)))return 0;
-    for(i=0;i<8u;i++) {
+    for(i=0;i<9u;i++) {
         uintptr_t page=sites[i]&~((uintptr_t)si.dwPageSize-1u);
         uint32_t relative=(uint32_t)(hooks[i]-(sites[i]+5u));
         if(sites[i]+4u-page>=si.dwPageSize ||
@@ -293,12 +309,12 @@ static int native_text_trace_install(void (*logger)(const char *)) {
         logger("TEXT-OWNER: refused code-page protection change");
         return 0;
     }
-    for(i=0;i<8u;i++)memcpy((void*)sites[i],patches[i],5u);
-    for(i=0;i<8u;i++)
+    for(i=0;i<9u;i++)memcpy((void*)sites[i],patches[i],5u);
+    for(i=0;i<9u;i++)
         if(memcmp((const void*)sites[i],patches[i],5u)!=0 ||
            !FlushInstructionCache(GetCurrentProcess(),(void*)sites[i],5u))ok=0;
     if(!ok) {
-        for(i=0;i<8u;i++) {
+        for(i=0;i<9u;i++) {
             memcpy((void*)sites[i],expected[i],5u);
             FlushInstructionCache(GetCurrentProcess(),(void*)sites[i],5u);
         }
@@ -312,7 +328,7 @@ static int native_text_trace_install(void (*logger)(const char *)) {
     }
     native_text_report=logger;
     native_text_installed=1;
-    logger("TEXT-OWNER: verified eight CALLs; experimental CHEATS controller input, saves diagnostic only");
+    logger("TEXT-OWNER: verified nine CALLs; Dreamcast-style native CHEATS letters and directional repeat, saves diagnostic only");
     return 1;
 }
 #endif
