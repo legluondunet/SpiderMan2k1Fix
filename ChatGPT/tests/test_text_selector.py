@@ -17,8 +17,9 @@ def test_controller_text_selector(tmp_path):
 #include <assert.h>
 #include "text_selector.h"
 
+static uint32_t clock_ms;
 static SpiderTextCommand tick(SpiderTextSelector *s,unsigned key) {
-    return spider_text_update(s,1,1,key,0);
+    return spider_text_update(s,1,1,key,0,clock_ms++);
 }
 static SpiderTextCommand press(SpiderTextSelector *s,unsigned key) {
     assert(tick(s,0).action==SPIDER_TEXT_NONE);
@@ -27,52 +28,75 @@ static SpiderTextCommand press(SpiderTextSelector *s,unsigned key) {
 int main(void) {
     SpiderTextSelector s={0};
     SpiderTextCommand c;
-    unsigned i,j;
-    /* No activation while a button is held on entry. */
+    unsigned i,j,col;
     assert(tick(&s,SPIDER_TEXT_SELECT).action==SPIDER_TEXT_NONE);
     c=press(&s,SPIDER_TEXT_SELECT);
     assert(c.action==SPIDER_TEXT_INSERT && c.character=='A');
+    clock_ms+=5000;
     assert(tick(&s,SPIDER_TEXT_SELECT).action==SPIDER_TEXT_NONE);
     assert(tick(&s,SPIDER_TEXT_DELETE).action==SPIDER_TEXT_NONE);
     assert(press(&s,SPIDER_TEXT_RIGHT).action==SPIDER_TEXT_NONE && s.cell==1);
     assert(press(&s,SPIDER_TEXT_SELECT).character=='B');
-    /* Every cell has a valid directional neighbor (or stays at boundary). */
-    for(i=0;i<39;i++) for(j=1;j<=8;j*=2)
-        assert(spider_text_move(i,j)<39);
-    for(i=0;i<6;i++) {
-        assert(spider_text_move(30+i,SPIDER_TEXT_DOWN)==36+i/2);
-        assert(spider_text_move(36+i/2,SPIDER_TEXT_UP)==30+2*(i/2));
+    for(i=0;i<29;i++) for(j=1;j<=8;j*=2) {
+        col=6;
+        assert(spider_text_move(i,j,&col)<29);
     }
-    /* Every glyph maps once, without the selector managing native text. */
-    for(i=0;i<36;i++) {
+    for(i=0;i<13;i++) {
+        col=i;
+        assert(spider_text_move(i,SPIDER_TEXT_DOWN,&col)==13+i);
+        assert(spider_text_move(13+i,SPIDER_TEXT_DOWN,&col)==26);
+        assert(spider_text_move(26,SPIDER_TEXT_UP,&col)==13+i);
+    }
+    col=0;
+    assert(spider_text_move(0,SPIDER_TEXT_LEFT,&col)==12);
+    assert(spider_text_move(12,SPIDER_TEXT_RIGHT,&col)==0);
+    for(i=0;i<26;i++) {
         s.cell=i;
         c=press(&s,SPIDER_TEXT_SELECT);
-        assert(c.action==SPIDER_TEXT_INSERT);
-        assert(c.character=="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"[i]);
+        assert(c.action==SPIDER_TEXT_INSERT && c.character=='A'+(int)i);
     }
-    assert(press(&s,SPIDER_TEXT_DOWN).action==SPIDER_TEXT_NONE && s.cell==38);
-    assert(press(&s,SPIDER_TEXT_SELECT).action==SPIDER_TEXT_ACCEPT);
-    assert(press(&s,SPIDER_TEXT_LEFT).action==SPIDER_TEXT_NONE && s.cell==37);
+    assert(press(&s,SPIDER_TEXT_DOWN).action==SPIDER_TEXT_NONE && s.cell==26);
+    assert(press(&s,SPIDER_TEXT_SELECT).character==' ');
+    assert(press(&s,SPIDER_TEXT_DOWN).action==SPIDER_TEXT_NONE && s.cell==27);
     assert(press(&s,SPIDER_TEXT_SELECT).action==SPIDER_TEXT_ERASE);
-    assert(press(&s,SPIDER_TEXT_LEFT).action==SPIDER_TEXT_NONE && s.cell==36);
-    c=press(&s,SPIDER_TEXT_SELECT);
-    assert(c.action==SPIDER_TEXT_INSERT && c.character==' ');
+    assert(press(&s,SPIDER_TEXT_DOWN).action==SPIDER_TEXT_NONE && s.cell==28);
+    assert(press(&s,SPIDER_TEXT_SELECT).action==SPIDER_TEXT_ACCEPT);
     assert(press(&s,SPIDER_TEXT_DELETE).action==SPIDER_TEXT_ERASE);
     assert(press(&s,SPIDER_TEXT_CANCEL).action==SPIDER_TEXT_ABORT);
-    /* Conflicts, physical keyboard and owner/focus changes fail closed. */
+    /* Immediate direction, then time-based repeat; never catch up in bursts. */
+    s.cell=0;clock_ms=1000;
     assert(tick(&s,0).action==SPIDER_TEXT_NONE);
-    assert(tick(&s,SPIDER_TEXT_SELECT|SPIDER_TEXT_CANCEL).action==SPIDER_TEXT_NONE);
+    assert(tick(&s,SPIDER_TEXT_RIGHT).action==SPIDER_TEXT_NONE && s.cell==1);
+    clock_ms=1350;
+    assert(tick(&s,SPIDER_TEXT_RIGHT).action==SPIDER_TEXT_NONE && s.cell==1);
+    assert(tick(&s,SPIDER_TEXT_RIGHT).action==SPIDER_TEXT_NONE && s.cell==2);
+    clock_ms=1436;
+    assert(tick(&s,SPIDER_TEXT_RIGHT).action==SPIDER_TEXT_NONE && s.cell==3);
+    clock_ms=10000;
+    assert(tick(&s,SPIDER_TEXT_RIGHT).action==SPIDER_TEXT_NONE && s.cell==4);
     assert(tick(&s,SPIDER_TEXT_SELECT).action==SPIDER_TEXT_NONE);
+    assert(tick(&s,SPIDER_TEXT_RIGHT).action==SPIDER_TEXT_NONE && s.cell==4);
+    /* Time wrap, collision, keyboard and session/focus reset. */
+    clock_ms=UINT32_MAX-100u;
     assert(tick(&s,0).action==SPIDER_TEXT_NONE);
-    assert(spider_text_update(&s,1,1,SPIDER_TEXT_SELECT,1).action==SPIDER_TEXT_NONE);
-    assert(tick(&s,SPIDER_TEXT_SELECT).action==SPIDER_TEXT_NONE);
-    assert(spider_text_update(&s,0,1,0,0).action==SPIDER_TEXT_NONE);
-    assert(s.session==0 && s.cell==0 && !s.armed);
-    assert(spider_text_update(&s,1,2,SPIDER_TEXT_SELECT,0).action==SPIDER_TEXT_NONE);
-    assert(spider_text_update(&s,1,2,0,0).action==SPIDER_TEXT_NONE);
-    assert(spider_text_update(&s,1,3,SPIDER_TEXT_SELECT,0).action==SPIDER_TEXT_NONE);
-    assert(spider_text_update(&s,1,3,0,0).action==SPIDER_TEXT_NONE);
-    assert(spider_text_update(&s,1,3,SPIDER_TEXT_SELECT,0).character=='A');
+    assert(tick(&s,SPIDER_TEXT_LEFT).action==SPIDER_TEXT_NONE && s.cell==3);
+    clock_ms=249;
+    assert(tick(&s,SPIDER_TEXT_LEFT).action==SPIDER_TEXT_NONE && s.cell==2);
+    assert(tick(&s,SPIDER_TEXT_LEFT|SPIDER_TEXT_SELECT).action==SPIDER_TEXT_NONE);
+    clock_ms+=500;
+    assert(tick(&s,SPIDER_TEXT_LEFT).action==SPIDER_TEXT_NONE && s.cell==2);
+    assert(tick(&s,0).action==SPIDER_TEXT_NONE);
+    assert(tick(&s,SPIDER_TEXT_RIGHT).action==SPIDER_TEXT_NONE && s.cell==3);
+    assert(spider_text_update(&s,1,1,SPIDER_TEXT_RIGHT,1,clock_ms++).action==SPIDER_TEXT_NONE);
+    clock_ms+=1000;
+    assert(tick(&s,SPIDER_TEXT_RIGHT).action==SPIDER_TEXT_NONE && s.cell==3);
+    assert(spider_text_update(&s,0,1,0,0,clock_ms++).action==SPIDER_TEXT_NONE);
+    assert(s.session==0 && s.cell==0 && !s.armed && !s.repeating);
+    assert(spider_text_update(&s,1,2,SPIDER_TEXT_SELECT,0,clock_ms++).action==SPIDER_TEXT_NONE);
+    assert(spider_text_update(&s,1,2,0,0,clock_ms++).action==SPIDER_TEXT_NONE);
+    assert(spider_text_update(&s,1,3,SPIDER_TEXT_SELECT,0,clock_ms++).action==SPIDER_TEXT_NONE);
+    assert(spider_text_update(&s,1,3,0,0,clock_ms++).action==SPIDER_TEXT_NONE);
+    assert(spider_text_update(&s,1,3,SPIDER_TEXT_SELECT,0,clock_ms++).character=='A');
     return 0;
 }
 ''')
