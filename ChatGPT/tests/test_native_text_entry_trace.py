@@ -1,4 +1,4 @@
-"""Source contracts for the first native ownership diagnostic."""
+"""Source contracts for the guarded experimental CHEATS editor."""
 from pathlib import Path
 import re
 
@@ -8,11 +8,11 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_native_editor_trace_scopes_only_verified_calls():
     h = (ROOT / "native_text_entry_trace.h").read_text()
     core = (ROOT / "spiderman2k1fix.c").read_text()
-    targets = [0x48DC10] * 4 + [0x505720]
-    sites = [0x49E5B3, 0x49E609, 0x4A02B5, 0x4A04E0, 0x48DFE5]
+    targets = [0x48DC10] * 4 + [0x505720, 0x50A650, 0x50C180, 0x50C180]
+    sites = [0x49E5B3, 0x49E609, 0x4A02B5, 0x4A04E0, 0x48DFE5, 0x48E032, 0x48E111, 0x48E301]
     block = h.split("static const BYTE expected[][5]={", 1)[1].split("};", 1)[0]
     signatures = re.findall(r"\{([^{}]+)\}", block)
-    assert len(signatures) == 5
+    assert len(signatures) == 8
     for site, target, signature in zip(sites, targets, signatures):
         raw = bytes(int(value, 16) for value in signature.split(","))
         assert raw[0] == 0xE8 and len(raw) == 5
@@ -26,5 +26,29 @@ def test_native_editor_trace_scopes_only_verified_calls():
     assert "native_text_thread==GetCurrentThreadId()" in h
     assert "if(debug_log_enabled)native_text_trace_install(log_line);" in core
     assert core.index("if (!supported_exe())") < core.index("native_text_trace_install(log_line)")
-    for forbidden in ("SendInput(", "buffer[", "strlen(buffer", "text_editor_adapter.h", "text_selector.h"):
+    for forbidden in ("SendInput(", "buffer[", "strlen(buffer", "WriteProcessMemory("):
         assert forbidden not in h
+
+
+def test_cheats_controller_route_requires_verified_owner_and_visible_grid():
+    h = (ROOT / "native_text_entry_trace.h").read_text()
+    core = (ROOT / "spiderman2k1fix.c").read_text()
+    route = (ROOT / "sdl3_universal_gameplay.c").read_text()
+    active = h.split("int SpiderTextEntry_Active(void) {", 1)[1].split("}", 1)[0]
+    assert "native_text_depth==1u" in active
+    assert "native_text_site==0x49e5b3u || native_text_site==0x49e609u" in active
+    assert "0x4a02b5u" not in active and "0x4a04e0u" not in active
+    assert "native_text_pad_ready &&" in h and "native_text_grid_ready &&" in h
+    assert "native_text_read(0x6b792cu,latch,sizeof(latch))" in h
+    assert "if(latch[i]==0xffu){physical=1;break;}" in h
+    assert "spider_text_editor_map_valid(&native_text_map)" in h
+    assert "if(!original && result)native_text_delivered" in h
+    assert "if(ok)native_text_grid_ready=1;" in h
+    assert "native_text_begin_frame();" in core
+    assert core.index("native_text_draw(borderless_back,&content)") < core.index("f9_capture_completed_menu_flip(count,f9_still_ready)")
+    exclusive = route.split("if(SpiderTextEntry_Active()) {", 1)[1].split("/* Check the native shell", 1)[0]
+    assert "if(!release_all())" in exclusive
+    assert "menu_arm=menu_previous=0;" in exclusive
+    assert "SpiderTextEntry_StagePad(hwnd,id,held);" in exclusive
+    assert "return;" in exclusive and "pulse(" not in exclusive
+    assert "SpiderTextEntry_ResetPad();" in route.split("static void restore_original(const char *reason) {", 1)[1]
