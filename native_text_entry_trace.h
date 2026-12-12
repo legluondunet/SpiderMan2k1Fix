@@ -16,7 +16,8 @@ typedef void (__cdecl *SpiderNativeTextUpdateFn)(void);
 static void (*native_text_report)(const char *);
 static unsigned native_text_depth,native_text_iterations,native_text_sessions;
 static DWORD native_text_thread;
-static int native_text_installed;
+static int native_text_installed,native_text_move_sound_verified;
+static unsigned native_text_move_sounds;
 static unsigned native_text_site,native_text_pad_ready,native_text_grid_ready,native_text_drawn;
 static unsigned native_text_held,native_text_map_checked,native_text_reports;
 static uint32_t native_text_pad_id;
@@ -110,8 +111,16 @@ static BYTE __cdecl native_text_action(DWORD mask,DWORD fresh,DWORD once) {
     if(!original && result)native_text_delivered(mask==SPIDER_TEXT_CONFIRM_MASK?"accept":"cancel");
     return (BYTE)result;
 }
+/* Same sound, volume and third argument as the original MainMenu
+ * selection-change path at 0x49403D..0x49404D. The original audio engine
+ * owns playback and sound volume. No new sample or mixer. */
+static void native_text_move_sound(void) {
+    if(!native_text_move_sound_verified)return;
+    ((int (__cdecl *)(unsigned,unsigned,unsigned))(uintptr_t)0x471c50u)(0x29u,0x3fffu,0u);
+    ++native_text_move_sounds;
+}
 static void native_text_prepare_iteration(void) {
-    BYTE latch[256];unsigned i;int physical=0;
+    BYTE latch[256];unsigned i,previous_cell,previous_session;int physical=0;
     SpiderTextCommand command;
     if(!native_text_eligible() || !native_text_read(0x6b792cu,latch,sizeof(latch))) {
         /* The first SDL3 sample must survive until the next native draw.
@@ -121,7 +130,17 @@ static void native_text_prepare_iteration(void) {
         return;
     }
     for(i=0;i<256u;i++)if(latch[i]==0xffu){physical=1;break;}
+    previous_cell=native_text_selector.cell;
+    previous_session=native_text_selector.session;
     command=spider_text_update(&native_text_selector,1,native_text_sessions,native_text_held,physical,GetTickCount());
+    /* Directional repeats also pass here, once per actual movement.
+     * No sound on neutral, blocked directions, owner reset or edits:
+     * original native editor already handles its own edit sounds. */
+    if(previous_session==native_text_sessions && previous_cell<=SPIDER_TEXT_CELL_OK &&
+       native_text_selector.cell!=previous_cell && command.action==SPIDER_TEXT_NONE &&
+       !physical && native_text_held && native_text_held<=SPIDER_TEXT_RIGHT &&
+       !(native_text_held&(native_text_held-1u)))
+        native_text_move_sound();
     spider_text_editor_prepare(&native_text_adapter,1,native_text_sessions,
         native_text_iterations,physical,&native_text_map,command);
 }
@@ -191,6 +210,7 @@ static int native_text_call(unsigned site,char *buffer,int first,int second,cons
         native_text_map_checked=0;
         SpiderTextEntry_ResetPad();
         native_text_iterations=0;
+        native_text_move_sounds=0;
         ++native_text_sessions;
         if(native_text_sessions<=32u) {
             snprintf(line,sizeof(line),"TEXT-OWNER: enter session=%u site=%08lX kind=%s",
@@ -203,8 +223,8 @@ static int native_text_call(unsigned site,char *buffer,int first,int second,cons
     --native_text_depth;
     if(outer) {
         if(native_text_sessions<=32u) {
-            snprintf(line,sizeof(line),"TEXT-OWNER: exit session=%u result=%d updates=%u",
-                     native_text_sessions,result,native_text_iterations);
+            snprintf(line,sizeof(line),"TEXT-OWNER: exit session=%u result=%d updates=%u move-sound-calls=%u",
+                     native_text_sessions,result,native_text_iterations,native_text_move_sounds);
             native_text_report(line);
         }
         SpiderTextEntry_ResetPad();
@@ -277,6 +297,19 @@ static int native_text_trace_install(void (*logger)(const char *)) {
            memcmp((const void*)(uintptr_t)0x458640u,color_sig,sizeof(color_sig))) {
             logger("TEXT-OWNER: refused native font signature");return 0;
         }
+    }
+    /* Optional audio addition: verify both original menu call+arguments
+     * and native callee entry. A mismatch leaves text input functional. */
+    {
+        static const BYTE menu_sound[]={0x6a,0x00,0x68,0xff,0x3f,0x00,0x00,0x6a,0x29,
+                                       0xe8,0x05,0xdc,0xfd,0xff,0x83,0xc4,0x0c};
+        static const BYTE sound_entry[]={0x53,0x56,0x8b,0x74,0x24,0x0c,0x57,0x8b,0xde,0x8b,0xd6};
+        native_text_move_sound_verified=
+            !memcmp((const void*)(uintptr_t)0x49403du,menu_sound,sizeof(menu_sound)) &&
+            !memcmp((const void*)(uintptr_t)0x471c50u,sound_entry,sizeof(sound_entry));
+        logger(native_text_move_sound_verified?
+            "TEXT-PAD: original menu navigation sound verified (0x29)":
+            "TEXT-PAD: navigation sound signature mismatch; silent navigation preserved");
     }
     GetSystemInfo(&si);
     if(!si.dwPageSize || (si.dwPageSize&(si.dwPageSize-1u)))return 0;
