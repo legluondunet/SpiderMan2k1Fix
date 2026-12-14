@@ -1,7 +1,8 @@
 #ifndef SPIDER_AUDIO_MIX_TRACE_H
 #define SPIDER_AUDIO_MIX_TRACE_H
-/* Issue #202. Temporary Log=1-only positional-loop coefficient trial.
- * Restore only authenticated positional loops with coefficient 1024 or 2048.
+/* Issue #202. Temporary Log=1-only positional distance trial.
+ * Restore Dreamcast far distance D instead of PC 2*D, at both native
+ * sound start and update call sites. Previous coefficient trial disabled.
  * Samples, pan, pitch, allocation and game-owned gain fields unchanged.
  * Called only after supported_exe(). Verified CALL sites, never a global
  * DirectSound hook. Native functions are called exactly once. */
@@ -183,27 +184,67 @@ static void __cdecl mix_trace_spatial(uint32_t mask,int left,int right) {
     }
 }
 
-/* All nine original rel32 CALLs are preflighted before any write.
+/* The original PC calls construct near=D/4 and far=2*D from the
+ * unchanged bank parameter D. DC passes near=D/4 and far=D.
+ * Preserve the original native distance/panning routine and every other
+ * argument. Refuse unexpected caller geometry. Do not change global
+ * distance functions or game camera/visibility. */
+typedef uint32_t (__cdecl *MixDistanceFn)(const int32_t *,int,int);
+static int mix_distance_original;
+static DWORD mix_distance_last[2];
+static unsigned mix_distance_count[2];
+static int mix_distance_far(int near_distance,int far_distance) {
+    if(mix_distance_original || far_distance<=0 || far_distance>131070 ||
+       (far_distance&1) || near_distance!=far_distance/8)return far_distance;
+    return far_distance/2;
+}
+static uint32_t mix_distance_call(const int32_t *position,int near_distance,
+                                  int far_distance,unsigned phase) {
+    int applied=mix_distance_far(near_distance,far_distance);
+    uint32_t result=((MixDistanceFn)(uintptr_t)0x4e6d90u)(position,near_distance,applied);
+    DWORD now=GetTickCount();
+    if(mix_trace_log && mix_distance_count[phase]<128u &&
+       (!mix_distance_count[phase] || (DWORD)(now-mix_distance_last[phase])>=1000u)) {
+        char line[200];
+        mix_distance_count[phase]++;
+        mix_distance_last[phase]=now;
+        snprintf(line,sizeof(line),
+            "AUDIO-MIX-DISTANCE: %s near=%d original-far=%d applied-far=%d L=%u R=%u",
+            phase?"UPDATE":"START",near_distance,far_distance,applied,
+            (unsigned)(result&0xffffu),(unsigned)(result>>16));
+        mix_trace_log(line);
+    }
+    return result;
+}
+static uint32_t __cdecl mix_distance_start(const int32_t *position,int near_distance,int far_distance) {
+    return mix_distance_call(position,near_distance,far_distance,0u);
+}
+static uint32_t __cdecl mix_distance_update(const int32_t *position,int near_distance,int far_distance) {
+    return mix_distance_call(position,near_distance,far_distance,1u);
+}
+
+/* All eleven original rel32 CALLs are preflighted before any write.
  * Protect each distinct page exactly once and roll back on failure. */
 static int mix_trace_install(void (*logger)(const char *)) {
     static const uintptr_t sites[]={0x471d2fu,0x471fc7u,0x472094u,0x471e5du,
-        0x4721d1u,0x4722d9u,0x472817u,0x47283bu,0x472856u};
+        0x4721d1u,0x4722d9u,0x472817u,0x47283bu,0x472856u,0x471f4au,0x47204du};
     static const BYTE expected[][5]={
         {0xe8,0x5c,0x07,0x00,0x00},{0xe8,0xc4,0x04,0x00,0x00},
         {0xe8,0xa7,0xfc,0xff,0xff},{0xe8,0x8e,0x24,0x09,0x00},
         {0xe8,0x1a,0x21,0x09,0x00},{0xe8,0x12,0x20,0x09,0x00},
         {0xe8,0xd4,0x1a,0x09,0x00},{0xe8,0xb0,0x1a,0x09,0x00},
-        {0xe8,0x95,0x1a,0x09,0x00}};
+        {0xe8,0x95,0x1a,0x09,0x00},{0xe8,0x41,0x4e,0x07,0x00},{0xe8,0x3e,0x4d,0x07,0x00}};
     const uintptr_t hooks[]={(uintptr_t)mix_trace_start_plain,(uintptr_t)mix_trace_start_pos,
         (uintptr_t)mix_trace_spatial,(uintptr_t)mix_trace_volume_update,
         (uintptr_t)mix_trace_volume_mute,(uintptr_t)mix_trace_volume_resume,
-        (uintptr_t)mix_trace_volume_start,(uintptr_t)mix_trace_volume_start,(uintptr_t)mix_trace_volume_start};
-    uintptr_t pages[9];DWORD old[9],discard;BYTE patches[9][5],actual[5];
+        (uintptr_t)mix_trace_volume_start,(uintptr_t)mix_trace_volume_start,(uintptr_t)mix_trace_volume_start,
+        (uintptr_t)mix_distance_start,(uintptr_t)mix_distance_update};
+    uintptr_t pages[11];DWORD old[11],discard;BYTE patches[11][5],actual[5];
     SYSTEM_INFO si;unsigned i,j,n=0,protected_count=0;int ok=1;
     if(!logger || sizeof(void*)!=4 || (uintptr_t)GetModuleHandleA(NULL)!=0x400000u)return 0;
     GetSystemInfo(&si);
     if(!si.dwPageSize || (si.dwPageSize&(si.dwPageSize-1u)))return 0;
-    for(i=0;i<9u;i++) {
+    for(i=0;i<11u;i++) {
         uintptr_t page=sites[i]&~((uintptr_t)si.dwPageSize-1u);
         uint32_t relative=(uint32_t)(hooks[i]-(sites[i]+5u));
         if(sites[i]+4u-page>=si.dwPageSize ||
@@ -227,11 +268,11 @@ static int mix_trace_install(void (*logger)(const char *)) {
         logger("AUDIO-MIX: refused page protection; native audio unchanged");
         return 0;
     }
-    for(i=0;i<9u;i++)memcpy((void*)sites[i],patches[i],5);
-    for(i=0;i<9u;i++)
+    for(i=0;i<11u;i++)memcpy((void*)sites[i],patches[i],5);
+    for(i=0;i<11u;i++)
         if(memcmp((const void*)sites[i],patches[i],5) ||
            !FlushInstructionCache(GetCurrentProcess(),(void*)sites[i],5))ok=0;
-    if(!ok)for(i=0;i<9u;i++) {
+    if(!ok)for(i=0;i<11u;i++) {
         memcpy((void*)sites[i],expected[i],5);
         FlushInstructionCache(GetCurrentProcess(),(void*)sites[i],5);
     }
@@ -243,10 +284,16 @@ static int mix_trace_install(void (*logger)(const char *)) {
         return 0;
     }
     mix_trace_log=logger;
-    mix_trial_ready=mix_trace_read(0x54f9f0u,mix_trial_lut,sizeof(mix_trial_lut));
-    logger(mix_trial_ready?
-        "AUDIO-MIX: nine CALLs verified; experimental positional loop 25/50 percent coefficient restoration ACTIVE":
-        "AUDIO-MIX: nine CALLs verified; LUT unavailable; original mix unchanged");
+    /* Isolate distance from the earlier coefficient experiment. */
+    mix_trial_ready=0;
+    {
+        char value[8]={0};
+        mix_distance_original=GetEnvironmentVariableA("SPIDERMAN2K1FIX_AUDIO_DISTANCE_ORIGINAL",
+            value,sizeof(value))==1 && value[0]=='1';
+    }
+    logger(mix_distance_original?
+        "AUDIO-MIX: eleven CALLs verified; original PC distance BASELINE; coefficient trial OFF":
+        "AUDIO-MIX: eleven CALLs verified; Dreamcast positional distance D ACTIVE; coefficient trial OFF");
     return 1;
 }
 #endif
