@@ -1,8 +1,9 @@
 #ifndef SPIDER_AUDIO_MIX_TRACE_H
 #define SPIDER_AUDIO_MIX_TRACE_H
-/* Issue #202. Temporary Log=1-only positional distance trial.
- * Restore Dreamcast far distance D instead of PC 2*D, at both native
- * sound start and update call sites. Previous coefficient trial disabled.
+/* Issue #202. Temporary Log=1-only combined positional mixer trial.
+ * Restore Dreamcast far distance D instead of PC 2*D at native start/update,
+ * and re-enable the previously tested 1024/2048 positional loop coefficients.
+ * Independent environment switches retain baseline and isolated trials.
  * Samples, pan, pitch, allocation and game-owned gain fields unchanged.
  * Called only after supported_exe(). Verified CALL sites, never a global
  * DirectSound hook. Native functions are called exactly once. */
@@ -284,16 +285,25 @@ static int mix_trace_install(void (*logger)(const char *)) {
         return 0;
     }
     mix_trace_log=logger;
-    /* Isolate distance from the earlier coefficient experiment. */
-    mix_trial_ready=0;
     {
         char value[8]={0};
+        int coefficient_original;
+        int lut_ready;
         mix_distance_original=GetEnvironmentVariableA("SPIDERMAN2K1FIX_AUDIO_DISTANCE_ORIGINAL",
             value,sizeof(value))==1 && value[0]=='1';
+        value[0]=0;
+        coefficient_original=GetEnvironmentVariableA("SPIDERMAN2K1FIX_AUDIO_COEFFICIENT_ORIGINAL",
+            value,sizeof(value))==1 && value[0]=='1';
+        lut_ready=mix_trace_read(0x54f9f0u,mix_trial_lut,sizeof(mix_trial_lut));
+        mix_trial_ready=!coefficient_original && lut_ready;
+        logger(mix_distance_original?
+            "AUDIO-MIX: eleven CALLs verified; original PC distance BASELINE":
+            "AUDIO-MIX: eleven CALLs verified; Dreamcast positional distance D ACTIVE");
+        logger(mix_trial_ready?
+            "AUDIO-MIX: positional loop 25/50 percent coefficient restoration ACTIVE":
+            coefficient_original?"AUDIO-MIX: coefficient trial OFF (baseline switch)":
+            "AUDIO-MIX: coefficient trial OFF (LUT unavailable)");
     }
-    logger(mix_distance_original?
-        "AUDIO-MIX: eleven CALLs verified; original PC distance BASELINE; coefficient trial OFF":
-        "AUDIO-MIX: eleven CALLs verified; Dreamcast positional distance D ACTIVE; coefficient trial OFF");
     return 1;
 }
 #endif
