@@ -1,4 +1,4 @@
-"""The temporary #202 probe must not replace any audio gain or sample."""
+"""Scope and native-call checks for the temporary #202 positional-loop trial."""
 from pathlib import Path
 import re
 import struct
@@ -23,10 +23,19 @@ class AudioMixTraceTests(unittest.TestCase):
                          [0x472490, 0x472490, 0x471D40] + [0x5042F0] * 6)
         self.assertTrue(all(c[0] == 0xE8 and len(c) == 5 for c in calls))
 
-    def test_passthrough_and_log_gate(self):
+    def test_scoped_trial_and_log_gate(self):
         source = (ROOT / "audio_mix_trace.h").read_text()
         self.assertEqual(source.count("(code,pitch,left,right,param,coeff);"), 2)
-        self.assertEqual(source.count("0x5042f0u)(slot,volume);"), 1)
+        self.assertEqual(source.count("0x5042f0u)(slot,applied);"), 1)
+        self.assertIn("kind==MIX_TRIAL_MUTE", source)
+        self.assertIn("(coeff!=1024u && coeff!=2048u)", source)
+        self.assertIn("mix_trial_pending.code!=code", source)
+        self.assertIn("owner->code!=code", source)
+        self.assertIn("(packed>>16)!=coeff", source)
+        self.assertIn("adjusted=((unsigned)gain*coeff)>>12;", source)
+        self.assertIn("volume!=mix_trial_byte((adjusted*global)>>14)", source)
+        self.assertIn("return mix_trial_byte(adjusted);", source)
+        self.assertIn("if(kind==MIX_TRIAL_START)memset(owner,0,sizeof(*owner));", source)
         self.assertEqual(source.count("0x471d40u)(mask,left,right);"), 1)
         self.assertIn("if(debug_log_enabled)mix_trace_install(log_line);",
                       (ROOT / "spiderman2k1fix.c").read_text())
