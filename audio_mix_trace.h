@@ -1,7 +1,8 @@
 #ifndef SPIDER_AUDIO_MIX_TRACE_H
 #define SPIDER_AUDIO_MIX_TRACE_H
-/* Issue #202. Temporary Log=1-only observation of the original PC mixer.
- * No gain, sample, pan, pitch, allocation or playback policy changes.
+/* Issue #202. Temporary Log=1-only positional-loop coefficient trial.
+ * Restore only authenticated positional loops with coefficient 1024 or 2048.
+ * Samples, pan, pitch, allocation and game-owned gain fields unchanged.
  * Called only after supported_exe(). Verified CALL sites, never a global
  * DirectSound hook. Native functions are called exactly once. */
 #include <windows.h>
@@ -16,6 +17,10 @@ static void (*mix_trace_log)(const char *);
 static unsigned mix_trace_start_count,mix_trace_volume_count,mix_trace_spatial_count;
 static DWORD mix_trace_last_volume[32],mix_trace_last_spatial[32];
 static unsigned mix_trace_volume_seen[32],mix_trace_spatial_seen[32];
+static BYTE mix_trial_lut[256];
+static int mix_trial_ready;
+typedef struct { DWORD thread; uint32_t code, coeff; } MixTrialOwner;
+static MixTrialOwner mix_trial_pending,mix_trial_voices[32];
 
 static int mix_trace_read(uintptr_t addr,void *dst,SIZE_T len) {
     SIZE_T got=0;
@@ -53,11 +58,57 @@ static uint32_t __cdecl mix_trace_start_plain(uint32_t code,uint32_t pitch,int l
     return result;
 }
 static uint32_t __cdecl mix_trace_start_pos(uint32_t code,uint32_t pitch,int left,int right,uint32_t param,uint32_t coeff) {
-    uint32_t result=((MixStartFn)(uintptr_t)0x472490u)(code,pitch,left,right,param,coeff);
+    MixTrialOwner previous=mix_trial_pending;
+    uint32_t result;
+    mix_trial_pending.thread=GetCurrentThreadId();
+    mix_trial_pending.code=code;mix_trial_pending.coeff=coeff;
+    result=((MixStartFn)(uintptr_t)0x472490u)(code,pitch,left,right,param,coeff);
+    mix_trial_pending=previous;
     mix_trace_emit_start("START-POS",code,pitch,left,right,param,coeff,result);
     return result;
 }
-static void mix_trace_emit_volume(const char *kind,unsigned slot,int volume,int throttle) {
+/* This experiment applies the authored coefficient at the final native
+ * volume request, leaving stored gain and pan untouched. In the positional
+ * path, stored-gain already includes the global SFX scalar. Resume must
+ * not apply that scalar a second time. No changes for neutral or boosted
+ * coefficients, non-positional voices, or unexpected native calculations.
+ * The order (global first, coefficient second) may differ by rounding
+ * from the DC arithmetic; this is NOT a calibrated AICA output model. */
+enum { MIX_TRIAL_START, MIX_TRIAL_UPDATE, MIX_TRIAL_MUTE, MIX_TRIAL_RESUME };
+static int mix_trial_byte(unsigned gain) {
+    unsigned index=gain>>5;
+    return 255-(int)mix_trial_lut[index>255u?255u:index];
+}
+static int mix_trial_volume(unsigned slot,int volume,unsigned kind) {
+    uint32_t code,packed;
+    uint16_t gain,coeff,global;
+    DWORD thread=GetCurrentThreadId();
+    MixTrialOwner *owner;
+    unsigned adjusted;
+    if(slot>=32u)return volume;
+    owner=&mix_trial_voices[slot];
+    /* Every original start-volume site clears any previous slot identity. */
+    if(kind==MIX_TRIAL_START)memset(owner,0,sizeof(*owner));
+    if(!mix_trial_ready || kind==MIX_TRIAL_MUTE ||
+       !mix_trace_voice(slot,&code,&gain,&coeff) ||
+       !(code&0x80000000u) || gain>0x3fffu ||
+       (coeff!=1024u && coeff!=2048u))return volume;
+    if(kind==MIX_TRIAL_START) {
+        if(mix_trial_pending.thread!=thread || mix_trial_pending.code!=code ||
+           mix_trial_pending.coeff!=coeff || volume!=mix_trial_byte(gain))return volume;
+        *owner=mix_trial_pending;
+    } else {
+        if(owner->thread!=thread || owner->code!=code || owner->coeff!=coeff ||
+           !mix_trace_read(0x61909cu+4u*slot,&packed,4) || (packed>>16)!=coeff)return volume;
+    }
+    adjusted=((unsigned)gain*coeff)>>12;
+    if(kind==MIX_TRIAL_RESUME) {
+        if(!mix_trace_read(0x6b482cu,&global,2) || global>0x3fffu ||
+           volume!=mix_trial_byte((adjusted*global)>>14))return volume;
+    } else if(volume!=mix_trial_byte(gain))return volume;
+    return mix_trial_byte(adjusted);
+}
+static void mix_trace_emit_volume(const char *kind,unsigned slot,int volume,int original,int throttle) {
     uint32_t code;uint16_t gain,coeff;
     char line[240];DWORD now;
     if(!mix_trace_log || slot>=32u || mix_trace_volume_count>=800u ||
@@ -68,20 +119,21 @@ static void mix_trace_emit_volume(const char *kind,unsigned slot,int volume,int 
     mix_trace_volume_seen[slot]=1;mix_trace_last_volume[slot]=now;
     ++mix_trace_volume_count;
     snprintf(line,sizeof(line),
-        "AUDIO-MIX: %s slot=%u code=%08lX stored-gain=%d coeff=%u global=%u volume-byte=%d requested-ds-hundredths-dB=%d",
+        "AUDIO-MIX: %s slot=%u code=%08lX stored-gain=%d coeff=%u global=%u original-volume-byte=%d volume-byte=%d requested-ds-hundredths-dB=%d",
         kind,slot,(unsigned long)code,(int)(int16_t)gain,(unsigned)coeff,
-        mix_trace_global(),volume, (volume>=0 && volume<=255)?(volume-255)*39:0);
+        mix_trace_global(),original,volume, (volume>=0 && volume<=255)?(volume-255)*39:0);
     mix_trace_log(line);
 }
-#define MIX_VOLUME_WRAPPER(name,kind,throttle) \
+#define MIX_VOLUME_WRAPPER(name,kind,throttle,mode) \
 static void __cdecl name(unsigned slot,int volume) { \
-    ((MixVolumeFn)(uintptr_t)0x5042f0u)(slot,volume); \
-    mix_trace_emit_volume(kind,slot,volume,throttle); \
+    int applied=mix_trial_volume(slot,volume,mode); \
+    ((MixVolumeFn)(uintptr_t)0x5042f0u)(slot,applied); \
+    mix_trace_emit_volume(kind,slot,applied,volume,throttle); \
 }
-MIX_VOLUME_WRAPPER(mix_trace_volume_start,"VOLUME-START",0)
-MIX_VOLUME_WRAPPER(mix_trace_volume_update,"VOLUME-UPDATE",1)
-MIX_VOLUME_WRAPPER(mix_trace_volume_mute,"VOLUME-MUTE",0)
-MIX_VOLUME_WRAPPER(mix_trace_volume_resume,"VOLUME-RESUME",0)
+MIX_VOLUME_WRAPPER(mix_trace_volume_start,"VOLUME-START",0,MIX_TRIAL_START)
+MIX_VOLUME_WRAPPER(mix_trace_volume_update,"VOLUME-UPDATE",1,MIX_TRIAL_UPDATE)
+MIX_VOLUME_WRAPPER(mix_trace_volume_mute,"VOLUME-MUTE",0,MIX_TRIAL_MUTE)
+MIX_VOLUME_WRAPPER(mix_trace_volume_resume,"VOLUME-RESUME",0,MIX_TRIAL_RESUME)
 #undef MIX_VOLUME_WRAPPER
 
 static void __cdecl mix_trace_spatial(uint32_t mask,int left,int right) {
@@ -164,7 +216,10 @@ static int mix_trace_install(void (*logger)(const char *)) {
         return 0;
     }
     mix_trace_log=logger;
-    logger("AUDIO-MIX: nine CALLs verified; loop start/spatial/native volume/mute/resume observation only; original mix unchanged");
+    mix_trial_ready=mix_trace_read(0x54f9f0u,mix_trial_lut,sizeof(mix_trial_lut));
+    logger(mix_trial_ready?
+        "AUDIO-MIX: nine CALLs verified; experimental positional loop 25/50 percent coefficient restoration ACTIVE":
+        "AUDIO-MIX: nine CALLs verified; LUT unavailable; original mix unchanged");
     return 1;
 }
 #endif
