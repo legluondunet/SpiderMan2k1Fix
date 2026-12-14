@@ -6,6 +6,8 @@
  * Called only after supported_exe(). Verified CALL sites, never a global
  * DirectSound hook. Native functions are called exactly once. */
 #include <windows.h>
+#include <mmsystem.h>
+#include <dsound.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -108,6 +110,30 @@ static int mix_trial_volume(unsigned slot,int volume,unsigned kind) {
     } else if(volume!=mix_trial_byte(gain))return volume;
     return mix_trial_byte(adjusted);
 }
+/* Read back the live secondary buffer, on the same thread immediately
+ * after the original SetVolume wrapper. No vtable patch, no cursor or
+ * playback changes. Never report GetVolume as measured speaker output. */
+static void mix_trace_readback(const char *kind,unsigned slot,uint32_t code,int volume) {
+    IDirectSoundBuffer *buf=NULL,*primary=NULL;
+    LONG actual=0,pan=0;
+    DWORD status=0;
+    HRESULT hv,hs,hp;
+    char line[256];
+    if(slot>=32u ||
+       !mix_trace_read(0x6bbd50u+12u*slot,&buf,sizeof(buf)) ||
+       !mix_trace_read(0x6bbf1cu,&primary,sizeof(primary)) ||
+       !buf || buf==primary)return;
+    hv=buf->lpVtbl->GetVolume(buf,&actual);
+    hs=buf->lpVtbl->GetStatus(buf,&status);
+    hp=buf->lpVtbl->GetPan(buf,&pan);
+    snprintf(line,sizeof(line),
+        "AUDIO-MIX-DS: %s slot=%u code=%08lX expected=%d actual=%ld volume-hr=%08lX status=%08lX status-hr=%08lX pan=%ld pan-hr=%08lX",
+        kind,slot,(unsigned long)code,(volume-255)*39,(long)actual,
+        (unsigned long)(uint32_t)hv,(unsigned long)status,(unsigned long)(uint32_t)hs,
+        (long)pan,(unsigned long)(uint32_t)hp);
+    mix_trace_log(line);
+}
+
 static void mix_trace_emit_volume(const char *kind,unsigned slot,int volume,int original,int throttle) {
     uint32_t code;uint16_t gain,coeff;
     char line[240];DWORD now;
@@ -123,6 +149,7 @@ static void mix_trace_emit_volume(const char *kind,unsigned slot,int volume,int 
         kind,slot,(unsigned long)code,(int)(int16_t)gain,(unsigned)coeff,
         mix_trace_global(),original,volume, (volume>=0 && volume<=255)?(volume-255)*39:0);
     mix_trace_log(line);
+    mix_trace_readback(kind,slot,code,volume);
 }
 #define MIX_VOLUME_WRAPPER(name,kind,throttle,mode) \
 static void __cdecl name(unsigned slot,int volume) { \
