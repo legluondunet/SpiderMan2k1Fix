@@ -15,13 +15,22 @@ class AudioMixTraceTests(unittest.TestCase):
         addresses = [int(x, 16) for x in re.findall(r"0x([0-9a-f]+)u", sites)]
         calls = [bytes(int(x, 16) for x in re.findall(r"0x([0-9a-f]+)", group))
                  for group in re.findall(r"\{([^{}]+)\}", signature)]
-        self.assertEqual(len(addresses), 9)
-        self.assertEqual(len(calls), 9)
-        self.assertEqual(len(set(addresses)), 9)
+        self.assertEqual(len(addresses), 11)
+        self.assertEqual(len(calls), 11)
+        self.assertEqual(len(set(addresses)), 11)
         self.assertEqual([a + 5 + struct.unpack("<i", c[1:])[0]
                           for a, c in zip(addresses, calls)],
-                         [0x472490, 0x472490, 0x471D40] + [0x5042F0] * 6)
+                         [0x472490, 0x472490, 0x471D40] + [0x5042F0] * 6 + [0x4E6D90] * 2)
         self.assertTrue(all(c[0] == 0xE8 and len(c) == 5 for c in calls))
+
+    def test_distance_trial_isolated(self):
+        source = (ROOT / "audio_mix_trace.h").read_text()
+        self.assertIn("near_distance!=far_distance/8", source)
+        self.assertIn("return far_distance/2;", source)
+        self.assertIn("mix_trial_ready=0;", source)
+        self.assertIn("SPIDERMAN2K1FIX_AUDIO_DISTANCE_ORIGINAL", source)
+        self.assertIn("0x4e6d90u)(position,near_distance,applied);", source)
+        self.assertIn("0x471f4au,0x47204du", source)
 
     def test_scoped_trial_and_log_gate(self):
         source = (ROOT / "audio_mix_trace.h").read_text()
