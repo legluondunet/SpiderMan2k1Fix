@@ -34,6 +34,9 @@
 #include <string.h>
 #include "pkr_audio_index.h"
 #include "pkr_audio_loader.h"
+#include <wincrypt.h>
+#include <math.h>
+#include "spider_fix_paths.h"
 
 #define GAME_BASE ((uintptr_t)0x00400000u)
 #define LOAD_LENGTH_CALL ((BYTE*)(uintptr_t)0x00503CB4u)
@@ -69,6 +72,157 @@ static uint32_t loader_le32(const unsigned char *p){
   return (uint32_t)p[0] | ((uint32_t)p[1]<<8) |
          ((uint32_t)p[2]<<16) | ((uint32_t)p[3]<<24);
 }
+
+/* Draft #204: opt-in, local original Dreamcast bank, three authenticated
+ * common-bank WAVs only. No PKR file writes, game mixer changes or shipped
+ * game assets. The original verified full RIFF is a prerequisite. */
+#define DC_TRIAL_KAT_BYTES 178640u
+#define DC_TRIAL_MAX_SAMPLES 8192u
+typedef struct {
+  const char *name;
+  unsigned program,rate,frames,pc_frames;
+  const char *pc_sha;
+} DCTrialEntry;
+static const DCTrialEntry dc_trial_entries[]={
+  {"spftloud.wav",40u,12000u,3640u,6688u,"e9866235955498c3d1af9c4b189a74a3adfbfabd11115167277e672439d2b4d3"},
+  {"spjump.wav",6u,16000u,4648u,6405u,"b7c969a37755a69ba6e92cd3b3a0a8fcef9d9f7e0a7a2bbd5dece2b87b5a94ba"},
+  {"spland.wav",7u,16000u,5904u,8131u,"52bde75d81b8a7c12335157dd5e1c4a7a0de90d6ad3dedc183a84e3876904865"}
+};
+static unsigned char dc_trial_kat[DC_TRIAL_KAT_BYTES];
+static int16_t dc_trial_pcm[3][DC_TRIAL_MAX_SAMPLES];
+static int dc_trial_ready=0;
+
+static int dc_trial_sha(const void *p,DWORD n,const char *expected_hex) {
+  HCRYPTPROV provider=0;
+  HCRYPTHASH hash=0;
+  BYTE bytes[32];
+  DWORD got=sizeof(bytes);
+  unsigned i;
+  int ok=0;
+  static const char hex[]="0123456789abcdef";
+  if(!CryptAcquireContextA(&provider,NULL,NULL,PROV_RSA_AES,CRYPT_VERIFYCONTEXT))goto done;
+  if(!CryptCreateHash(provider,CALG_SHA_256,0,0,&hash) ||
+     !CryptHashData(hash,(const BYTE*)p,n,0) ||
+     !CryptGetHashParam(hash,HP_HASHVAL,bytes,&got,0) || got!=32u)goto done;
+  for(i=0;i<32u;i++)
+    if(hex[bytes[i]>>4]!=expected_hex[2*i] ||
+       hex[bytes[i]&15u]!=expected_hex[2*i+1u])goto done;
+  ok=1;
+done:
+  if(hash)CryptDestroyHash(hash);
+  if(provider)CryptReleaseContext(provider,0);
+  return ok;
+}
+static void dc_trial_decode(const unsigned char *p,unsigned frames,int16_t *out) {
+  static const int scales[]={230,230,230,230,307,409,512,614};
+  int value=0,step=127;
+  unsigned i;
+  for(i=0;i<frames;i++) {
+    unsigned code=(p[i/2u]>>((i&1u)*4u))&15u;
+    int delta=((2*(int)(code&7u)+1)*step)>>3;
+    value+=(code&8u)?-delta:delta;
+    if(value>32767)value=32767;
+    if(value<-32768)value=-32768;
+    step=(step*scales[code&7u])>>8;
+    if(step<127)step=127;
+    if(step>24576)step=24576;
+    out[i]=(int16_t)value;
+  }
+}
+/* 24-tap windowed sinc interpolation, source clock preserved; only
+ * upsampling is needed for these three pairs. No peak normalization. */
+static void dc_trial_resample(const int16_t *src,unsigned frames,unsigned rate,
+                              int16_t *out,unsigned count) {
+  const double pi=3.14159265358979323846;
+  unsigned i;
+  for(i=0;i<count;i++) {
+    double t=(double)i*rate/22050.0,sum=0.0,weight=0.0;
+    int center=(int)t,k;
+    for(k=center-11;k<=center+12;k++) {
+      double z=t-k,az=z<0?-z:z,w;
+      if(az>=12.0)continue;
+      w=(az<1e-12?1.0:sin(pi*z)/(pi*z))*
+        (0.42+0.5*cos(pi*z/12.0)+0.08*cos(2.0*pi*z/12.0));
+      weight+=w;
+      if(k>=0 && (unsigned)k<frames)sum+=w*src[k];
+    }
+    if(weight!=0.0)sum/=weight;
+    if(sum>32767.0)sum=32767.0;
+    if(sum<-32768.0)sum=-32768.0;
+    out[i]=(int16_t)(sum>=0?sum+0.5:sum-0.5);
+  }
+}
+static void dc_trial_init(void) {
+  char path[MAX_PATH];
+  HANDLE file;
+  LARGE_INTEGER length;
+  DWORD got=0;
+  unsigned i;
+  int16_t decoded[DC_TRIAL_MAX_SAMPLES];
+  dc_trial_ready=0;
+  if(!spider_path_asset_a("mods\\audio\\SPIDEY.KAT",path,sizeof(path)) ||
+     !spider_path_file_a(path)) {
+    if(diag)diag("DC-AUDIO-TRIAL: OFF (local mods/audio/SPIDEY.KAT absent)");
+    return;
+  }
+  file=CreateFileA(path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,
+                   FILE_ATTRIBUTE_NORMAL,NULL);
+  if(file==INVALID_HANDLE_VALUE)return;
+  if(!GetFileSizeEx(file,&length) || length.QuadPart!=DC_TRIAL_KAT_BYTES ||
+     !ReadFile(file,dc_trial_kat,DC_TRIAL_KAT_BYTES,&got,NULL) ||
+     got!=DC_TRIAL_KAT_BYTES) {
+    CloseHandle(file);
+    if(diag)diag("DC-AUDIO-TRIAL: refused bank size/read");
+    return;
+  }
+  CloseHandle(file);
+  if(!dc_trial_sha(dc_trial_kat,DC_TRIAL_KAT_BYTES,
+       "9edb2cd3df9a3925d8ea07e06298cd4f1ac5dfb582a389f8022bfc8f852b3e19") ||
+     loader_le32(dc_trial_kat)!=42u) {
+    if(diag)diag("DC-AUDIO-TRIAL: refused bank SHA256/entry count");
+    return;
+  }
+  for(i=0;i<3u;i++) {
+    const DCTrialEntry *e=&dc_trial_entries[i];
+    const unsigned char *h=dc_trial_kat+4u+44u*e->program;
+    unsigned off=loader_le32(h+4u),size=loader_le32(h+8u);
+    if(loader_le32(h)!=1u || loader_le32(h+12u)!=e->rate ||
+       loader_le32(h+20u)!=4u || size!=e->frames/2u ||
+       off<4u+42u*44u || off>DC_TRIAL_KAT_BYTES ||
+       size>DC_TRIAL_KAT_BYTES-off ||
+       e->frames>DC_TRIAL_MAX_SAMPLES || e->pc_frames>DC_TRIAL_MAX_SAMPLES) {
+      if(diag)diag("DC-AUDIO-TRIAL: refused KAT descriptor");
+      return;
+    }
+    dc_trial_decode(dc_trial_kat+off,e->frames,decoded);
+    dc_trial_resample(decoded,e->frames,e->rate,dc_trial_pcm[i],e->pc_frames);
+  }
+  dc_trial_ready=1;
+  if(diag)diag("DC-AUDIO-TRIAL: ACTIVE bank SHA256 verified; navigation/jump/landing only");
+}
+static void dc_trial_apply(void *dst,unsigned length,const char *source) {
+  unsigned i;
+  unsigned char *p=(unsigned char*)dst;
+  if(!dc_trial_ready || !p || !source)return;
+  for(i=0;i<3u;i++) {
+    const DCTrialEntry *e=&dc_trial_entries[i];
+    char line[180];
+    if(lstrcmpiA(source,e->name)!=0)continue;
+    if(length!=44u+2u*e->pc_frames ||
+       !dc_trial_sha(p,length,e->pc_sha)) {
+      if(diag)diag("DC-AUDIO-TRIAL: original WAV hash/size refused; native PCM preserved");
+      return;
+    }
+    /* Full original RIFF authenticated after native tail repair. The
+     * only write is the exact PCM payload; RIFF/header remain unchanged. */
+    memcpy(p+44u,dc_trial_pcm[i],2u*e->pc_frames);
+    snprintf(line,sizeof(line),"DC-AUDIO-TRIAL: REPLACED source=%s program=%u source-rate=%u playback-rate=22050 frames=%u",
+      e->name,e->program,e->rate,e->pc_frames);
+    if(diag)diag(line);
+    return;
+  }
+}
+
 static void loader_skip_detail(int handle,const void *dst,
                                uint32_t total,uint32_t complete){
   const unsigned char *p=(const unsigned char*)dst;
@@ -195,6 +349,7 @@ static int __cdecl native_sector_read_with_tail(int handle,uint32_t blocks,void 
   }
   memcpy((unsigned char*)dst+complete,scratch,remainder);
   ++repaired_count;
+  dc_trial_apply(dst,length,source);
   /* Aliases are rare and may load after the standard 96-event log cap.
    * Record only independently CRC-verified, byte-identical aliases
    * AFTER successful fresh-native-sector validation and the exact
@@ -260,5 +415,6 @@ void SpiderPKRAudioLoader_Init(void (*logger)(const char *),int enabled){
   if(!VirtualProtect(a,(SIZE_T)(b+5u-a),old,&ignored)&&diag)
     diag("PKR-AUDIO: LOADER-HOOK WARNING cannot restore original code-page protection");
   installed=1;
+  dc_trial_init();
   if(diag)diag("PKR-AUDIO: LOADER-HOOK ARMED native WAV final-sector fix; original sources CRC-verified; enabled by default");
 }
