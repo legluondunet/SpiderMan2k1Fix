@@ -223,6 +223,74 @@ static void dc_trial_apply(void *dst,unsigned length,const char *source) {
   }
 }
 
+
+/* Independent PC-only experiment: four same-rate, non-fullscale enemy
+ * footsteps with measured ~2x amplitude vs Dreamcast. No external
+ * assets and no global gain change. Explicit environment opt-in takes
+ * precedence over the separate Dreamcast-source restoration experiment. */
+static int pc_gain_trial_ready=0;
+static const struct {
+  const char *name;
+  unsigned frames;
+  const char *sha;
+} pc_gain_trial_entries[]={
+  {"thugstp1.wav",5116u,"990ebca078c25b99f286a9f1426478829af0ea74d190f462c996c89b12bfff6b"},
+  {"thugstp2.wav",5887u,"6b7a397179c87c7d2d90949022194dea3047aae491009d7167e41454cd88e87c"},
+  {"thugstp3.wav",5953u,"e926fde805da346f9981e27beefd8c526134b1f1c9747143b0b5033d3f8240e8"},
+  {"thugstp4.wav",5420u,"0e5ddca0cfd8dee824391392b1dbc0d736a7e175696688d5e0faf0bca1c0eadd"}
+};
+static void pc_gain_trial_init(void) {
+  char opt[3]={0};
+  pc_gain_trial_ready=
+    GetEnvironmentVariableA("SPIDERMAN2K1FIX_AUDIO_PC_GAIN_TRIAL",opt,sizeof(opt))==1u &&
+    opt[0]=='1';
+  if(pc_gain_trial_ready && diag)
+    diag("PC-GAIN-TRIAL: ACTIVE four original enemy footsteps only; Dreamcast replacement OFF");
+}
+static int pc_gain_trial_sample(const unsigned char *p) {
+  unsigned u=(unsigned)p[0]|((unsigned)p[1]<<8);
+  return u>=32768u?(int)u-65536:(int)u;
+}
+static void pc_gain_trial_apply(void *dst,unsigned length,const char *source) {
+  unsigned i,j;
+  unsigned char *p=(unsigned char*)dst;
+  if(!pc_gain_trial_ready || !p || !source)return;
+  for(i=0;i<sizeof(pc_gain_trial_entries)/sizeof(pc_gain_trial_entries[0]);i++){
+    unsigned frames=pc_gain_trial_entries[i].frames;
+    char line[180];
+    if(lstrcmpiA(source,pc_gain_trial_entries[i].name)!=0)continue;
+    if(length!=44u+2u*frames ||
+       !dc_trial_sha(p,length,pc_gain_trial_entries[i].sha) ||
+       memcmp(p,"RIFF",4u) || memcmp(p+8u,"WAVEfmt ",8u) ||
+       loader_le32(p+16u)!=16u || loader_le32(p+20u)!=0x00010001u ||
+       loader_le32(p+24u)!=16000u || loader_le32(p+28u)!=32000u ||
+       loader_le32(p+32u)!=0x00100002u || memcmp(p+36u,"data",4u) ||
+       loader_le32(p+40u)!=2u*frames) {
+      if(diag)diag("PC-GAIN-TRIAL: refused original WAV identity/format; unchanged");
+      return;
+    }
+    /* Full source validation before any write, including a defensive
+     * fullscale check. Signed division truncates toward zero (at most
+     * 0.5 LSB rounding error). Only the staging PCM is changed. */
+    for(j=0;j<frames;j++){
+      int v=pc_gain_trial_sample(p+44u+2u*j);
+      if(v==-32768 || v==32767){
+        if(diag)diag("PC-GAIN-TRIAL: refused fullscale PCM; unchanged");
+        return;
+      }
+    }
+    for(j=0;j<frames;j++){
+      unsigned char *q=p+44u+2u*j;
+      uint16_t u=(uint16_t)(pc_gain_trial_sample(q)/2);
+      q[0]=(unsigned char)u;q[1]=(unsigned char)(u>>8);
+    }
+    snprintf(line,sizeof(line),"PC-GAIN-TRIAL: HALVED source=%s rate=16000 frames=%u gain=0.5 (-6.02dB)",
+      pc_gain_trial_entries[i].name,frames);
+    if(diag)diag(line);
+    return;
+  }
+}
+
 static void loader_skip_detail(int handle,const void *dst,
                                uint32_t total,uint32_t complete){
   const unsigned char *p=(const unsigned char*)dst;
@@ -349,7 +417,8 @@ static int __cdecl native_sector_read_with_tail(int handle,uint32_t blocks,void 
   }
   memcpy((unsigned char*)dst+complete,scratch,remainder);
   ++repaired_count;
-  dc_trial_apply(dst,length,source);
+  if(pc_gain_trial_ready)pc_gain_trial_apply(dst,length,source);
+  else dc_trial_apply(dst,length,source);
   /* Aliases are rare and may load after the standard 96-event log cap.
    * Record only independently CRC-verified, byte-identical aliases
    * AFTER successful fresh-native-sector validation and the exact
@@ -415,6 +484,7 @@ void SpiderPKRAudioLoader_Init(void (*logger)(const char *),int enabled){
   if(!VirtualProtect(a,(SIZE_T)(b+5u-a),old,&ignored)&&diag)
     diag("PKR-AUDIO: LOADER-HOOK WARNING cannot restore original code-page protection");
   installed=1;
-  dc_trial_init();
+  pc_gain_trial_init();
+  if(!pc_gain_trial_ready)dc_trial_init();
   if(diag)diag("PKR-AUDIO: LOADER-HOOK ARMED native WAV final-sector fix; original sources CRC-verified; enabled by default");
 }
