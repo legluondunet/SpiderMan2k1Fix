@@ -23,11 +23,13 @@ class AudioMixTraceTests(unittest.TestCase):
                          [0x472490, 0x472490, 0x471D40] + [0x5042F0] * 6 + [0x4E6D90] * 2)
         self.assertTrue(all(c[0] == 0xE8 and len(c) == 5 for c in calls))
 
-    def test_distance_trial_isolated(self):
+    def test_combined_trial_independent_switches(self):
         source = (ROOT / "audio_mix_trace.h").read_text()
         self.assertIn("near_distance!=far_distance/8", source)
         self.assertIn("return far_distance/2;", source)
-        self.assertIn("mix_trial_ready=0;", source)
+        self.assertIn("mix_trial_ready=!coefficient_original && lut_ready;", source)
+        self.assertIn("SPIDERMAN2K1FIX_AUDIO_COEFFICIENT_ORIGINAL", source)
+        self.assertIn("coefficient trial OFF (baseline switch)", source)
         self.assertIn("SPIDERMAN2K1FIX_AUDIO_DISTANCE_ORIGINAL", source)
         self.assertIn("0x4e6d90u)(position,near_distance,applied);", source)
         self.assertIn("0x471f4au,0x47204du", source)
