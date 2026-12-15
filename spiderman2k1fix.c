@@ -6124,7 +6124,7 @@ static DWORD initialize_body(LPVOID unused) {
     }
     SpiderPKRAudioIndex_Init(log_line,pkr_index||pkr_heli_declick||pkr_loader_tail);
     SpiderPKRAudioIndex_EnableHeli1Declick(pkr_heli_declick);
-    SpiderPKRAudioPlayHook_Init(log_line,pkr_index||pkr_play_trace||pkr_heli_declick,pkr_play_trace);
+    SpiderPKRAudioPlayHook_Init(log_line,pkr_index||pkr_play_trace||pkr_heli_declick||(debug_log_enabled&&pkr_loader_tail),pkr_play_trace);
     SpiderPKRAudioLoader_Init(log_line,pkr_loader_tail);
   }
   /* The first-run generator or repair may have changed [Debug] Log. */
