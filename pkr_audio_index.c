@@ -343,10 +343,11 @@ static void ambience_play_probe(int slot,IDirectSoundBuffer *buf,int looping,
   static const char *names[]={"wind1.wav","wind2.wav","wind3.wav","traffic2.wav",
     "achum.wav","roomamb1.wav","roomamb2.wav","roomamb3.wav","roomamb6.wav"};
   unsigned i,j,q15=32768u;
-  char opt[3]={0};
+  char opt[4]={0};
   DWORD n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_AMBIENCE_DB",opt,sizeof(opt));
   if(n==0u || (n==1u && opt[0]=='3'))q15=23198u;
   else if(n==1u && opt[0]=='6')q15=16423u;
+  else if(n==2u && opt[0]=='2' && opt[1]=='4')q15=2068u;
   for(i=0;i<source_count;i++){
     WAVSource *w=&sources[i];
     DWORD a=0,b=0,pos;
