@@ -114,12 +114,14 @@ done:
   return ok;
 }
 static void ambience_init(void) {
-  char opt[3]={0},line[180];
+  char opt[4]={0},line[180];
   DWORD n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_AMBIENCE_DB",opt,sizeof(opt));
   if(n==0u || (n==1u && opt[0]=='3')){
     ambience_db=3u;ambience_q15=23198u;
   } else if(n==1u && opt[0]=='6'){
     ambience_db=6u;ambience_q15=16423u;
+  } else if(n==2u && opt[0]=='2' && opt[1]=='4'){
+    ambience_db=24u;ambience_q15=2068u;
   } else {
     ambience_db=0u;ambience_q15=32768u;
   }
