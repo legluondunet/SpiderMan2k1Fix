@@ -345,7 +345,8 @@ static void ambience_play_probe(int slot,IDirectSoundBuffer *buf,int looping,
   unsigned i,j,q15=32768u;
   char opt[4]={0};
   DWORD n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_AMBIENCE_DB",opt,sizeof(opt));
-  if(n==0u || (n==1u && opt[0]=='3'))q15=23198u;
+  if(n==0u)q15=2068u;
+  else if(n==1u && opt[0]=='3')q15=23198u;
   else if(n==1u && opt[0]=='6')q15=16423u;
   else if(n==2u && opt[0]=='2' && opt[1]=='4')q15=2068u;
   for(i=0;i<source_count;i++){
