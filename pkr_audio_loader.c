@@ -71,20 +71,28 @@ static uint32_t loader_le32(const unsigned char *p){
          ((uint32_t)p[2]<<16) | ((uint32_t)p[3]<<24);
 }
 
-/* Issue #202: listening trial only, two original wind WAVs, -3 dB.
- * Explicit opt-in; no changes to any other sound, native mixer, archive
- * or text-entry editor. The original complete RIFF must match exactly
- * after the existing verified native final-sector repair. */
-static int wind_trial_ready=0;
+/* Issue #202: shared listening-trial gain for authenticated outdoor and
+ * indoor ambience resources. No global loop classification: combat loops,
+ * music, helicopter and other effects are excluded. Test branch only.
+ * Default -3 dB, explicit 0 or 6 for comparison. Original full RIFF must
+ * match after the verified native final-sector repair. */
+static unsigned ambience_db=3u,ambience_q15=23198u;
 static const struct {
   const char *name;
-  unsigned frames;
+  unsigned frames,rate;
   const char *sha;
-} wind_trial_entries[]={
-  {"wind2.wav",42588u,"9ee6f299f56df54721bf7090ffd2ddae79e1f6202f15eef84dec3830d56a496f"},
-  {"wind3.wav",27722u,"020aeea642c36757c78c24dc3f2c98ebdc67815e78d949e7fda64eaa6c3f6214"}
+} ambience_entries[]={
+  {"wind1.wav",73332u,12000u,"e9c66aa6af72d9df888faa0bdb2b0ee81751fce44e48cfe5be6fb2807a0df3b4"},
+  {"wind2.wav",42588u,12000u,"9ee6f299f56df54721bf7090ffd2ddae79e1f6202f15eef84dec3830d56a496f"},
+  {"wind3.wav",27722u,12000u,"020aeea642c36757c78c24dc3f2c98ebdc67815e78d949e7fda64eaa6c3f6214"},
+  {"traffic2.wav",39653u,16000u,"338d3ec0d5d5c4fd9c708bb2e8dcdf36b82f266d7224643a5960ea334c65bb69"},
+  {"achum.wav",16575u,16000u,"4e85de5ed5e27a9dba660a0a781a5f42cf5a72f9338c62f48e507d43dc625b6f"},
+  {"roomamb1.wav",15225u,16000u,"b1eef3e1f65f59c65bddf6b10d6b9afcd7aace13a1b4910f3705784a6aee3aa0"},
+  {"roomamb2.wav",14008u,16000u,"073b8dc7e1a544980f35fcb7373e8806c86672e005d6b8edff9ae67a84aca054"},
+  {"roomamb3.wav",18556u,16000u,"f91c1380d80f196e66f7bccea05a8e67f15f5318b198317a31e1b55e4d3845fc"},
+  {"roomamb6.wav",15959u,16000u,"51eef4fc53b57302d65cb3ee7b41439e598db5cf5f5b2e0afcc8d2b88eb8b35c"}
 };
-static int wind_trial_sha(const void *p,DWORD size,const char *expected) {
+static int ambience_sha(const void *p,DWORD size,const char *expected) {
   HCRYPTPROV provider=0;
   HCRYPTHASH hash=0;
   BYTE bytes[32];
@@ -105,44 +113,50 @@ done:
   if(provider)CryptReleaseContext(provider,0);
   return ok;
 }
-static void wind_trial_init(void) {
-  char opt[3]={0};
-  wind_trial_ready=GetEnvironmentVariableA("SPIDERMAN2K1FIX_WIND_TRIAL",opt,sizeof(opt))==1u &&
-    opt[0]=='1';
-  if(diag)diag(wind_trial_ready?
-    "WIND-TRIAL: ACTIVE -3dB on wind2/wind3 only":
-    "WIND-TRIAL: OFF original PC wind");
+static void ambience_init(void) {
+  char opt[3]={0},line[180];
+  DWORD n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_AMBIENCE_DB",opt,sizeof(opt));
+  if(n==0u || (n==1u && opt[0]=='3')){
+    ambience_db=3u;ambience_q15=23198u;
+  } else if(n==1u && opt[0]=='6'){
+    ambience_db=6u;ambience_q15=16423u;
+  } else {
+    ambience_db=0u;ambience_q15=32768u;
+  }
+  snprintf(line,sizeof(line),"AMBIENCE-TRIAL: %s attenuation=%u dB; nine authenticated WAVs only; all other sounds unchanged",
+    ambience_db?"ACTIVE":"ORIGINAL",ambience_db);
+  if(diag)diag(line);
 }
-static void wind_trial_apply(void *dst,unsigned length,const char *source) {
+static void ambience_apply(void *dst,unsigned length,const char *source) {
   unsigned i,j;
   unsigned char *p=(unsigned char*)dst;
-  if(!wind_trial_ready||!p||!source)return;
-  for(i=0;i<sizeof(wind_trial_entries)/sizeof(wind_trial_entries[0]);i++){
-    unsigned frames=wind_trial_entries[i].frames;
+  if(!ambience_db||!p||!source)return;
+  for(i=0;i<sizeof(ambience_entries)/sizeof(ambience_entries[0]);i++){
+    unsigned frames=ambience_entries[i].frames,rate=ambience_entries[i].rate;
     char line[180];
-    if(lstrcmpiA(source,wind_trial_entries[i].name)!=0)continue;
+    if(lstrcmpiA(source,ambience_entries[i].name)!=0)continue;
     if(length!=44u+2u*frames ||
-       !wind_trial_sha(p,length,wind_trial_entries[i].sha) ||
+       !ambience_sha(p,length,ambience_entries[i].sha) ||
        memcmp(p,"RIFF",4u) || memcmp(p+8u,"WAVEfmt ",8u) ||
        loader_le32(p+16u)!=16u || loader_le32(p+20u)!=0x00010001u ||
-       loader_le32(p+24u)!=12000u || loader_le32(p+28u)!=24000u ||
+       loader_le32(p+24u)!=rate || loader_le32(p+28u)!=2u*rate ||
        loader_le32(p+32u)!=0x00100002u || memcmp(p+36u,"data",4u) ||
        loader_le32(p+40u)!=2u*frames) {
-      if(diag)diag("WIND-TRIAL: refused source identity/format; unchanged");
+      if(diag)diag("AMBIENCE-TRIAL: refused source identity/format; unchanged");
       return;
     }
-    /* Q15 coefficient round(32768 * 10^(-3/20))=23198.
-     * Signed product is bounded by 32768*23198; no overflow or clipping.
-     * Preserve every frame, the header, sample rate, and loop duration. */
+    /* Q15 coefficients round(32768 * 10^(-dB/20)).
+     * Active coefficients <=23198; signed product fits int32.
+     * Preserve every frame, header, sample rate and loop duration. */
     for(j=0;j<frames;j++){
       unsigned char *q=p+44u+2u*j;
       unsigned u=(unsigned)q[0]|((unsigned)q[1]<<8);
       int32_t v=u>=32768u?(int32_t)u-65536:(int32_t)u;
-      uint16_t y=(uint16_t)((v*23198)/32768);
+      uint16_t y=(uint16_t)((v*(int32_t)ambience_q15)/32768);
       q[0]=(unsigned char)y;q[1]=(unsigned char)(y>>8);
     }
-    snprintf(line,sizeof(line),"WIND-TRIAL: ATTENUATED source=%s rate=12000 frames=%u gain-q15=23198 (-3dB)",
-      wind_trial_entries[i].name,frames);
+    snprintf(line,sizeof(line),"AMBIENCE-TRIAL: ATTENUATED source=%s rate=%u frames=%u gain-q15=%u (-%udB)",
+      ambience_entries[i].name,rate,frames,ambience_q15,ambience_db);
     if(diag)diag(line);
     return;
   }
@@ -274,7 +288,7 @@ static int __cdecl native_sector_read_with_tail(int handle,uint32_t blocks,void 
   }
   memcpy((unsigned char*)dst+complete,scratch,remainder);
   ++repaired_count;
-  wind_trial_apply(dst,length,source);
+  ambience_apply(dst,length,source);
   /* Aliases are rare and may load after the standard 96-event log cap.
    * Record only independently CRC-verified, byte-identical aliases
    * AFTER successful fresh-native-sector validation and the exact
@@ -340,6 +354,6 @@ void SpiderPKRAudioLoader_Init(void (*logger)(const char *),int enabled){
   if(!VirtualProtect(a,(SIZE_T)(b+5u-a),old,&ignored)&&diag)
     diag("PKR-AUDIO: LOADER-HOOK WARNING cannot restore original code-page protection");
   installed=1;
-  wind_trial_init();
+  ambience_init();
   if(diag)diag("PKR-AUDIO: LOADER-HOOK ARMED native WAV final-sector fix; original sources CRC-verified; enabled by default");
 }
