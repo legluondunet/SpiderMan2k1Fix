@@ -1,6 +1,6 @@
 #ifndef SPIDER_CHEAT_AUDIO_MODERATE_H
 #define SPIDER_CHEAT_AUDIO_MODERATE_H
-/* Issue #202: isolated moderate CHEATS gain trial. Only two result callers.
+/* Issue #202: isolated full native CHEATS gain trial. Only two result callers.
  * No WAV, distance, pan, pitch or other mixer changes. Debug Log=1 only.
  * Install after EXE SHA verification. Original comparison via environment. */
 #include <windows.h>
@@ -28,7 +28,7 @@ static uint32_t __cdecl cheat_audio_observe(uint32_t effect,int gain,int argumen
     int match=(effect==0x1bu || effect==0x1du) && gain==0x2000 && argument==0;
     uint32_t mask;
     char line[420];
-    if(match && !cheat_gain_original)applied=0x2800;
+    if(match && !cheat_gain_original)applied=0x3fff;
     if(cheat_audio_log && cheat_audio_count<64 && match &&
        cheat_audio_read(0x6b482cu,&global,sizeof(global)) && global<=0x3fffu &&
        cheat_audio_read(0x54f6f0u+12u*(effect-1u),descriptor,sizeof(descriptor))) {
@@ -152,7 +152,7 @@ static int cheat_audio_install(void (*logger)(const char *)) {
             logger("CHEAT-GAIN: warning restoring code-page protection");
     if(!ok){logger("CHEAT-GAIN: verification failed; original calls restored");return 0;}
     cheat_audio_log=logger;
-    logger(cheat_gain_original?"CHEAT-GAIN: two original result CALLs verified; ORIGINAL baseline":"CHEAT-GAIN: two original result CALLs verified; MODERATE ACTIVE 8192 -> 10240");
+    logger(cheat_gain_original?"CHEAT-GAIN: two original result CALLs verified; ORIGINAL baseline":"CHEAT-GAIN: two original result CALLs verified; FULL NATIVE GAIN ACTIVE 8192 -> 16383");
     return 1;
 }
 #endif
