@@ -34,6 +34,7 @@
 #include <string.h>
 #include "pkr_audio_index.h"
 #include "pkr_audio_loader.h"
+#include <wincrypt.h>
 
 #define GAME_BASE ((uintptr_t)0x00400000u)
 #define LOAD_LENGTH_CALL ((BYTE*)(uintptr_t)0x00503CB4u)
@@ -69,6 +70,84 @@ static uint32_t loader_le32(const unsigned char *p){
   return (uint32_t)p[0] | ((uint32_t)p[1]<<8) |
          ((uint32_t)p[2]<<16) | ((uint32_t)p[3]<<24);
 }
+
+/* Issue #202: listening trial only, two original wind WAVs, -3 dB.
+ * Explicit opt-in; no changes to any other sound, native mixer, archive
+ * or text-entry editor. The original complete RIFF must match exactly
+ * after the existing verified native final-sector repair. */
+static int wind_trial_ready=0;
+static const struct {
+  const char *name;
+  unsigned frames;
+  const char *sha;
+} wind_trial_entries[]={
+  {"wind2.wav",42588u,"9ee6f299f56df54721bf7090ffd2ddae79e1f6202f15eef84dec3830d56a496f"},
+  {"wind3.wav",27722u,"020aeea642c36757c78c24dc3f2c98ebdc67815e78d949e7fda64eaa6c3f6214"}
+};
+static int wind_trial_sha(const void *p,DWORD size,const char *expected) {
+  HCRYPTPROV provider=0;
+  HCRYPTHASH hash=0;
+  BYTE bytes[32];
+  DWORD got=sizeof(bytes);
+  unsigned i;
+  int ok=0;
+  static const char hex[]="0123456789abcdef";
+  if(!CryptAcquireContextA(&provider,NULL,NULL,PROV_RSA_AES,CRYPT_VERIFYCONTEXT))goto done;
+  if(!CryptCreateHash(provider,CALG_SHA_256,0,0,&hash) ||
+     !CryptHashData(hash,(const BYTE*)p,size,0) ||
+     !CryptGetHashParam(hash,HP_HASHVAL,bytes,&got,0) || got!=32u)goto done;
+  for(i=0;i<32u;i++)
+    if(hex[bytes[i]>>4]!=expected[2*i] ||
+       hex[bytes[i]&15u]!=expected[2*i+1u])goto done;
+  ok=1;
+done:
+  if(hash)CryptDestroyHash(hash);
+  if(provider)CryptReleaseContext(provider,0);
+  return ok;
+}
+static void wind_trial_init(void) {
+  char opt[3]={0};
+  wind_trial_ready=GetEnvironmentVariableA("SPIDERMAN2K1FIX_WIND_TRIAL",opt,sizeof(opt))==1u &&
+    opt[0]=='1';
+  if(diag)diag(wind_trial_ready?
+    "WIND-TRIAL: ACTIVE -3dB on wind2/wind3 only":
+    "WIND-TRIAL: OFF original PC wind");
+}
+static void wind_trial_apply(void *dst,unsigned length,const char *source) {
+  unsigned i,j;
+  unsigned char *p=(unsigned char*)dst;
+  if(!wind_trial_ready||!p||!source)return;
+  for(i=0;i<sizeof(wind_trial_entries)/sizeof(wind_trial_entries[0]);i++){
+    unsigned frames=wind_trial_entries[i].frames;
+    char line[180];
+    if(lstrcmpiA(source,wind_trial_entries[i].name)!=0)continue;
+    if(length!=44u+2u*frames ||
+       !wind_trial_sha(p,length,wind_trial_entries[i].sha) ||
+       memcmp(p,"RIFF",4u) || memcmp(p+8u,"WAVEfmt ",8u) ||
+       loader_le32(p+16u)!=16u || loader_le32(p+20u)!=0x00010001u ||
+       loader_le32(p+24u)!=12000u || loader_le32(p+28u)!=24000u ||
+       loader_le32(p+32u)!=0x00100002u || memcmp(p+36u,"data",4u) ||
+       loader_le32(p+40u)!=2u*frames) {
+      if(diag)diag("WIND-TRIAL: refused source identity/format; unchanged");
+      return;
+    }
+    /* Q15 coefficient round(32768 * 10^(-3/20))=23198.
+     * Signed product is bounded by 32768*23198; no overflow or clipping.
+     * Preserve every frame, the header, sample rate, and loop duration. */
+    for(j=0;j<frames;j++){
+      unsigned char *q=p+44u+2u*j;
+      unsigned u=(unsigned)q[0]|((unsigned)q[1]<<8);
+      int32_t v=u>=32768u?(int32_t)u-65536:(int32_t)u;
+      uint16_t y=(uint16_t)((v*23198)/32768);
+      q[0]=(unsigned char)y;q[1]=(unsigned char)(y>>8);
+    }
+    snprintf(line,sizeof(line),"WIND-TRIAL: ATTENUATED source=%s rate=12000 frames=%u gain-q15=23198 (-3dB)",
+      wind_trial_entries[i].name,frames);
+    if(diag)diag(line);
+    return;
+  }
+}
+
 static void loader_skip_detail(int handle,const void *dst,
                                uint32_t total,uint32_t complete){
   const unsigned char *p=(const unsigned char*)dst;
@@ -195,6 +274,7 @@ static int __cdecl native_sector_read_with_tail(int handle,uint32_t blocks,void 
   }
   memcpy((unsigned char*)dst+complete,scratch,remainder);
   ++repaired_count;
+  wind_trial_apply(dst,length,source);
   /* Aliases are rare and may load after the standard 96-event log cap.
    * Record only independently CRC-verified, byte-identical aliases
    * AFTER successful fresh-native-sector validation and the exact
@@ -260,5 +340,6 @@ void SpiderPKRAudioLoader_Init(void (*logger)(const char *),int enabled){
   if(!VirtualProtect(a,(SIZE_T)(b+5u-a),old,&ignored)&&diag)
     diag("PKR-AUDIO: LOADER-HOOK WARNING cannot restore original code-page protection");
   installed=1;
+  wind_trial_init();
   if(diag)diag("PKR-AUDIO: LOADER-HOOK ARMED native WAV final-sector fix; original sources CRC-verified; enabled by default");
 }
