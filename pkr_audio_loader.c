@@ -74,10 +74,10 @@ static uint32_t loader_le32(const unsigned char *p){
 /* Issue #202: shared listening-trial gain for authenticated outdoor and
  * indoor ambience resources. No global loop classification: combat loops,
  * music, helicopter and other effects are excluded. Test branch only.
- * Listening-approved -24 dB default; explicit 0, 3, 6, 20 or 24 for comparison.
+ * Listening-approved -20 dB default; explicit 0, 3, 6, 20 or 24 for comparison.
  * Original full RIFF must
  * match after the verified native final-sector repair. */
-static unsigned ambience_db=24u,ambience_q15=2068u;
+static unsigned ambience_db=20u,ambience_q15=3277u;
 static const struct {
   const char *name;
   unsigned frames,rate,extra;
@@ -118,7 +118,7 @@ static void ambience_init(void) {
   char opt[4]={0},line[180];
   DWORD n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_AMBIENCE_DB",opt,sizeof(opt));
   if(n==0u){
-    ambience_db=24u;ambience_q15=2068u;
+    ambience_db=20u;ambience_q15=3277u;
   } else if(n==1u && opt[0]=='3'){
     ambience_db=3u;ambience_q15=23198u;
   } else if(n==1u && opt[0]=='6'){
