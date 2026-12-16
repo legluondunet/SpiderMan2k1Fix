@@ -4,4 +4,6 @@
  * inspect source-backed WAVs and optionally declick Heli1 before native Play.
  * No replacement sound engine, DirectSound Stop patch or SDL runtime. */
 void SpiderPKRAudioPlayHook_Init(void (*logger)(const char*),int enabled,int trace);
+/* Bounded read-only game-thread snapshot of active native looping voices. */
+void SpiderPKRAudioPlayHook_Snapshot(void);
 #endif

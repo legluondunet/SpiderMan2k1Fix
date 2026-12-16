@@ -5336,6 +5336,7 @@ static void pause_at_flip_if_background(void) {
 static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD flags) {
   HRESULT hr; LONG count=InterlockedIncrement(&flip_count);
   native_text_begin_frame();
+  if(debug_log_enabled)SpiderPKRAudioPlayHook_Snapshot();
   shadow_hd_finish_frame(count);
   focus_timeline_pulse(1,count,self);
   if(debug_log_enabled &&
@@ -6027,6 +6028,7 @@ static DWORD initialize_body(LPVOID unused) {
     return 0;
   }
   log_line("OK: supported SpideyPC.exe SHA-256 verified");
+  SpiderCfg_InstallAudioDefaults(log_line);
   if(focus_timeline_enabled)
     log_line("FOCUS-TIMELINE: ENABLED read-only Blt/Flip samples + local wall-clock timestamps; requires separate FOCUS_PASSIVE=1 for WndProc events");
   install_null_fclose_guard(); /* Default ON only for SHA-verified EXE and exact native opcode signature. */
@@ -6124,7 +6126,7 @@ static DWORD initialize_body(LPVOID unused) {
     }
     SpiderPKRAudioIndex_Init(log_line,pkr_index||pkr_heli_declick||pkr_loader_tail);
     SpiderPKRAudioIndex_EnableHeli1Declick(pkr_heli_declick);
-    SpiderPKRAudioPlayHook_Init(log_line,pkr_index||pkr_play_trace||pkr_heli_declick,pkr_play_trace);
+    SpiderPKRAudioPlayHook_Init(log_line,pkr_index||pkr_play_trace||pkr_heli_declick||(debug_log_enabled&&pkr_loader_tail),pkr_play_trace);
     SpiderPKRAudioLoader_Init(log_line,pkr_loader_tail);
   }
   /* The first-run generator or repair may have changed [Debug] Log. */

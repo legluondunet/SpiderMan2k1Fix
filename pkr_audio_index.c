@@ -59,6 +59,7 @@ typedef struct {
   uint32_t raw_bytes,pcm_bytes,rate,header_bytes;
   unsigned reports;
   unsigned full_checks;
+  unsigned ambience_checks;
 } WAVSource;
 
 static WAVSource *sources=NULL;
@@ -332,6 +333,64 @@ void SpiderPKRAudioIndex_Init(void (*logger)(const char*),int enabled){
   if(index_ready && diag)
     diag("PKR-AUDIO: PROBE ARMED - passive format+length+PCM prefix matching on native game Play; NATIVE PLAY UNCHANGED");
 }
+
+/* Read-only proof of the nine ambience PCM buffers at the existing native
+ * Play call. No prefix-only identification of modified PCM. An exact full
+ * match against CRC-verified source or its deterministic Q15 transform
+ * is required to identify the buffer. At most two comparisons per source. */
+static void ambience_play_probe(int slot,IDirectSoundBuffer *buf,int looping,
+                                DWORD bytes,DWORD rate){
+  static const char *names[]={"wind1.wav","wind2.wav","wind3.wav","traffic2.wav",
+    "achum.wav","roomamb1.wav","roomamb2.wav","roomamb3.wav","roomamb6.wav"};
+  unsigned i,j,q15=32768u;
+  char opt[4]={0};
+  DWORD n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_AMBIENCE_DB",opt,sizeof(opt));
+  if(n==0u)q15=3277u;
+  else if(n==1u && opt[0]=='3')q15=23198u;
+  else if(n==1u && opt[0]=='6')q15=16423u;
+  else if(n==2u && opt[0]=='2' && opt[1]=='0')q15=3277u;
+  else if(n==2u && opt[0]=='2' && opt[1]=='4')q15=2068u;
+  for(i=0;i<source_count;i++){
+    WAVSource *w=&sources[i];
+    DWORD a=0,b=0,pos;
+    BYTE *p=NULL,*q=NULL;
+    unsigned original_bad=0,scaled_bad=0;
+    LONG volume=0,pan=0;
+    HRESULT hv,hp;
+    char line[300];
+    if(w->ambience_checks>=2u || w->pcm_bytes!=bytes || w->rate!=rate ||
+       (bytes&1u) || bytes>MAX_FULL_COMPARE_BYTES)continue;
+    for(j=0;j<sizeof(names)/sizeof(names[0]);j++)
+      if(lstrcmpiA(w->name,names[j])==0)break;
+    if(j==sizeof(names)/sizeof(names[0]))continue;
+    if(FAILED(IDirectSoundBuffer_Lock(buf,0,bytes,(void**)&p,&a,(void**)&q,&b,0)))continue;
+    if(!p || a>bytes || b!=bytes-a || (b&&!q)){
+      IDirectSoundBuffer_Unlock(buf,p,a,q,b);
+      continue;
+    }
+    for(pos=0;pos<bytes;pos+=2u){
+      unsigned lo=pos<a?p[pos]:q[pos-a];
+      unsigned hi=pos+1u<a?p[pos+1u]:q[pos+1u-a];
+      unsigned u=le16(w->pcm+pos),live=lo|(hi<<8);
+      int32_t v=u>=32768u?(int32_t)u-65536:(int32_t)u;
+      uint16_t expected=(uint16_t)((v*(int32_t)q15)/32768);
+      if(live!=u)original_bad++;
+      if(live!=expected)scaled_bad++;
+    }
+    if(FAILED(IDirectSoundBuffer_Unlock(buf,p,a,q,b)))continue;
+    w->ambience_checks++;
+    hv=IDirectSoundBuffer_GetVolume(buf,&volume);
+    hp=IDirectSoundBuffer_GetPan(buf,&pan);
+    snprintf(line,sizeof(line),
+      "AMBIENCE-PCM: %s candidate=%s slot=%d loop=%d bytes=%lu rate=%lu q15=%u original-diff=%u scaled-diff=%u volume=%ld pan=%ld hr=%08lX/%08lX [before native Play; read-only]",
+      !original_bad?"ORIGINAL":!scaled_bad?"SCALED":"UNIDENTIFIED",
+      w->name,slot,!!looping,(unsigned long)bytes,(unsigned long)rate,q15,
+      original_bad,scaled_bad,(long)volume,(long)pan,
+      (unsigned long)(DWORD)hv,(unsigned long)(DWORD)hp);
+    if(diag)diag(line);
+  }
+}
+
 void SpiderPKRAudioIndex_Probe(int slot,IDirectSoundBuffer *buf,int looping){
   DSBCAPS caps;
   WAVEFORMATEX fmt;
@@ -349,6 +408,7 @@ void SpiderPKRAudioIndex_Probe(int slot,IDirectSoundBuffer *buf,int looping){
      got<16u || fmt.wFormatTag!=WAVE_FORMAT_PCM ||
      fmt.nChannels!=1u || fmt.wBitsPerSample!=16u ||
      fmt.nBlockAlign!=2u || caps.dwBufferBytes<MIN_MATCH_BYTES*2u)return;
+  ambience_play_probe(slot,buf,looping,caps.dwBufferBytes,fmt.nSamplesPerSec);
   /* Avoid DS Lock altogether unless at least one archive item has
    * the exact runtime PCM length and original sample rate. */
   for(i=0;i<source_count;i++)

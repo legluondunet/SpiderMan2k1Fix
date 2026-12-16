@@ -129,3 +129,59 @@ void SpiderPKRAudioPlayHook_Init(void (*logger)(const char*),int enabled,int tra
   if(trace_enabled && diag)
     diag("PKR-AUDIO: PLAY-TRACE ARMED read-only before/after native Play; max 256 pairs; no cursor or Stop modifications");
 }
+
+
+/* Only sample game-owned, active looping secondary voices. No PCM lock
+ * or changes to playback state. Current slot identity and format are
+ * reported; size/rate alone is not proof of a source name. */
+void SpiderPKRAudioPlayHook_Snapshot(void){
+  static DWORD last;
+  static unsigned snapshots;
+  DWORD now;
+  unsigned slot,rows=0;
+  if(!installed || !diag || snapshots>=16u)return;
+  now=GetTickCount();
+  if(last && (DWORD)(now-last)<3000u)return;
+  last=now;
+  for(slot=0;slot<32u;slot++){
+    uintptr_t voice=0x618746u+40u*slot;
+    BYTE active=0,loop=0;
+    uint32_t code=0;
+    uint16_t gain=0,coeff=0,global=0;
+    SIZE_T got=0;
+    IDirectSoundBuffer *buf=NULL,*primary=NULL;
+    DWORD status=0,fmtbytes=0;
+    DSBCAPS caps;
+    WAVEFORMATEX fmt;
+    LONG volume=0,pan=0;
+    HRESULT hv,hp,hc,hf;
+    char line[340];
+#define SNAP_READ(address,dest) (ReadProcessMemory(GetCurrentProcess(),(const void*)(uintptr_t)(address),&(dest),sizeof(dest),&got) && got==sizeof(dest))
+    if(!SNAP_READ(voice+4u,active) || !active ||
+       !SNAP_READ(voice+5u,loop) || !loop ||
+       !SNAP_READ(voice+14u,code) ||
+       !SNAP_READ(voice,gain) || !SNAP_READ(voice+2u,coeff) ||
+       !SNAP_READ(0x6b482cu,global) ||
+       !SNAP_READ(0x6bbd50u+12u*slot,buf) ||
+       !SNAP_READ(0x6bbf1cu,primary) || !buf || buf==primary)continue;
+#undef SNAP_READ
+    if(FAILED(IDirectSoundBuffer_GetStatus(buf,&status)) ||
+       (status&(DSBSTATUS_PLAYING|DSBSTATUS_LOOPING))!=(DSBSTATUS_PLAYING|DSBSTATUS_LOOPING))continue;
+    memset(&caps,0,sizeof(caps));caps.dwSize=sizeof(caps);
+    memset(&fmt,0,sizeof(fmt));
+    hc=IDirectSoundBuffer_GetCaps(buf,&caps);
+    hf=IDirectSoundBuffer_GetFormat(buf,&fmt,sizeof(fmt),&fmtbytes);
+    hv=IDirectSoundBuffer_GetVolume(buf,&volume);
+    hp=IDirectSoundBuffer_GetPan(buf,&pan);
+    snprintf(line,sizeof(line),
+      "AMBIENCE-LIVE: sample=%u ms=%lu slot=%u code=%08lX bytes=%lu rate=%lu gain=%u coeff=%u global=%u volume=%ld pan=%ld status=%08lX hr=%08lX/%08lX/%08lX/%08lX",
+      snapshots+1u,(unsigned long)now,slot,(unsigned long)code,
+      (unsigned long)(SUCCEEDED(hc)?caps.dwBufferBytes:0u),
+      (unsigned long)(SUCCEEDED(hf)&&fmtbytes>=16u?fmt.nSamplesPerSec:0u),
+      (unsigned)gain,(unsigned)coeff,(unsigned)global,(long)volume,(long)pan,
+      (unsigned long)status,(unsigned long)(DWORD)hc,(unsigned long)(DWORD)hf,
+      (unsigned long)(DWORD)hv,(unsigned long)(DWORD)hp);
+    diag(line);rows++;
+  }
+  if(rows)snapshots++;
+}

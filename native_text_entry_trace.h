@@ -126,10 +126,10 @@ static int __cdecl native_text_cheat_result_sound(unsigned effect,unsigned volum
     typedef int (__cdecl *SoundFn)(unsigned,unsigned,unsigned);
     SoundFn original=(SoundFn)(uintptr_t)0x471c50u;
     if(native_text_cheat_sound_verified && (effect==0x1du || effect==0x1bu) && volume==0x2000u && pan==0u) {
-        volume=0x3fffu;
+        volume=0x2fffu; /* 75% of native maximum request gain. */
         native_text_report(effect==0x1du?
-            "TEXT-PAD: valid cheat sound 0x1D volume 0x2000 -> 0x3FFF":
-            "TEXT-PAD: invalid cheat sound 0x1B volume 0x2000 -> 0x3FFF");
+            "TEXT-PAD: valid cheat sound 0x1D volume 0x2000 -> 0x2FFF":
+            "TEXT-PAD: invalid cheat sound 0x1B volume 0x2000 -> 0x2FFF");
     }
     return original(effect,volume,pan);
 }

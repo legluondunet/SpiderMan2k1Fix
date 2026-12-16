@@ -46,7 +46,7 @@ def test_verified_original_callsite_and_preserved_playback_semantics():
     assert 'SpiderPKRAudioIndex_Probe(slot,buffer,looping)' in HOOK
     assert 'SpiderPKRAudioIndex_TryTailRestore(slot,buffer,looping)' not in HOOK
     assert 'SpiderPKRAudioIndex_TryHeli1Declick(slot,buffer,looping)' in HOOK
-    assert 'SpiderPKRAudioPlayHook_Init(log_line,pkr_index||pkr_play_trace||pkr_heli_declick,pkr_play_trace)' in MAIN
+    assert 'SpiderPKRAudioPlayHook_Init(log_line,pkr_index||pkr_play_trace||pkr_heli_declick||(debug_log_enabled&&pkr_loader_tail),pkr_play_trace)' in MAIN
     assert 'SpiderPKRAudioIndex_EnableTailRestore' not in MAIN
     # Optional SDL3 GAMEPAD-only discovery is allowed; native audio stays SDL-free.
     assert 'SpiderSDL3Probe_OnFlip' in MAIN
