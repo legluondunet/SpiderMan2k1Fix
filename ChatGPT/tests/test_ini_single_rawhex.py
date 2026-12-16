@@ -29,11 +29,11 @@ def read_ini(filename):
     # User-clean is an existing personalized INI; changing factory defaults
     # must NOT silently rewrite that user's saved audio preferences.
     old_preferences = 'user-clean' in filename
-    assert struct.unpack_from('<I',raw,0xEC)[0] == (0x2BFF if old_preferences else 0x1999)
-    assert struct.unpack_from('<I',raw,0xF0)[0] == (177 if old_preferences else 102)
-    assert struct.unpack_from('<I',raw,0xF4)[0] == (201 if old_preferences else 153)
+    assert struct.unpack_from('<I',raw,0xEC)[0] == (0x2BFF if old_preferences else 0x2000)
+    assert struct.unpack_from('<I',raw,0xF0)[0] == (177 if old_preferences else 128)
+    assert struct.unpack_from('<I',raw,0xF4)[0] == (201 if old_preferences else 191)
     assert struct.unpack_from('<I',raw,0xF8)[0] == 0
-    assert [p['Audio'][k] for k in ('MusicSFXLevel','VoiceLevel','MovieLevel','Stereo')] == (['69','79','69','1'] if old_preferences else ['40','60','40','1'])
+    assert [p['Audio'][k] for k in ('MusicSFXLevel','VoiceLevel','MovieLevel','Stereo')] == (['69','79','69','1'] if old_preferences else ['50','75','50','1'])
     assert [p['Keyboard'][k] for k in ACTIONS] == ['UP','DOWN','LEFT','RIGHT','SPACE','X','C','V','D','F','G']
     if p.has_section('Joystick'):
         for i,key in enumerate(('Jump','Kick','Punch','Web','Aim','Zipline','Swing')):
