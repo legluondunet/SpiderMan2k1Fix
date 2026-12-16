@@ -104,3 +104,22 @@ def test_create_before_read_and_never_overwrite():
     assert 'DeleteFileA(ini)' in virtual
     assert game.index('if (!supported_exe())') < game.index('SpiderCfg_EnsureDefaultIni(log_line);')
     assert game.index('SpiderCfg_EnsureDefaultIni(log_line);') < game.index('GetPrivateProfileStringA("Display","FPSLimit"')
+
+
+def test_native_initial_settings_uses_same_factory_audio_bytes():
+    body = virtual.split('int SpiderCfg_InstallAudioDefaults(', 1)[1].split('static int ends_in_cfg_a', 1)[0]
+    signature = body.split('static const BYTE original[]={', 1)[1].split('};', 1)[0]
+    original = bytes(int(x, 16) for x in re.findall(r'0x([0-9A-Fa-f]{2})', signature))
+    assert len(original) == 74
+    assert original[19:34] == bytes.fromhex('BA4F2B0000B9B1000000B8C9000000')
+    assert original[34:] == bytes.fromhex('83C40C6689152C486B0066890D2A486B0066A32E486B008915EC286800890DF0286800A3F4286800')
+    expected = bytearray(original)
+    for pos, off in ((20,0xEC),(25,0xF0),(30,0xF4)):
+        expected[pos:pos+4] = bytes_data[off:off+4]
+    assert expected[19:34] == bytes.fromhex('BA00200000B980000000B8BF000000')
+    assert 'memcpy(replacement+20,spidey_cfg_factory+0xEC,4);' in body
+    assert 'memcpy(replacement+25,spidey_cfg_factory+0xF0,4);' in body
+    assert 'memcpy(replacement+30,spidey_cfg_factory+0xF4,4);' in body
+    assert body.index('memcmp(site,original,sizeof(original))') < body.index('memcpy(site+19,replacement+19,15)')
+    assert 'memcpy(site+19,original+19,15)' in body
+    assert game.index('if (!supported_exe())') < game.index('SpiderCfg_InstallAudioDefaults(log_line);')

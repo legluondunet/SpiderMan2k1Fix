@@ -83,7 +83,7 @@ The example `RawHex` line is **illustrative only**: the generated file contains 
 | `[Display] FPSLimit` | **Player-controlled frame limit.** Default `30`; `0` disables the limiter, `1..240` sets a target. Higher FPS can expose timing issues in the original game. |
 | `[Input] KeyboardLayout` | `Auto` detects the Windows/Wine input layout, `Off` leaves original QWERTY positions. |
 | SDL3 controllers | Built in: mapped SDL3 devices only. Action mapping is fixed; Options > Joystick displays a read-only diagram. Hardware recognition continues to use SDL3 and optional GUID mapping data. |
-| `[Audio]` | Music/effects, voice and movie volumes (0..100%); Dreamcast-inspired factory defaults: 50%, 75%, 50%, stereo. Existing saved preferences are preserved. |
+| `[Audio]` | Music/effects, voice and movie volumes (0..100%); Dreamcast-inspired factory defaults: 50%, 75%, 50%, stereo. Existing saved preferences are preserved; INITIAL SETTINGS restores the three factory volumes, leaving the independently selected stereo/mono mode unchanged. |
 | `[Keyboard]` | The eleven original keyboard actions, editable through the game's keyboard menu. |
 | `[Internal] RawHex` | Lossless copy of the game's original 252-byte configuration record (including inactive original joystick bytes). Not a player-facing control. |
 

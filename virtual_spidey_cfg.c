@@ -50,6 +50,55 @@ typedef struct { FILE *f; int writable; } VStream;
 static VHandle handles[CFG_HANDLES];
 static VStream streams[CFG_STREAMS];
 static void report(const char *s) { if(note) note(s); }
+/* INITIAL SETTINGS, menu case 4 at 0x497DEB, authenticated retail PC.
+ * Preserve the original sound cue, live/global writes and config persistence.
+ * Replace only the three immediate operands, using the same factory bytes
+ * as first-run INI generation. Stereo/mono remains independently selectable,
+ * just as in the original menu reset. No current settings are touched here. */
+int SpiderCfg_InstallAudioDefaults(void (*logger)(const char *)) {
+  static const BYTE original[]={
+    0x39,0x6C,0x24,0x10,0x74,0x44,0x55,0x68,0x00,0x20,0x00,0x00,0x6A,0x1F,0xE8,0x52,0x9E,0xFD,0xFF,
+    0xBA,0x4F,0x2B,0x00,0x00,0xB9,0xB1,0x00,0x00,0x00,0xB8,0xC9,0x00,0x00,0x00,
+    0x83,0xC4,0x0C,0x66,0x89,0x15,0x2C,0x48,0x6B,0x00,0x66,0x89,0x0D,0x2A,0x48,0x6B,0x00,
+    0x66,0xA3,0x2E,0x48,0x6B,0x00,0x89,0x15,0xEC,0x28,0x68,0x00,0x89,0x0D,0xF0,0x28,0x68,0x00,
+    0xA3,0xF4,0x28,0x68,0x00
+  };
+  BYTE *site=(BYTE *)(uintptr_t)0x497DEBu;
+  BYTE replacement[sizeof(original)];
+  MEMORY_BASIC_INFORMATION mbi;
+  DWORD old=0,ignored=0;
+  if((uintptr_t)GetModuleHandleA(NULL)!=0x400000u ||
+     VirtualQuery(site,&mbi,sizeof(mbi))!=sizeof(mbi) ||
+     mbi.State!=MEM_COMMIT || (mbi.Protect&(PAGE_NOACCESS|PAGE_GUARD)) ||
+     (uintptr_t)site-(uintptr_t)mbi.BaseAddress>mbi.RegionSize ||
+     mbi.RegionSize-((uintptr_t)site-(uintptr_t)mbi.BaseAddress)<sizeof(original)) {
+    if(logger)logger("SPIDEY-AUDIO-DEFAULT: REFUSED unavailable original reset routine");
+    return 0;
+  }
+  memcpy(replacement,original,sizeof(original));
+  memcpy(replacement+20,spidey_cfg_factory+0xEC,4);
+  memcpy(replacement+25,spidey_cfg_factory+0xF0,4);
+  memcpy(replacement+30,spidey_cfg_factory+0xF4,4);
+  if(memcmp(site,replacement,sizeof(original))==0)return 1;
+  if(memcmp(site,original,sizeof(original))!=0 ||
+     !VirtualProtect(site+19,15,PAGE_EXECUTE_READWRITE,&old)) {
+    if(logger)logger("SPIDEY-AUDIO-DEFAULT: REFUSED original reset signature/protection mismatch");
+    return 0;
+  }
+  memcpy(site+19,replacement+19,15);
+  if(!FlushInstructionCache(GetCurrentProcess(),site+19,15)) {
+    memcpy(site+19,original+19,15);
+    FlushInstructionCache(GetCurrentProcess(),site+19,15);
+    VirtualProtect(site+19,15,old,&ignored);
+    if(logger)logger("SPIDEY-AUDIO-DEFAULT: REFUSED cache flush failed; original reset restored");
+    return 0;
+  }
+  if(!VirtualProtect(site+19,15,old,&ignored) && logger)
+    logger("SPIDEY-AUDIO-DEFAULT: WARNING original code protection not restored");
+  if(logger)logger("SPIDEY-AUDIO-DEFAULT: ACTIVE INITIAL SETTINGS uses factory Music/SFX 50%, Voice 75%, Movie 50%; existing settings untouched");
+  return 1;
+}
+
 static int ends_in_cfg_a(const char *p) {
   size_t n;
   if(!p) return 0;
