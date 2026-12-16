@@ -74,7 +74,7 @@ static uint32_t loader_le32(const unsigned char *p){
 /* Issue #202: shared listening-trial gain for authenticated outdoor and
  * indoor ambience resources. No global loop classification: combat loops,
  * music, helicopter and other effects are excluded. Test branch only.
- * Listening-approved -24 dB default; explicit 0, 3 or 6 for comparison.
+ * Listening-approved -24 dB default; explicit 0, 3, 6, 20 or 24 for comparison.
  * Original full RIFF must
  * match after the verified native final-sector repair. */
 static unsigned ambience_db=24u,ambience_q15=2068u;
@@ -123,6 +123,8 @@ static void ambience_init(void) {
     ambience_db=3u;ambience_q15=23198u;
   } else if(n==1u && opt[0]=='6'){
     ambience_db=6u;ambience_q15=16423u;
+  } else if(n==2u && opt[0]=='2' && opt[1]=='0'){
+    ambience_db=20u;ambience_q15=3277u;
   } else if(n==2u && opt[0]=='2' && opt[1]=='4'){
     ambience_db=24u;ambience_q15=2068u;
   } else {
