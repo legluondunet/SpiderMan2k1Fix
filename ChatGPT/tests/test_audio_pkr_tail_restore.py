@@ -29,7 +29,7 @@ def test_legacy_tail_repair_is_entirely_disconnected_and_removed():
     assert "SpiderPKRAudioIndex_ExpectedLoaderWavTail" in LOADER
     assert "SpiderPKRAudioIndex_Init(log_line,pkr_index||pkr_heli_declick||pkr_loader_tail)" in MAIN
     assert ('SpiderPKRAudioPlayHook_Init(log_line,'
-            'pkr_index||pkr_play_trace||pkr_heli_declick,pkr_play_trace)') in MAIN
+            'pkr_index||pkr_play_trace||pkr_heli_declick||(debug_log_enabled&&pkr_loader_tail),pkr_play_trace)') in MAIN
 
 
 def test_native_sector_repair_retains_crc_and_fresh_read_safety():
