@@ -81,3 +81,5 @@ Maintainer requests stronger successful-cheat audio to match the supplied 38-sec
 ## Invalid cheat confirmation level
 
 After comparative listening, the maintainer requested the same maximum native gain for rejection. Reverified original retail SHA-256 and disassembly: the rejection call at 0x49E5F0 has bytes E8 5B 36 FD FF and uses effect 0x1B. Both result calls now use a shared guarded wrapper, with effect-specific diagnostic messages. Gain 0x2000 becomes 0x3FFF for effects 0x1D and 0x1B at those two callers only; original shared gain instruction and all other callers are unchanged. Global SFX volume remains respected. New build requires Log=1 and field validation.
+
+Maintainer adjustment (2026-12-16): reduce both cheat result requests to 75% of native maximum gain (0x2FFF), retaining the original global SFX scaling and full-volume navigation. Ambient attenuation is unchanged. Comparative listening pending.

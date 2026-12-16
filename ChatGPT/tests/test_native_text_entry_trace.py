@@ -88,10 +88,12 @@ def test_cheat_result_sound_boost_is_scoped_to_both_native_result_branches():
     h = (ROOT / "native_text_entry_trace.h").read_text()
     wrapper = h.split("static int __cdecl native_text_cheat_result_sound(", 1)[1].split("static void native_text_prepare_iteration", 1)[0]
     assert "native_text_cheat_sound_verified && (effect==0x1du || effect==0x1bu) && volume==0x2000u && pan==0u" in wrapper
-    assert "volume=0x3fffu;" in wrapper
+    assert "volume=0x2fffu;" in wrapper
+    assert "volume=0x3fffu;" not in wrapper
     assert wrapper.count("return original(effect,volume,pan);") == 1
     assert "0x49e5cfu,success_branch,sizeof(success_branch)" in h
     sites = h.split("static const uintptr_t sites[]={", 1)[1].split("};", 1)[0]
     assert "0x49e5ddu" in sites and "0x49e5f0u" in sites and "0x49e5d4u" not in sites
     assert "0x49e5eeu,rejection_branch,sizeof(rejection_branch)" in h
-    assert "invalid cheat sound 0x1B volume 0x2000 -> 0x3FFF" in wrapper
+    assert "valid cheat sound 0x1D volume 0x2000 -> 0x2FFF" in wrapper
+    assert "invalid cheat sound 0x1B volume 0x2000 -> 0x2FFF" in wrapper
