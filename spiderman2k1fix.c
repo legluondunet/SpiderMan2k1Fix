@@ -42,6 +42,7 @@
 #include "input_notacquired_retry.h"
 #include "pickup_shadow_trace.h"
 #include "spark_depth_fix.h"
+#include "ny_sign_geometry_trial.h"
 #include "new_york_trace.h"
 #include "fps_timing_trace.h"
 #include "alt_latch_recovery.h"
@@ -6156,6 +6157,8 @@ static DWORD initialize_body(LPVOID unused) {
       ny_sign_depth_trial=1;
       log_line("NY-SIGN-DEPTH: ARMED opt-in letter-only cutout; black silhouettes native");
     }
+    if(ny_sign_draw_enabled && GetPrivateProfileIntA("Debug","NewYorkShadowLiftTrial",0,ini)==1)
+      ny_lift_install(log_line);
   }
   if (base && base[0x1163E0]==0x31 && base[0x1163E1]==0xC0 && base[0x1163E2]==0xC3)
     log_line("OK: early No-CD memory patch present at RVA 0x1163E0");
