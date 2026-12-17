@@ -3717,6 +3717,7 @@ static int ui_transition_native43_handle_draw(
 
 #include "shadow_material_trial.inc"
 #include "ny_sign_draw_trace.inc"
+#include "world_cutout_trial.inc"
 
 static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,DWORD flags) {
   HRESULT native43_result;
@@ -3916,6 +3917,10 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
        ny_sign_trial_draw(self,type,fvf,verts,(LPVOID)v,count,flags,
                           __builtin_return_address(0),&hr)) {
       /* Scoped alpha-tested depth-writing trial; original draw performed. */
+    }
+    else if(!native_esc_primitive && !verified_hud_canvas &&
+       world_cutout_draw(self,type,fvf,verts,(LPVOID)v,count,flags,&hr)) {
+      /* Classified native cutout; original blend and scoped state restore. */
     }
     else
        hr=original_draw_primitive(self,type,fvf,(LPVOID)v,count,flags);
@@ -4244,6 +4249,7 @@ static HRESULT WINAPI hooked_blt(void *self, LPRECT dest, IDirectDrawSurface7 *s
     presented_dest=&dest_mapped;
   }
   hr=original_blt(self,presented_dest,source,source_rect,flags,fx);
+  if(world_cutout_trial)world_cutout_upload(self,source,dest,source_rect,flags,__builtin_return_address(0),hr);
   /* Only retain surfaces actually presented as recognized intro video.
    * Same game thread as F9; no worker accesses DirectDraw objects. */
   if(SUCCEEDED(hr) && f9_movie_present && source) {
@@ -4380,6 +4386,7 @@ static HRESULT WINAPI hooked_f9_surface_lock(void *self,LPRECT rect,
     log_line(msg);
   }
   hr=original_surface_lock(self,rect,desc,flags,event);
+  if(SUCCEEDED(hr) && !(flags&DDLOCK_READONLY))world_cutout_invalidate(self);
   if(f9_trace_report()) {
     DWORD rva=0;char msg[430];
     geom_rva(__builtin_return_address(0),&rva);
@@ -5688,7 +5695,7 @@ static void instrument_surface(IDirectDrawSurface7 *surface) {
     patched_surface_vtable[11]=(void *)hooked_flip;
     patched_surface_vtable[12]=(void *)hooked_get_attached;
     if(InterlockedCompareExchange(&f9_trace_enabled,0,0)==1 ||
-       InterlockedCompareExchange(&f9_backbuffer_fix_enabled,0,0)==1) {
+       InterlockedCompareExchange(&f9_backbuffer_fix_enabled,0,0)==1 || world_cutout_trial) {
       original_get_dc=(SurfaceGetDCFn)vtable[17];
       original_surface_get_desc=(SurfaceGetDescFn)vtable[22];
       original_surface_lock=(SurfaceLockFn)vtable[25];
@@ -5839,6 +5846,7 @@ static HRESULT WINAPI hooked_surface_create(void *self, DDSURFACEDESC2 *desc,
     char line[160]; snprintf(line,sizeof(line),"DDRAW: CreateSurface #%ld result=0x%08lX surface=%p",
                              (long)count,(unsigned long)hr,(void*)(out?*out:NULL)); log_line(line);
   }
+  if(SUCCEEDED(hr) && out && *out)world_cutout_invalidate(*out);
   if(SUCCEEDED(hr) && out && *out) instrument_surface(*out);
   return hr;
 }
@@ -6204,6 +6212,10 @@ static DWORD initialize_body(LPVOID unused) {
     if(world_depth_trial && GetPrivateProfileIntA("Debug","WorldDepthPrecisionTrial",0,ini)==1){
       world_depth_precision_trial=1;
       log_line("WORLD-DEPTH-PRECISION: ARMED enumerate higher-precision gameplay Z buffer");
+    }
+    if(world_depth_trial && GetPrivateProfileIntA("Debug","WorldCutoutTrial",0,ini)==1){
+      world_cutout_trial=1;
+      log_line("WORLD-CUTOUT: ARMED classify native upload alpha coverage; opaque nonblack cutouts only");
     }
   }
   if (base && base[0x1163E0]==0x31 && base[0x1163E1]==0xC0 && base[0x1163E2]==0xC3)
