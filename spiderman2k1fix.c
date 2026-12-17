@@ -3894,6 +3894,11 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
                                __builtin_return_address(0),&hr)) {
       /* HD draw already completed; original stage-0 binding restored. */
     }
+    else if(!native_esc_primitive && !verified_hud_canvas &&
+       ny_sign_trial_draw(self,type,fvf,verts,(LPVOID)v,count,flags,
+                          __builtin_return_address(0),&hr)) {
+      /* Scoped alpha-tested depth-writing trial; original draw performed. */
+    }
     else
        hr=original_draw_primitive(self,type,fvf,(LPVOID)v,count,flags);
     free_menu_vertices(allocated);
@@ -6147,6 +6152,10 @@ static DWORD initialize_body(LPVOID unused) {
     if(debug_log_enabled && spider_path_ini_a(ini,sizeof(ini)) &&
        GetPrivateProfileIntA("Debug","NewYorkShadowTrace",0,ini)==1)
       ny_sign_draw_enabled=ny_sign_draw_init();
+    if(ny_sign_draw_enabled && GetPrivateProfileIntA("Debug","NewYorkShadowDepthTrial",0,ini)==1){
+      ny_sign_depth_trial=1;
+      log_line("NY-SIGN-DEPTH: ARMED opt-in seven-material cutout experiment; native blend retained");
+    }
   }
   if (base && base[0x1163E0]==0x31 && base[0x1163E1]==0xC0 && base[0x1163E2]==0xC3)
     log_line("OK: early No-CD memory patch present at RVA 0x1163E0");

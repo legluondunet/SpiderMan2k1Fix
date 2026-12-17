@@ -13,6 +13,24 @@ def test_passive_sign_draw_audit():
     assert 'IDirectDrawSurface7_Release(tex);' in SRC
     assert 'ny_sign_find_surface(ny_sign_keys[i])!=ny_sign_surfaces[i]' in SRC
     assert 'D3DRENDERSTATE_ZBIAS' in SRC and 'D3DRENDERSTATE_ZFUNC' in SRC
-    assert 'IDirect3DDevice7_Set' not in SRC and 'WriteProcessMemory' not in SRC
+    assert 'IDirect3DDevice7_Set' not in SRC.split('static int ny_sign_depth_trial;',1)[0] and 'WriteProcessMemory' not in SRC
     assert '0x1c07871du' in SRC and '0xf21ab2e5u' in SRC
     assert 'shadow_trace_signature(0x004c955bu' in SRC
+
+def test_scoped_depth_trial():
+    assert '"NewYorkShadowDepthTrial"' in INI
+    assert 'if(ny_sign_draw_enabled && GetPrivateProfileIntA("Debug","NewYorkShadowDepthTrial",0,ini)==1)' in CORE
+    assert 'source!=drawn' in SRC and 'rva!=0x00102c72u' in SRC
+    assert 'SpiderMenubg43_RecordIndex' in SRC and 'record_count!=count' in SRC
+    assert 'ny_sign_find_surface(ny_sign_keys[i])!=material' in SRC
+    assert 'DDPF_ALPHAPIXELS' in SRC and 'dwRGBAlphaBitMask' in SRC
+    assert 'NY_SET(2u,D3DRENDERSTATE_ALPHAREF,128u)' in SRC
+    assert 'NY_SET(8u,D3DRENDERSTATE_ZWRITEENABLE,TRUE)' in SRC
+    assert 'NY_RESTORE(8u,D3DRENDERSTATE_ZWRITEENABLE,zw)' in SRC
+    assert 'NY_RESTORE(4u,D3DRENDERSTATE_ALPHATESTENABLE,at)' in SRC
+    assert 'NY_RESTORE(2u,D3DRENDERSTATE_ALPHAREF,ar)' in SRC
+    assert 'NY_RESTORE(1u,D3DRENDERSTATE_ALPHAFUNC,af)' in SRC
+    assert 'if(ok)*result=original_draw_primitive' in SRC
+    assert 'NY_SET(1u,D3DRENDERSTATE_ALPHAFUNC,D3DCMP_GREATEREQUAL)' in SRC
+    assert 'NY_SET(4u,D3DRENDERSTATE_ALPHATESTENABLE,TRUE)' in SRC
+    assert 'ny_sign_depth_trial=0;' in SRC

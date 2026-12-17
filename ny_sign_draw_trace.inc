@@ -112,3 +112,102 @@ static void ny_sign_draw_observe(void *self,D3DPRIMITIVETYPE type,DWORD fvf,
     (unsigned long)st[4],(unsigned long)st[5],(unsigned long)st[6],(unsigned long)st[7]);
   log_line(line);
 }
+
+/* Scoped cutout experiment, not a generic transparency fix. In build 462
+ * all seven letter materials used SRCALPHA/INVSRCALPHA, Z test LEQUAL,
+ * no Z write and no alpha test. 136/249 sampled letter/frame pairs
+ * submitted a black triangle after a colored triangle. Preserve blending,
+ * require live alpha-bearing texture and exact native queue provenance,
+ * and enable depth writes only for alpha >= 128. State restored after
+ * each native draw, including all setup-failure paths. */
+static int ny_sign_depth_trial;
+static LONG ny_sign_trial_flip=-1;
+static uint32_t ny_sign_trial_surfaces[7];
+static unsigned ny_sign_trial_hits,ny_sign_trial_refused;
+static void ny_sign_trial_note(const char *reason,unsigned letter,DWORD alpha_mask){
+  char msg[180];
+  if(++ny_sign_trial_refused<=8u){
+    snprintf(msg,sizeof(msg),"NY-SIGN-DEPTH: FALLBACK reason=%s letter=%s alpha-mask=%08lX",
+      reason,ny_sign_names[letter],(unsigned long)alpha_mask);
+    log_line(msg);
+  }
+}
+static int ny_sign_trial_draw(void *self,D3DPRIMITIVETYPE type,DWORD fvf,
+    LPVOID source,LPVOID drawn,DWORD count,DWORD flags,void *caller,HRESULT *result){
+  IDirect3DDevice7 *dev=(IDirect3DDevice7*)self;
+  IDirectDrawSurface7 *tex=NULL;
+  const SpiderMenuVertex *v=(const SpiderMenuVertex*)source;
+  DDPIXELFORMAT pf;
+  LONG flip;
+  DWORD rva=0,material=0,record_count=0,ze=0,zf=0,zw=0,at=0,af=0,ar=0,ab=0,sb=0,db=0;
+  uint32_t idx;
+  unsigned i,j;
+  unsigned changed=0;
+  int ok=1,restored=1;
+  char msg[256];
+  if(!ny_sign_depth_trial || !ny_sign_registry_ok || !dev || !source || !drawn ||
+     source!=drawn || type!=D3DPT_TRIANGLEFAN || fvf!=0x144u ||
+     (count!=3u && count!=4u) ||
+     InterlockedCompareExchange(&menu_upscale_active,0,0)!=0 ||
+     !geom_rva(caller,&rva) || rva!=0x00102c72u ||
+     !SpiderMenubg43_RecordIndex((uintptr_t)source,&idx) ||
+     !spark_depth_read((uintptr_t)source-12u,&material,4u) || !material ||
+     !spark_depth_read((uintptr_t)source-4u,&record_count,4u) || record_count!=count)return 0;
+  flip=InterlockedCompareExchange(&flip_count,0,0);
+  if(ny_sign_trial_flip!=flip){
+    ny_sign_trial_flip=flip;
+    for(i=0;i<7u;i++)ny_sign_trial_surfaces[i]=ny_sign_find_surface(ny_sign_keys[i]);
+  }
+  for(i=0;i<7u;i++)if(ny_sign_trial_surfaces[i]==material)break;
+  if(i==7u || ny_sign_find_surface(ny_sign_keys[i])!=material)return 0;
+  /* Only the three uniform diffuse values actually observed in build 462. */
+  for(j=0;j<count;j++)
+    if(v[j].diffuse!=v[0].diffuse || !isfinite(v[j].z) || v[j].z<0.0f || v[j].z>1.0f)return 0;
+  if(v[0].diffuse!=0xff000000u && v[0].diffuse!=0xff74b490u && v[0].diffuse!=0xff546664u)return 0;
+  memset(&pf,0,sizeof(pf));pf.dwSize=sizeof(pf);
+  if(FAILED(IDirect3DDevice7_GetTexture(dev,0,&tex)) || !tex ||
+     (uintptr_t)tex!=(uintptr_t)material ||
+     FAILED(IDirectDrawSurface7_GetPixelFormat(tex,&pf)) ||
+     !(pf.dwFlags&DDPF_ALPHAPIXELS) || !pf.dwRGBAlphaBitMask){
+    if(tex)IDirectDrawSurface7_Release(tex);
+    ny_sign_trial_note("texture-alpha-unverified",i,pf.dwRGBAlphaBitMask);
+    return 0;
+  }
+  IDirectDrawSurface7_Release(tex);
+#define NY_GET(state,value) (SUCCEEDED(IDirect3DDevice7_GetRenderState(dev,state,&value)))
+  if(!NY_GET(D3DRENDERSTATE_ZENABLE,ze) || !NY_GET(D3DRENDERSTATE_ZFUNC,zf) ||
+     !NY_GET(D3DRENDERSTATE_ZWRITEENABLE,zw) || !NY_GET(D3DRENDERSTATE_ALPHATESTENABLE,at) ||
+     !NY_GET(D3DRENDERSTATE_ALPHAFUNC,af) || !NY_GET(D3DRENDERSTATE_ALPHAREF,ar) ||
+     !NY_GET(D3DRENDERSTATE_ALPHABLENDENABLE,ab) || !NY_GET(D3DRENDERSTATE_SRCBLEND,sb) ||
+     !NY_GET(D3DRENDERSTATE_DESTBLEND,db) || ze!=D3DZB_TRUE || zf!=D3DCMP_LESSEQUAL ||
+     zw || at || !ab || sb!=D3DBLEND_SRCALPHA || db!=D3DBLEND_INVSRCALPHA){
+    ny_sign_trial_note("native-state-mismatch",i,pf.dwRGBAlphaBitMask);return 0;
+  }
+#undef NY_GET
+  /* Restore even an attempted state change whose API reports failure. */
+#define NY_SET(bit,state,value) do {if(ok){changed|=(bit);if(FAILED(IDirect3DDevice7_SetRenderState(dev,state,value)))ok=0;}}while(0)
+  NY_SET(1u,D3DRENDERSTATE_ALPHAFUNC,D3DCMP_GREATEREQUAL);
+  NY_SET(2u,D3DRENDERSTATE_ALPHAREF,128u);
+  NY_SET(4u,D3DRENDERSTATE_ALPHATESTENABLE,TRUE);
+  NY_SET(8u,D3DRENDERSTATE_ZWRITEENABLE,TRUE);
+#undef NY_SET
+  if(ok)*result=original_draw_primitive(self,type,fvf,drawn,count,flags);
+#define NY_RESTORE(bit,state,value) do {if((changed&(bit)) && FAILED(IDirect3DDevice7_SetRenderState(dev,state,value)))restored=0;}while(0)
+  NY_RESTORE(8u,D3DRENDERSTATE_ZWRITEENABLE,zw);
+  NY_RESTORE(4u,D3DRENDERSTATE_ALPHATESTENABLE,at);
+  NY_RESTORE(2u,D3DRENDERSTATE_ALPHAREF,ar);
+  NY_RESTORE(1u,D3DRENDERSTATE_ALPHAFUNC,af);
+#undef NY_RESTORE
+  if(!restored){
+    ny_sign_depth_trial=0;
+    log_line("NY-SIGN-DEPTH: WARNING state restore failed; trial disabled");
+  }
+  if(!ok){ny_sign_trial_note("state-setup-failed",i,pf.dwRGBAlphaBitMask);return 0;}
+  if(++ny_sign_trial_hits<=16u || ny_sign_trial_hits%300u==0u){
+    snprintf(msg,sizeof(msg),"NY-SIGN-DEPTH: DRAW n=%u flip=%ld letter=%s rgb=%08lX alpha-mask=%08lX hr=%08lX restored=%d",
+      ny_sign_trial_hits,(long)flip,ny_sign_names[i],(unsigned long)v[0].diffuse,
+      (unsigned long)pf.dwRGBAlphaBitMask,(unsigned long)*result,restored);
+    log_line(msg);
+  }
+  return 1;
+}
