@@ -30,7 +30,7 @@ def test_scoped_depth_trial():
     assert 'NY_RESTORE(4u,D3DRENDERSTATE_ALPHATESTENABLE,at)' in SRC
     assert 'NY_RESTORE(2u,D3DRENDERSTATE_ALPHAREF,ar)' in SRC
     assert 'NY_RESTORE(1u,D3DRENDERSTATE_ALPHAFUNC,af)' in SRC
-    assert 'if(ok)*result=original_draw_primitive' in SRC
+    assert 'if(ok){' in SRC and '*result=original_draw_primitive(self,type,fvf,drawn,count,flags);' in SRC
     assert 'NY_SET(1u,D3DRENDERSTATE_ALPHAFUNC,D3DCMP_GREATEREQUAL)' in SRC
     assert 'NY_SET(4u,D3DRENDERSTATE_ALPHATESTENABLE,TRUE)' in SRC
     assert 'ny_sign_depth_trial=0;' in SRC
@@ -42,3 +42,23 @@ def test_black_silhouettes_remain_native():
     assert 'SetRenderState' not in branch
     assert 'NY-SIGN-DEPTH: SHADOW-NATIVE' in branch
     assert 'letter-only cutout; black silhouettes native' in CORE
+
+def test_interpolation_is_scoped_and_opt_in():
+    assert '"NewYorkShadowInterpolationTrial"' in INI
+    assert 'ny_sign_depth_trial && GetPrivateProfileIntA("Debug","NewYorkShadowInterpolationTrial",0,ini)==1' in CORE
+    assert 'if(!ny_sign_interp_trial || sizeof(*v)!=28u' in SRC
+    assert 'fabsf(v[j].z-(0.0229274f/v[j].rhw-0.0008307f))>0.000002f' in SRC
+    assert 'r.z=a->z*ta+b->z*tb;' in SRC
+    assert 'r.rhw=sum*0.5f;' in SRC
+    assert 'SpiderMenuVertex out[1536]' in SRC
+    assert 'D3DPT_TRIANGLELIST,fvf,out,n,flags' in SRC
+    assert SRC.count('ny_sign_interp_draw(self,fvf,v,count,flags,material,i,result)')==2
+
+def test_perspective_midpoint_math():
+    # z=a/rhw+b, midpoint has linear screen-space reciprocal W.
+    a,b=0.0229274,-0.0008307
+    w0,w1=0.1,0.5
+    z0,z1=a/w0+b,a/w1+b
+    reconstructed=(z0*w0+z1*w1)/(w0+w1)
+    assert abs(reconstructed-(a/((w0+w1)*0.5)+b))<1e-12
+    assert reconstructed<(z0+z1)*0.5

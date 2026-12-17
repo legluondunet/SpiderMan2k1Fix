@@ -123,6 +123,90 @@ static void ny_sign_draw_observe(void *self,D3DPRIMITIVETYPE type,DWORD fvf,
  * Black silhouettes now retain ALL native render states and original draw.
  * State restored after each modified draw, including setup-failure paths. */
 static int ny_sign_depth_trial;
+/* Sign-only experiment: native TL depth follows a/rhw+b, but Z-buffer
+ * interpolation between projected vertices is affine. Subdivide on screen,
+ * reconstruct depth from reciprocal W; preserve perspective-correct UV and
+ * the native blend/test states. Both planes use the same approximation.
+ * Original endpoints and all other draws remain unmodified. */
+static int ny_sign_interp_trial;
+static unsigned ny_sign_interp_hits,ny_sign_interp_refused;
+static SpiderMenuVertex ny_sign_interp_mid(const SpiderMenuVertex *a,const SpiderMenuVertex *b,int perspective){
+  SpiderMenuVertex r=*a;
+  float sum=a->rhw+b->rhw;
+  float ta=a->rhw/sum,tb=b->rhw/sum;
+  unsigned j;
+  r.x=(a->x+b->x)*0.5f;r.y=(a->y+b->y)*0.5f;
+  r.rhw=sum*0.5f;
+  r.z=a->z*ta+b->z*tb;
+  for(j=0;j<2u;j++){
+    float u,v,out;
+    memcpy(&u,(const BYTE*)a+20u+4u*j,4u);
+    memcpy(&v,(const BYTE*)b+20u+4u*j,4u);
+    out=perspective?u*ta+v*tb:(u+v)*0.5f;
+    memcpy((BYTE*)&r+20u+4u*j,&out,4u);
+  }
+  return r;
+}
+static void ny_sign_interp_split(const SpiderMenuVertex *a,const SpiderMenuVertex *b,
+    const SpiderMenuVertex *c,unsigned level,int perspective,SpiderMenuVertex *out,unsigned *n){
+  SpiderMenuVertex ab,bc,ca;
+  if(!level){out[(*n)++]=*a;out[(*n)++]=*b;out[(*n)++]=*c;return;}
+  ab=ny_sign_interp_mid(a,b,perspective);
+  bc=ny_sign_interp_mid(b,c,perspective);
+  ca=ny_sign_interp_mid(c,a,perspective);
+  ny_sign_interp_split(a,&ab,&ca,level-1u,perspective,out,n);
+  ny_sign_interp_split(&ab,b,&bc,level-1u,perspective,out,n);
+  ny_sign_interp_split(&ca,&bc,c,level-1u,perspective,out,n);
+  ny_sign_interp_split(&ab,&bc,&ca,level-1u,perspective,out,n);
+}
+static int ny_sign_interp_draw(void *self,DWORD fvf,const SpiderMenuVertex *v,DWORD count,
+    DWORD flags,uint32_t material,unsigned letter,HRESULT *result){
+  IDirect3DDevice7 *dev=(IDirect3DDevice7*)self;
+  IDirectDrawSurface7 *tex=NULL;
+  DWORD zen=0,zfunc=0,perspective=0;
+  SpiderMenuVertex out[1536]; /* at most 2 fan triangles * 4^4 * 3 */
+  unsigned j,k,n=0;
+  float uv;
+  char line[192];
+  if(!ny_sign_interp_trial || sizeof(*v)!=28u || (count!=3u && count!=4u))return 0;
+  /* Independent live checks: only the already verified sign queue material. */
+  if(FAILED(IDirect3DDevice7_GetTexture(dev,0,&tex)) || !tex ||
+     (uintptr_t)tex!=(uintptr_t)material){
+    if(tex)IDirectDrawSurface7_Release(tex);
+    goto refused;
+  }
+  IDirectDrawSurface7_Release(tex);
+  if(FAILED(IDirect3DDevice7_GetRenderState(dev,D3DRENDERSTATE_ZENABLE,&zen)) || zen!=D3DZB_TRUE ||
+     FAILED(IDirect3DDevice7_GetRenderState(dev,D3DRENDERSTATE_ZFUNC,&zfunc)) || zfunc!=D3DCMP_LESSEQUAL ||
+     FAILED(IDirect3DDevice7_GetRenderState(dev,D3DRENDERSTATE_TEXTUREPERSPECTIVE,&perspective)))goto refused;
+  for(j=0;j<count;j++){
+    if(!isfinite(v[j].x)||!isfinite(v[j].y)||!isfinite(v[j].rhw)||v[j].rhw<=0.0f ||
+       !isfinite(v[j].z)||v[j].z<0.0f||v[j].z>1.0f||
+       v[j].diffuse!=v[0].diffuse ||
+       fabsf(v[j].z-(0.0229274f/v[j].rhw-0.0008307f))>0.000002f)goto refused;
+    for(k=0;k<2u;k++){
+      memcpy(&uv,(const BYTE*)&v[j]+20u+4u*k,4u);
+      if(!isfinite(uv))goto refused;
+    }
+  }
+  for(j=1;j+1u<count;j++)ny_sign_interp_split(&v[0],&v[j],&v[j+1u],4u,perspective!=0,out,&n);
+  *result=original_draw_primitive(self,D3DPT_TRIANGLELIST,fvf,out,n,flags);
+  if(++ny_sign_interp_hits<=16u || ny_sign_interp_hits%300u==0u){
+    snprintf(line,sizeof(line),"NY-SIGN-INTERP: DRAW n=%u letter=%s rgb=%08lX triangles=%u perspective=%lu hr=%08lX",
+      ny_sign_interp_hits,ny_sign_names[letter],(unsigned long)v[0].diffuse,n/3u,
+      (unsigned long)perspective,(unsigned long)*result);
+    log_line(line);
+  }
+  return 1; /* do not duplicate a failed native submission */
+refused:
+  if(++ny_sign_interp_refused<=8u){
+    snprintf(line,sizeof(line),"NY-SIGN-INTERP: FALLBACK n=%u letter=%s native depth/texture/state mismatch",
+      ny_sign_interp_refused,ny_sign_names[letter]);
+    log_line(line);
+  }
+  return 0;
+}
+
 static LONG ny_sign_trial_flip=-1;
 static uint32_t ny_sign_trial_surfaces[7];
 static unsigned ny_sign_trial_hits,ny_sign_trial_refused,ny_sign_trial_shadow_native;
@@ -166,6 +250,7 @@ static int ny_sign_trial_draw(void *self,D3DPRIMITIVETYPE type,DWORD fvf,
   for(j=0;j<count;j++)
     if(v[j].diffuse!=v[0].diffuse || !isfinite(v[j].z) || v[j].z<0.0f || v[j].z>1.0f)return 0;
   if(v[0].diffuse==0xff000000u){
+    if(ny_sign_interp_draw(self,fvf,v,count,flags,material,i,result))return 1;
     if(++ny_sign_trial_shadow_native<=8u || ny_sign_trial_shadow_native%300u==0u){
       snprintf(msg,sizeof(msg),"NY-SIGN-DEPTH: SHADOW-NATIVE n=%u flip=%ld letter=%s",
         ny_sign_trial_shadow_native,(long)flip,ny_sign_names[i]);
@@ -201,7 +286,10 @@ static int ny_sign_trial_draw(void *self,D3DPRIMITIVETYPE type,DWORD fvf,
   NY_SET(4u,D3DRENDERSTATE_ALPHATESTENABLE,TRUE);
   NY_SET(8u,D3DRENDERSTATE_ZWRITEENABLE,TRUE);
 #undef NY_SET
-  if(ok)*result=original_draw_primitive(self,type,fvf,drawn,count,flags);
+  if(ok){
+    if(!ny_sign_interp_draw(self,fvf,v,count,flags,material,i,result))
+      *result=original_draw_primitive(self,type,fvf,drawn,count,flags);
+  }
 #define NY_RESTORE(bit,state,value) do {if((changed&(bit)) && FAILED(IDirect3DDevice7_SetRenderState(dev,state,value)))restored=0;}while(0)
   NY_RESTORE(8u,D3DRENDERSTATE_ZWRITEENABLE,zw);
   NY_RESTORE(4u,D3DRENDERSTATE_ALPHATESTENABLE,at);
