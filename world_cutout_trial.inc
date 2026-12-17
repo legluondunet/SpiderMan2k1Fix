@@ -17,7 +17,10 @@ static void world_cutout_invalidate(void *p){
 static int world_cutout_classify(unsigned zero,unsigned full,unsigned total){
   return total && zero+full<=total &&
      zero>=(total+99u)/100u && full>=(total+99u)/100u &&
-     (total-zero-full)*20u<=total;
+     /* Field histograms: antialiased sign textures have 8.12–19.28%
+      * intermediate alpha. Retain the coverage gates and admit <=20%
+      * for this opt-in experiment; spatial alpha semantics not proven. */
+     (total-zero-full)*5u<=total;
 }
 static void world_cutout_upload(void *dest,IDirectDrawSurface7 *source,
     LPRECT dstrect,LPRECT srcrect,DWORD flags,void *caller,HRESULT hr){
