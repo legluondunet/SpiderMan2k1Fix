@@ -140,6 +140,6 @@ def test_validated_ambience_gain_is_fixed_and_authenticated():
     src = (ROOT / 'pkr_audio_loader.c').read_text()
     assert 'static const unsigned ambience_db=20u,ambience_q15=3277u;' in src
     assert 'SPIDERMAN2K1FIX_AMBIENCE_DB' not in src
-    assert len(re.findall(r'\\{"[^"\\n]+\\.wav",\\d+u,\\d+u,\\d+u,"[0-9a-f]{64}"\\}', src)) == 9
+    assert len(re.findall(r'\{"[^"\n]+\.wav",\d+u,\d+u,\d+u,"[0-9a-f]{64}"\}', src)) == 9
     assert src.index('!ambience_sha(p,length,ambience_entries[i].sha)') < src.index('q[0]=(unsigned char)y')
     assert src.index('memcpy((unsigned char*)dst+complete,scratch,remainder);') < src.index('ambience_apply(dst,length,source);')
