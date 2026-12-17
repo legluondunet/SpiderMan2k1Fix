@@ -24,6 +24,8 @@
 #include "sdl3_gamepad_probe.h"
 #include "virtual_spidey_cfg.h"
 #include "input_notacquired_retry.h"
+#include "native_text_entry_api.h"
+#include "text_selector.h"
 
 #define SPIDER_UNIVERSAL_DI_SLOT ((PVOID volatile *)(uintptr_t)0x006B7A2Cu)
 #define SPIDER_UNIVERSAL_KEY_TABLE 0x00568398u
@@ -328,6 +330,7 @@ static int update_keys(unsigned wanted,const unsigned *scans) {
 }
 static void restore_original(const char *reason) {
   PVOID old;
+  SpiderTextEntry_ResetPad();
   if(reason &&
      (!strcmp(reason,"focus or window lost") ||
       !strcmp(reason,"game HWND not foreground"))) {
@@ -958,6 +961,43 @@ void SpiderSDL3Universal_OnFlip(HWND hwnd,int menu,int gameplay,
         delivered?"accepted":"retry",prior_count,
         focus_release.frames_remaining);
       log_focus_release(msg);
+    }
+    return;
+  }
+  /* The authenticated CHEATS or SAVE NAME editor owns controller actions exclusively.
+   * Never leak generic Enter/Escape or direction keys into its input loop.
+   * Keep the existing selected controller and native DI isolation. */
+  if(SpiderTextEntry_Active()) {
+    unsigned held=0,i;
+    const uint32_t allowed=(1u<<0)|(1u<<1)|(1u<<2)|(15u<<SPIDER_UNIVERSAL_DPAD_UP);
+    if(focus_dir.phase) {
+      if(focus_dir.phase==SPIDER_FOCUS_DIR_UP &&
+         !send_scan(focus_dir.scans[focus_dir.index],1)) {
+        restore_original("text editor pending direction KEYUP failed");return;
+      }
+      spider_sdl3_focus_dir_complete(&focus_dir);
+      focus_dir_controller_id=0;
+    }
+    if(!release_all()) {
+      restore_original("text editor synthetic KEYUP failed");return;
+    }
+    menu_arm=menu_previous=0;
+    previous_context=SPIDER_UNIVERSAL_CTX_MENU;
+    spider_sdl3_universal_reset(&state);
+    spider_sdl3_gameover_trial_reset(&gameover_trial);
+    if(menu && !bink && !native_pause) {
+      for(i=0;i<4u;i++)if(sample.buttons&(1u<<(SPIDER_UNIVERSAL_DPAD_UP+i)))held|=1u<<i;
+      if(sample.axis[SPIDER_SDL3_AXIS_LEFTY]<-12000)held|=SPIDER_TEXT_UP;
+      if(sample.axis[SPIDER_SDL3_AXIS_LEFTY]>12000)held|=SPIDER_TEXT_DOWN;
+      if(sample.axis[SPIDER_SDL3_AXIS_LEFTX]<-12000)held|=SPIDER_TEXT_LEFT;
+      if(sample.axis[SPIDER_SDL3_AXIS_LEFTX]>12000)held|=SPIDER_TEXT_RIGHT;
+      if(sample.buttons&1u)held|=SPIDER_TEXT_SELECT;
+      if(sample.buttons&2u)held|=SPIDER_TEXT_CANCEL;
+      if(sample.buttons&4u)held|=SPIDER_TEXT_DELETE;
+      if((sample.buttons&~allowed) || sample.axis[SPIDER_SDL3_AXIS_LT]>=11000 ||
+         sample.axis[SPIDER_SDL3_AXIS_RT]>=11000 ||
+         (!held && !spider_sdl3_universal_neutral(&sample)))held|=128u;
+      SpiderTextEntry_StagePad(hwnd,id,held);
     }
     return;
   }
