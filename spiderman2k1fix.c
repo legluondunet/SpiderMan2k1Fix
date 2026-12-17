@@ -4042,7 +4042,14 @@ static void instrument_d3d_device(IDirect3DDevice7 *device) {
 static HRESULT WINAPI hooked_d3d_create_device(void *self,REFCLSID clsid,IDirectDrawSurface7 *target,IDirect3DDevice7 **out) {
   HRESULT hr=original_d3d_create_device(self,clsid,target,out);
   { char line[180]; snprintf(line,sizeof(line),"D3D7: CreateDevice hr=0x%08lX device=%p",(unsigned long)hr,(void*)(out?*out:NULL)); log_line(line); }
-  if(SUCCEEDED(hr) && out && *out) instrument_d3d_device(*out);
+  if(SUCCEEDED(hr) && out && *out){
+    if(world_depth_precision_trial && clsid){
+      if(world_depth_device_class_known && !IsEqualGUID(clsid,&world_depth_device_class))
+        log_line("WORLD-DEPTH-PRECISION: WARNING device class changed since enumeration");
+      world_depth_device_class=*clsid;world_depth_device_class_known=1;
+    }
+    instrument_d3d_device(*out);
+  }
   return hr;
 }
 static void instrument_d3d(IDirect3D7 *d3d) {
@@ -5711,6 +5718,7 @@ static void instrument_surface(IDirectDrawSurface7 *surface) {
            InterlockedIncrement(&flip_hook_mismatches)==1)
     log_line("FPS-HOOK: WARNING: Surface7 vtable mismatch; some surfaces are NOT instrumented");
 }
+#include "world_depth_precision.inc"
 static HRESULT WINAPI hooked_surface_create(void *self, DDSURFACEDESC2 *desc,
                                             IDirectDrawSurface7 **out, IUnknown *outer) {
   HRESULT hr; LONG count=InterlockedIncrement(&surface_create_count);
@@ -5818,7 +5826,7 @@ static HRESULT WINAPI hooked_surface_create(void *self, DDSURFACEDESC2 *desc,
     DDSURFACEDESC2 native=*desc;
     native.dwWidth=InterlockedCompareExchange(&menu_upscale_active,0,0)==1 ? desktop_w : game_output_w;
     native.dwHeight=InterlockedCompareExchange(&menu_upscale_active,0,0)==1 ? desktop_h : game_output_h;
-    hr=original_surface_create(self,&native,out,outer);
+    hr=world_depth_create_surface(self,&native,out,outer);
     {
       char line[176];
       snprintf(line,sizeof(line),"DISPLAY-TEST: depth surface %lux%lu -> %lux%lu hr=0x%08lX",
@@ -5826,7 +5834,7 @@ static HRESULT WINAPI hooked_surface_create(void *self, DDSURFACEDESC2 *desc,
                (unsigned long)native.dwWidth,(unsigned long)native.dwHeight,(unsigned long)hr);
       log_line(line);
     }
-  } else hr=original_surface_create(self,desc,out,outer);
+  } else hr=world_depth_create_surface(self,desc,out,outer);
   if(count<=48) {
     char line[160]; snprintf(line,sizeof(line),"DDRAW: CreateSurface #%ld result=0x%08lX surface=%p",
                              (long)count,(unsigned long)hr,(void*)(out?*out:NULL)); log_line(line);
@@ -6192,6 +6200,10 @@ static DWORD initialize_body(LPVOID unused) {
       world_depth_trial=1;
       ny_sign_interp_trial=0; /* separate A/B from validated subdivision */
       log_line("WORLD-DEPTH: ARMED opt-in shared native queue perspective remap; no subdivision");
+    }
+    if(world_depth_trial && GetPrivateProfileIntA("Debug","WorldDepthPrecisionTrial",0,ini)==1){
+      world_depth_precision_trial=1;
+      log_line("WORLD-DEPTH-PRECISION: ARMED enumerate higher-precision gameplay Z buffer");
     }
   }
   if (base && base[0x1163E0]==0x31 && base[0x1163E1]==0xC0 && base[0x1163E2]==0xC3)
