@@ -41,6 +41,7 @@
 #include "gamepad_ui_profile.h"
 #include "input_notacquired_retry.h"
 #include "pickup_shadow_trace.h"
+#include "new_york_trace.h"
 #include "fps_timing_trace.h"
 #include "alt_latch_recovery.h"
 #include "native_joystick_unplug.h"
@@ -6131,6 +6132,12 @@ static DWORD initialize_body(LPVOID unused) {
     debug_log_load_setting();
     if (debug_log_enabled && !previous_log_enabled)
       log_line("START: SpiderMan2k1Fix debug logging enabled by generated/repaired INI");
+  }
+  {
+    char ini[MAX_PATH];
+    if(debug_log_enabled && spider_path_ini_a(ini,sizeof(ini)) &&
+       GetPrivateProfileIntA("Debug","NewYorkTrace",0,ini)==1)
+      ny_trace_install(log_line);
   }
   if (base && base[0x1163E0]==0x31 && base[0x1163E1]==0xC0 && base[0x1163E2]==0xC3)
     log_line("OK: early No-CD memory patch present at RVA 0x1163E0");
