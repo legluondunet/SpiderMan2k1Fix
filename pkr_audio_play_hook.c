@@ -43,7 +43,9 @@ static void trace_voice(unsigned n,const char *phase,int slot,int looping,
   WAVEFORMATEX fmt;
   HRESULT hr_caps=E_POINTER,hr_fmt=E_POINTER;
   HRESULT hr_status=E_POINTER,hr_pos=E_POINTER;
-  char line[370];
+  HRESULT hr_volume=E_POINTER,hr_pan=E_POINTER;
+  LONG volume=0,pan=0;
+  char line[520];
   memset(&caps,0,sizeof(caps));caps.dwSize=sizeof(caps);
   memset(&fmt,0,sizeof(fmt));
   if(buf){
@@ -51,17 +53,20 @@ static void trace_voice(unsigned n,const char *phase,int slot,int looping,
     hr_fmt=IDirectSoundBuffer_GetFormat(buf,&fmt,sizeof(fmt),&got);
     hr_status=IDirectSoundBuffer_GetStatus(buf,&status);
     hr_pos=IDirectSoundBuffer_GetCurrentPosition(buf,&play,&write);
+    hr_volume=IDirectSoundBuffer_GetVolume(buf,&volume);
+    hr_pan=IDirectSoundBuffer_GetPan(buf,&pan);
   }
   if(diag){
     snprintf(line,sizeof(line),
-      "PKR-AUDIO: PLAY-TRACE n=%u phase=%s ms=%lu slot=%d loop=%d repaired=%d buf=%p bytes=%lu hz=%lu status=0x%08lX play=%lu write=%lu caps_hr=0x%08lX fmt_hr=0x%08lX status_hr=0x%08lX pos_hr=0x%08lX",
+      "PKR-AUDIO: PLAY-TRACE n=%u phase=%s ms=%lu slot=%d loop=%d repaired=%d buf=%p bytes=%lu hz=%lu status=0x%08lX play=%lu write=%lu caps_hr=0x%08lX fmt_hr=0x%08lX status_hr=0x%08lX pos_hr=0x%08lX volume_mB=%ld pan=%ld volume_hr=0x%08lX pan_hr=0x%08lX",
       n,phase,(unsigned long)GetTickCount(),slot,!!looping,repaired,
       (void*)buf,
       (unsigned long)(SUCCEEDED(hr_caps)?caps.dwBufferBytes:0u),
       (unsigned long)(SUCCEEDED(hr_fmt) && got>=16u?fmt.nSamplesPerSec:0u),
       (unsigned long)status,(unsigned long)play,(unsigned long)write,
       (unsigned long)(DWORD)hr_caps,(unsigned long)(DWORD)hr_fmt,
-      (unsigned long)(DWORD)hr_status,(unsigned long)(DWORD)hr_pos);
+      (unsigned long)(DWORD)hr_status,(unsigned long)(DWORD)hr_pos,
+      (long)volume,(long)pan,(unsigned long)(DWORD)hr_volume,(unsigned long)(DWORD)hr_pan);
     diag(line);
   }
 }
@@ -86,6 +91,7 @@ static void __cdecl native_play_with_pkr(int slot,int looping){
   if(trace_now){
     n=++trace_count;
     trace_voice(n,"before",slot,looping,repaired,buffer);
+    SpiderPKRAudioIndex_TraceMix(n,slot,buffer,looping);
   }
   /* ALWAYS use the game's original DirectSound Play, even if no source
    * matched, archive validation failed, or DS Lock/Unlock failed. */

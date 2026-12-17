@@ -171,3 +171,8 @@ The chronological report cites the Windows `llvm-objdump` outputs `spiderman-aud
 ---
 
 *Source-derived recovery summary by legluondunet assisted by ChatGPT (OpenAI). Native function roles and confidence statements are anchored in the historical Windows disassembly logs, not newly invented names or claims of complete original-source reconstruction.*
+
+
+## Mix balance investigation (#202, 2026-12-17)
+
+Existing corrections (50/75/50 defaults, 75% cheat gain, nine ambience WAVs at -20 dB) do not establish Dreamcast-wide mix parity. With [Debug] Log=1 and ExperimentalPKRAudioPlayTrace=1, the existing bounded 256-Play diagnostic now records DirectSound volume (hundredths of dB), pan and query HRESULT before/after the native Play. The matching MIX-PCM record measures the actual mono PCM16 buffer (maximum 1 MiB) before Play: peak, mean square, saturated sample count, sample count and rate. A source name requires a unique byte-identical complete PCM match to the CRC-verified index; modified ambience, aliases and unrecognized sources may be unidentified. No volume or sample edits are performed by this diagnostic. The calculated PCM RMS plus the reported DirectSound gain is an estimate, not the final acoustic mix; simultaneous channels, later gain updates, music/streamed voices, backend and recording gain can differ. Compare corresponding PC and Dreamcast events with the same settings, without blanket normalization.

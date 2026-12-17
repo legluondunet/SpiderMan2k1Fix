@@ -32,3 +32,20 @@ def test_trace_uses_exact_native_play_and_read_only_queries():
         assert mutator not in HOOK
     assert 'PKR-AUDIO: PLAY-TRACE n=' in HOOK
     assert 'PLAY-TRACE ARMED read-only' in HOOK
+
+
+def test_mix_measurements_are_bounded_and_read_only():
+    index = (ROOT / "pkr_audio_index.c").read_text()
+    mix = index.split("void SpiderPKRAudioIndex_TraceMix(",1)[1].split("/* Helper shared",1)[0]
+    assert "IDirectSoundBuffer_GetVolume(buf,&volume)" in HOOK
+    assert "IDirectSoundBuffer_GetPan(buf,&pan)" in HOOK
+    assert "volume_hr=0x%08lX" in HOOK
+    assert HOOK.index('trace_voice(n,"before"') < HOOK.index("SpiderPKRAudioIndex_TraceMix(n,slot,buffer,looping);") < HOOK.index("NATIVE_PLAY(slot,looping);")
+    assert "caps.dwBufferBytes>MAX_FULL_COMPARE_BYTES" in mix
+    assert "sum+=(uint64_t)magnitude*magnitude;" in mix
+    assert "sum/(caps.dwBufferBytes/2u)" in mix
+    assert "memcmp(p,w->pcm,a)" in mix and "memcmp(q,w->pcm+a,b)" in mix
+    assert 'matches==1u?winner->name:"-"' in mix
+    assert "IDirectSoundBuffer_Unlock" in mix
+    for forbidden in ("SetVolume(", "SetPan(", "SetCurrentPosition(", "memcpy(p,", "memcpy(q,"):
+        assert forbidden not in mix

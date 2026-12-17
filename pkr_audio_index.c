@@ -430,6 +430,62 @@ void SpiderPKRAudioIndex_Probe(int slot,IDirectSoundBuffer *buf,int looping){
 }
 
 
+/* Opt-in bounded PCM measurements at the same native Play sequence as
+ * the before/after DirectSound gain trace. Read only; never modify a
+ * locked byte, never infer an identity from a prefix. */
+void SpiderPKRAudioIndex_TraceMix(unsigned seq,int slot,IDirectSoundBuffer *buf,int looping){
+  DSBCAPS caps;
+  WAVEFORMATEX fmt;
+  DWORD got=0,a=0,b=0,pos;
+  BYTE *p=NULL,*q=NULL;
+  uint64_t sum=0;
+  unsigned peak=0,clipped=0,i,matches=0;
+  const WAVSource *winner=NULL;
+  HRESULT hr;
+  char line[360];
+  if(!diag||!buf||slot<0||slot>=32)return;
+  memset(&caps,0,sizeof(caps));caps.dwSize=sizeof(caps);
+  memset(&fmt,0,sizeof(fmt));
+  if(FAILED(IDirectSoundBuffer_GetCaps(buf,&caps)) ||
+     FAILED(IDirectSoundBuffer_GetFormat(buf,&fmt,sizeof(fmt),&got)) ||
+     got<16u || fmt.wFormatTag!=WAVE_FORMAT_PCM || fmt.nChannels!=1u ||
+     fmt.wBitsPerSample!=16u || fmt.nBlockAlign!=2u ||
+     !caps.dwBufferBytes || (caps.dwBufferBytes&1u) ||
+     caps.dwBufferBytes>MAX_FULL_COMPARE_BYTES)return;
+  hr=IDirectSoundBuffer_Lock(buf,0,caps.dwBufferBytes,(void**)&p,&a,(void**)&q,&b,0);
+  if(FAILED(hr))return;
+  if(!p||a>caps.dwBufferBytes||b!=caps.dwBufferBytes-a||(b&&!q)){
+    IDirectSoundBuffer_Unlock(buf,p,a,q,b);
+    return;
+  }
+  for(pos=0;pos<caps.dwBufferBytes;pos+=2u){
+    unsigned raw=(unsigned)(pos<a?p[pos]:q[pos-a]) |
+                 ((unsigned)(pos+1u<a?p[pos+1u]:q[pos+1u-a])<<8);
+    int v=raw>=32768u?(int)raw-65536:(int)raw;
+    unsigned magnitude=(unsigned)(v<0?-v:v);
+    if(magnitude>peak)peak=magnitude;
+    if(v==-32768||v==32767)clipped++;
+    sum+=(uint64_t)magnitude*magnitude;
+  }
+  if(index_ready)for(i=0;i<source_count;i++){
+    const WAVSource *w=&sources[i];
+    if(w->pcm_bytes!=caps.dwBufferBytes||w->rate!=fmt.nSamplesPerSec)continue;
+    if((a&&memcmp(p,w->pcm,a))||(b&&memcmp(q,w->pcm+a,b)))continue;
+    if(!winner)winner=w;
+    matches++;
+  }
+  if(FAILED(IDirectSoundBuffer_Unlock(buf,p,a,q,b)))return;
+  /* mean_square is in squared PCM16 units. RMS dBFS =
+   * 10*log10(mean_square/1073741824), with zero representing silence.
+   * Source names are reported only for a unique exact full-PCM match. */
+  snprintf(line,sizeof(line),
+    "PKR-AUDIO: MIX-PCM n=%u slot=%d loop=%d source=%s/%s matches=%u samples=%lu hz=%lu peak=%u mean_square=%lu clipped=%u [READ-ONLY]",
+    seq,slot,!!looping,matches==1u?winner->dir:"-",matches==1u?winner->name:"-",
+    matches,(unsigned long)(caps.dwBufferBytes/2u),(unsigned long)fmt.nSamplesPerSec,
+    peak,(unsigned long)(sum/(caps.dwBufferBytes/2u)),clipped);
+  diag(line);
+}
+
 /* Helper shared by read-only diagnostics and the Heli1-specific declick.
  * This only addresses already locked DirectSound buffers. */
 static uint8_t ds_locked_byte(const uint8_t *a,const uint8_t *b,
