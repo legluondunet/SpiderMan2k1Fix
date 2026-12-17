@@ -41,6 +41,7 @@
 #include "gamepad_ui_profile.h"
 #include "input_notacquired_retry.h"
 #include "pickup_shadow_trace.h"
+#include "spark_depth_fix.h"
 #include "new_york_trace.h"
 #include "fps_timing_trace.h"
 #include "alt_latch_recovery.h"
@@ -6135,9 +6136,11 @@ static DWORD initialize_body(LPVOID unused) {
   }
   {
     char ini[MAX_PATH];
-    if(debug_log_enabled && spider_path_ini_a(ini,sizeof(ini)) &&
-       GetPrivateProfileIntA("Debug","NewYorkTrace",0,ini)==1)
-      ny_trace_install(log_line,GetPrivateProfileIntA("Debug","NewYorkSparkDepthTrial",0,ini)==1);
+    int sign_trace=debug_log_enabled && spider_path_ini_a(ini,sizeof(ini)) &&
+       GetPrivateProfileIntA("Debug","NewYorkTrace",0,ini)==1;
+    /* Validated renderer fix is independent of Log and legacy trial settings. */
+    spark_depth_fix_install(log_line,sign_trace);
+    if(sign_trace)ny_trace_install(log_line);
   }
   if (base && base[0x1163E0]==0x31 && base[0x1163E1]==0xC0 && base[0x1163E2]==0xC3)
     log_line("OK: early No-CD memory patch present at RVA 0x1163E0");
