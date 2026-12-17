@@ -118,12 +118,14 @@ static void ny_sign_draw_observe(void *self,D3DPRIMITIVETYPE type,DWORD fvf,
  * no Z write and no alpha test. 136/249 sampled letter/frame pairs
  * submitted a black triangle after a colored triangle. Preserve blending,
  * require live alpha-bearing texture and exact native queue provenance,
- * and enable depth writes only for alpha >= 128. State restored after
- * each native draw, including all setup-failure paths. */
+ * and enable depth writes only for alpha >= 128 on COLORED letters.
+ * Build 463 corrected overlap but introduced disappearing shadow fragments.
+ * Black silhouettes now retain ALL native render states and original draw.
+ * State restored after each modified draw, including setup-failure paths. */
 static int ny_sign_depth_trial;
 static LONG ny_sign_trial_flip=-1;
 static uint32_t ny_sign_trial_surfaces[7];
-static unsigned ny_sign_trial_hits,ny_sign_trial_refused;
+static unsigned ny_sign_trial_hits,ny_sign_trial_refused,ny_sign_trial_shadow_native;
 static void ny_sign_trial_note(const char *reason,unsigned letter,DWORD alpha_mask){
   char msg[180];
   if(++ny_sign_trial_refused<=8u){
@@ -163,7 +165,15 @@ static int ny_sign_trial_draw(void *self,D3DPRIMITIVETYPE type,DWORD fvf,
   /* Only the three uniform diffuse values actually observed in build 462. */
   for(j=0;j<count;j++)
     if(v[j].diffuse!=v[0].diffuse || !isfinite(v[j].z) || v[j].z<0.0f || v[j].z>1.0f)return 0;
-  if(v[0].diffuse!=0xff000000u && v[0].diffuse!=0xff74b490u && v[0].diffuse!=0xff546664u)return 0;
+  if(v[0].diffuse==0xff000000u){
+    if(++ny_sign_trial_shadow_native<=8u || ny_sign_trial_shadow_native%300u==0u){
+      snprintf(msg,sizeof(msg),"NY-SIGN-DEPTH: SHADOW-NATIVE n=%u flip=%ld letter=%s",
+        ny_sign_trial_shadow_native,(long)flip,ny_sign_names[i]);
+      log_line(msg);
+    }
+    return 0; /* caller performs original draw, no alpha/depth state mutation */
+  }
+  if(v[0].diffuse!=0xff74b490u && v[0].diffuse!=0xff546664u)return 0;
   memset(&pf,0,sizeof(pf));pf.dwSize=sizeof(pf);
   if(FAILED(IDirect3DDevice7_GetTexture(dev,0,&tex)) || !tex ||
      (uintptr_t)tex!=(uintptr_t)material ||

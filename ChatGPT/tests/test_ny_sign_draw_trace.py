@@ -34,3 +34,11 @@ def test_scoped_depth_trial():
     assert 'NY_SET(1u,D3DRENDERSTATE_ALPHAFUNC,D3DCMP_GREATEREQUAL)' in SRC
     assert 'NY_SET(4u,D3DRENDERSTATE_ALPHATESTENABLE,TRUE)' in SRC
     assert 'ny_sign_depth_trial=0;' in SRC
+
+def test_black_silhouettes_remain_native():
+    gate=SRC.split('if(v[0].diffuse==0xff000000u){',1)[1]
+    branch=gate.split('if(v[0].diffuse!=0xff74b490u',1)[0]
+    assert 'return 0; /* caller performs original draw' in branch
+    assert 'SetRenderState' not in branch
+    assert 'NY-SIGN-DEPTH: SHADOW-NATIVE' in branch
+    assert 'letter-only cutout; black silhouettes native' in CORE

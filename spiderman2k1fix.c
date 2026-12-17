@@ -6154,7 +6154,7 @@ static DWORD initialize_body(LPVOID unused) {
       ny_sign_draw_enabled=ny_sign_draw_init();
     if(ny_sign_draw_enabled && GetPrivateProfileIntA("Debug","NewYorkShadowDepthTrial",0,ini)==1){
       ny_sign_depth_trial=1;
-      log_line("NY-SIGN-DEPTH: ARMED opt-in seven-material cutout experiment; native blend retained");
+      log_line("NY-SIGN-DEPTH: ARMED opt-in letter-only cutout; black silhouettes native");
     }
   }
   if (base && base[0x1163E0]==0x31 && base[0x1163E1]==0xC0 && base[0x1163E2]==0xC3)
