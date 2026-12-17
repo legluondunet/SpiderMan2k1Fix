@@ -34,6 +34,7 @@
 #include <string.h>
 #include "pkr_audio_index.h"
 #include "pkr_audio_loader.h"
+#include <wincrypt.h>
 
 #define GAME_BASE ((uintptr_t)0x00400000u)
 #define LOAD_LENGTH_CALL ((BYTE*)(uintptr_t)0x00503CB4u)
@@ -69,6 +70,87 @@ static uint32_t loader_le32(const unsigned char *p){
   return (uint32_t)p[0] | ((uint32_t)p[1]<<8) |
          ((uint32_t)p[2]<<16) | ((uint32_t)p[3]<<24);
 }
+
+/* Issue #202: listening-validated -20 dB for nine authenticated outdoor
+ * and indoor ambience resources only. Combat, music, helicopter and all
+ * other sounds remain untouched. Full original RIFF must match after
+ * verified native final-sector repair. No experimental gain override. */
+static const unsigned ambience_db=20u,ambience_q15=3277u;
+static const struct {
+  const char *name;
+  unsigned frames,rate,extra;
+  const char *sha;
+} ambience_entries[]={
+  {"wind1.wav",73332u,12000u,0u,"e9c66aa6af72d9df888faa0bdb2b0ee81751fce44e48cfe5be6fb2807a0df3b4"},
+  {"wind2.wav",42588u,12000u,0u,"9ee6f299f56df54721bf7090ffd2ddae79e1f6202f15eef84dec3830d56a496f"},
+  {"wind3.wav",27722u,12000u,0u,"020aeea642c36757c78c24dc3f2c98ebdc67815e78d949e7fda64eaa6c3f6214"},
+  {"traffic2.wav",39653u,16000u,0u,"338d3ec0d5d5c4fd9c708bb2e8dcdf36b82f266d7224643a5960ea334c65bb69"},
+  {"achum.wav",16480u,16000u,190u,"4e85de5ed5e27a9dba660a0a781a5f42cf5a72f9338c62f48e507d43dc625b6f"},
+  {"roomamb1.wav",15203u,16000u,44u,"b1eef3e1f65f59c65bddf6b10d6b9afcd7aace13a1b4910f3705784a6aee3aa0"},
+  {"roomamb2.wav",13986u,16000u,44u,"073b8dc7e1a544980f35fcb7373e8806c86672e005d6b8edff9ae67a84aca054"},
+  {"roomamb3.wav",18534u,16000u,44u,"f91c1380d80f196e66f7bccea05a8e67f15f5318b198317a31e1b55e4d3845fc"},
+  {"roomamb6.wav",15937u,16000u,44u,"51eef4fc53b57302d65cb3ee7b41439e598db5cf5f5b2e0afcc8d2b88eb8b35c"}
+};
+static int ambience_sha(const void *p,DWORD size,const char *expected) {
+  HCRYPTPROV provider=0;
+  HCRYPTHASH hash=0;
+  BYTE bytes[32];
+  DWORD got=sizeof(bytes);
+  unsigned i;
+  int ok=0;
+  static const char hex[]="0123456789abcdef";
+  if(!CryptAcquireContextA(&provider,NULL,NULL,PROV_RSA_AES,CRYPT_VERIFYCONTEXT))goto done;
+  if(!CryptCreateHash(provider,CALG_SHA_256,0,0,&hash) ||
+     !CryptHashData(hash,(const BYTE*)p,size,0) ||
+     !CryptGetHashParam(hash,HP_HASHVAL,bytes,&got,0) || got!=32u)goto done;
+  for(i=0;i<32u;i++)
+    if(hex[bytes[i]>>4]!=expected[2*i] ||
+       hex[bytes[i]&15u]!=expected[2*i+1u])goto done;
+  ok=1;
+done:
+  if(hash)CryptDestroyHash(hash);
+  if(provider)CryptReleaseContext(provider,0);
+  return ok;
+}
+static void ambience_init(void) {
+  if(diag)diag("AMBIENCE: ACTIVE attenuation=20 dB; nine authenticated WAVs only; all other sounds unchanged");
+}
+static void ambience_apply(void *dst,unsigned length,const char *source) {
+  unsigned i,j;
+  unsigned char *p=(unsigned char*)dst;
+  if(!p||!source)return;
+  for(i=0;i<sizeof(ambience_entries)/sizeof(ambience_entries[0]);i++){
+    unsigned frames=ambience_entries[i].frames,rate=ambience_entries[i].rate;
+    char line[180];
+    if(lstrcmpiA(source,ambience_entries[i].name)!=0)continue;
+    if(length!=44u+2u*frames+ambience_entries[i].extra ||
+       !ambience_sha(p,length,ambience_entries[i].sha) ||
+       memcmp(p,"RIFF",4u) || memcmp(p+8u,"WAVEfmt ",8u) ||
+       loader_le32(p+16u)!=16u || loader_le32(p+20u)!=0x00010001u ||
+       loader_le32(p+24u)!=rate || loader_le32(p+28u)!=2u*rate ||
+       loader_le32(p+32u)!=0x00100002u || memcmp(p+36u,"data",4u) ||
+       loader_le32(p+40u)!=2u*frames) {
+      snprintf(line,sizeof(line),"AMBIENCE: refused source=%s bytes=%u expected=%u; unchanged",source,length,44u+2u*frames+ambience_entries[i].extra);
+      if(diag)diag(line);
+      return;
+    }
+    /* Q15 coefficients round(32768 * 10^(-dB/20)).
+     * The fixed coefficient 3277 fits safely in a signed int32 product.
+     * Preserve every frame, header, sample rate and loop duration. */
+    for(j=0;j<frames;j++){
+      unsigned char *q=p+44u+2u*j;
+      unsigned u=(unsigned)q[0]|((unsigned)q[1]<<8);
+      int32_t v=u>=32768u?(int32_t)u-65536:(int32_t)u;
+      uint16_t y=(uint16_t)((v*(int32_t)ambience_q15)/32768);
+      q[0]=(unsigned char)y;q[1]=(unsigned char)(y>>8);
+    }
+    snprintf(line,sizeof(line),"AMBIENCE: ATTENUATED source=%s rate=%u frames=%u gain-q15=%u (-%udB)",
+      ambience_entries[i].name,rate,frames,ambience_q15,ambience_db);
+    if(diag)diag(line);
+    return;
+  }
+}
+
 static void loader_skip_detail(int handle,const void *dst,
                                uint32_t total,uint32_t complete){
   const unsigned char *p=(const unsigned char*)dst;
@@ -195,6 +277,7 @@ static int __cdecl native_sector_read_with_tail(int handle,uint32_t blocks,void 
   }
   memcpy((unsigned char*)dst+complete,scratch,remainder);
   ++repaired_count;
+  ambience_apply(dst,length,source);
   /* Aliases are rare and may load after the standard 96-event log cap.
    * Record only independently CRC-verified, byte-identical aliases
    * AFTER successful fresh-native-sector validation and the exact
@@ -260,5 +343,6 @@ void SpiderPKRAudioLoader_Init(void (*logger)(const char *),int enabled){
   if(!VirtualProtect(a,(SIZE_T)(b+5u-a),old,&ignored)&&diag)
     diag("PKR-AUDIO: LOADER-HOOK WARNING cannot restore original code-page protection");
   installed=1;
+  ambience_init();
   if(diag)diag("PKR-AUDIO: LOADER-HOOK ARMED native WAV final-sector fix; original sources CRC-verified; enabled by default");
 }

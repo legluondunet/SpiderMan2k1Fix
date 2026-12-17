@@ -48,9 +48,9 @@ FPSLimit=30
 KeyboardLayout=Auto
 
 [Audio]
-MusicSFXLevel=40
-VoiceLevel=60
-MovieLevel=40
+MusicSFXLevel=50
+VoiceLevel=75
+MovieLevel=50
 Stereo=1
 
 [Keyboard]
@@ -83,7 +83,7 @@ The example `RawHex` line is **illustrative only**: the generated file contains 
 | `[Display] FPSLimit` | **Player-controlled frame limit.** Default `30`; `0` disables the limiter, `1..240` sets a target. Higher FPS can expose timing issues in the original game. |
 | `[Input] KeyboardLayout` | `Auto` detects the Windows/Wine input layout, `Off` leaves original QWERTY positions. |
 | SDL3 controllers | Built in: mapped SDL3 devices only. Action mapping is fixed; Options > Joystick displays a read-only diagram. Hardware recognition continues to use SDL3 and optional GUID mapping data. |
-| `[Audio]` | Music/effects, voice and movie volumes (0..100%); `Stereo=1` selects stereo. |
+| `[Audio]` | Music/effects, voice and movie volumes (0..100%); Dreamcast-inspired factory defaults: 50%, 75%, 50%, stereo. Existing saved preferences are preserved; INITIAL SETTINGS restores the three factory volumes, leaving the independently selected stereo/mono mode unchanged. |
 | `[Keyboard]` | The eleven original keyboard actions, editable through the game's keyboard menu. |
 | `[Internal] RawHex` | Lossless copy of the game's original 252-byte configuration record (including inactive original joystick bytes). Not a player-facing control. |
 
@@ -602,3 +602,7 @@ platform and exact reproduction steps.
 ### Escape pause edge recovery
 
 The signature-guarded one-shot native Escape recovery and native Pause-close acknowledgement now default to enabled independently of Log or EscapeBatchTrace. Hidden comparison opt-out: `[Debug] ExperimentalEscapeEdgeRecovery=0`. Detailed bounded Escape observations still require `Log=1` and `EscapeBatchTrace=1`; reaching their report limit does not stop recovery. The new configuration requires field validation. No keyboard injection or native latch writes.
+
+### Dreamcast-inspired audio balance
+
+The default Music/SFX, voice and movie levels are 50%, 75% and 50%, with stereo on fresh configuration. Native INITIAL SETTINGS resets the three volume sliders, not the existing stereo/mono selection. Both native cheat result effects use 75% of the native maximum request gain, before global SFX scaling. Nine full-SHA-256-authenticated ambience WAVs are attenuated by 20 dB in the original loader after verified tail recovery; no comparison gain override is exposed. Other effects, archives and playback APIs are unchanged. The separate controller text-entry work is not included in this audio integration. The independent cheat patch now applies even with Log=0; this isolated integration needs field revalidation.
