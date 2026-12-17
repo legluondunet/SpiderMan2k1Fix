@@ -33,3 +33,12 @@ def test_perspective_mapping_and_order():
     d0,d1=1.,10.
     mid=2/(1/d0+1/d1)
     assert math.isclose(mapz((mid-n)/(f-n)), (mapz((d0-n)/(f-n))+mapz((d1-n)/(f-n)))/2)
+
+
+def test_original_hook_structure_preserved():
+    body=CORE.split("static HRESULT WINAPI hooked_draw_primitive(",1)[1].split("static HRESULT WINAPI hooked_draw_indexed_primitive(",1)[0]
+    assert "draw_primitive_impl(" not in CORE
+    assert body.index("ui_transition_native43_handle_draw(")<body.index("WorldDepthContext saved=world_depth_context;")
+    assert body.index("verified_hud_canvas=1")<body.index("WorldDepthContext saved=world_depth_context;")
+    assert "!native_esc_primitive && !verified_hud_canvas" in body
+    assert body.index("world_depth_context=saved;")<body.index("return hr;")
