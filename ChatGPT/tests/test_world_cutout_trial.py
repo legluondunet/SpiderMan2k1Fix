@@ -18,3 +18,13 @@ def test_classification_examples():
     assert not cutout(0,10000,10000)
     assert not cutout(5000,0,10000)
     assert not cutout(3000,3000,10000)
+
+
+def test_cutout_lock_hook_is_independent_of_f9():
+    body=CORE.split("static void instrument_surface(IDirectDrawSurface7 *surface) {",1)[1]
+    block=body.split("if(world_cutout_trial) {",1)[1].split("\n    }",1)[0]
+    assert "original_surface_lock=(SurfaceLockFn)vtable[25];" in block
+    assert "patched_surface_vtable[25]=(void *)hooked_f9_surface_lock;" in block
+    assert "patched_surface_vtable[17]" not in block
+    assert "patched_surface_vtable[32]" not in block
+    assert "InterlockedCompareExchange(&f9_backbuffer_fix_enabled,0,0)==1) {" in body

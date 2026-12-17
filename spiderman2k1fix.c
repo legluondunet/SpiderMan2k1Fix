@@ -5695,7 +5695,7 @@ static void instrument_surface(IDirectDrawSurface7 *surface) {
     patched_surface_vtable[11]=(void *)hooked_flip;
     patched_surface_vtable[12]=(void *)hooked_get_attached;
     if(InterlockedCompareExchange(&f9_trace_enabled,0,0)==1 ||
-       InterlockedCompareExchange(&f9_backbuffer_fix_enabled,0,0)==1 || world_cutout_trial) {
+       InterlockedCompareExchange(&f9_backbuffer_fix_enabled,0,0)==1) {
       original_get_dc=(SurfaceGetDCFn)vtable[17];
       original_surface_get_desc=(SurfaceGetDescFn)vtable[22];
       original_surface_lock=(SurfaceLockFn)vtable[25];
@@ -5707,6 +5707,13 @@ static void instrument_surface(IDirectDrawSurface7 *surface) {
       patched_surface_vtable[26]=(void *)hooked_f9_surface_release_dc;
       patched_surface_vtable[32]=(void *)hooked_f9_surface_unlock;
       log_line("F9-TRACE: read-only DirectDraw7 GetDC/GetSurfaceDesc/Lock/ReleaseDC/Unlock diagnostics installed");
+    }
+    if(world_cutout_trial) {
+      /* Independently observe writable texture locks; do not activate
+       * the unrelated F9 GetDC/GetSurfaceDesc/Unlock hooks. */
+      original_surface_lock=(SurfaceLockFn)vtable[25];
+      patched_surface_vtable[25]=(void *)hooked_f9_surface_lock;
+      log_line("WORLD-CUTOUT: writable Lock invalidation hook installed");
     }
     log_line("DDRAW: Surface7 vtable captured; Blt/Flip/GetAttachedSurface hooks ready");
     InterlockedExchange(&surface_vtable_ready,2);
