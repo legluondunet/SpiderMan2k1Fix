@@ -66,6 +66,7 @@
 #include "quick_exit_f12.h"
 #include "pkr_audio_index.h"
 #include "pkr_audio_play_hook.h"
+#include "audio_mix_trace.h"
 #include "pkr_audio_loader.h"
 
 static const BYTE expected_sha256[32] = {
@@ -6124,6 +6125,7 @@ static DWORD initialize_body(LPVOID unused) {
     SpiderPKRAudioIndex_EnableHeli1Declick(pkr_heli_declick);
     SpiderPKRAudioPlayHook_Init(log_line,pkr_index||pkr_play_trace||pkr_heli_declick,pkr_play_trace);
     SpiderPKRAudioLoader_Init(log_line,pkr_loader_tail);
+    if(pkr_play_trace)mix_trace_install(log_line);
   }
   /* The first-run generator or repair may have changed [Debug] Log. */
   {

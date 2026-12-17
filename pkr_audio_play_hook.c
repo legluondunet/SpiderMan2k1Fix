@@ -42,7 +42,7 @@ static DWORD last_play_tick[32];
 static IDirectSoundBuffer *last_play_buffer[32];
 static DWORD slot_code(int slot){
   DWORD code=0;
-  if(slot>=1&&slot<32)memcpy(&code,SFX_ENTRIES+(unsigned)slot*SFX_STRIDE,4u);
+  if(slot>=1&&slot<32)memcpy(&code,SFX_ENTRIES+(unsigned)slot*SFX_STRIDE+0x24u,4u);
   return code;
 }
 
