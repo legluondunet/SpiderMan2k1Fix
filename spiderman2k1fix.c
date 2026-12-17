@@ -6025,6 +6025,7 @@ static DWORD initialize_body(LPVOID unused) {
     return 0;
   }
   log_line("OK: supported SpideyPC.exe SHA-256 verified");
+  SpiderCfg_InstallAudioDefaults(log_line);
   if(focus_timeline_enabled)
     log_line("FOCUS-TIMELINE: ENABLED read-only Blt/Flip samples + local wall-clock timestamps; requires separate FOCUS_PASSIVE=1 for WndProc events");
   install_null_fclose_guard(); /* Default ON only for SHA-verified EXE and exact native opcode signature. */

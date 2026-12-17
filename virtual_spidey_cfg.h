@@ -8,6 +8,8 @@
 int SpiderCfg_EnsureDefaultIni(void (*logger)(const char *));
 /* Install user's modern layout-aware default preset in the original keyboard Restore Default source table. */
 int SpiderCfg_InstallModernKeyboardDefaults(void);
+/* Patch only the verified native audio INITIAL SETTINGS constants. */
+int SpiderCfg_InstallAudioDefaults(void (*logger)(const char *));
 void SpiderCfg_ValidateCurrentIni(void (*logger)(const char *));
 unsigned SpiderCfg_Install(const char *ini_path,void (*logger)(const char *));
 void SpiderCfg_ObserveNativeMonitor(unsigned width,unsigned height);

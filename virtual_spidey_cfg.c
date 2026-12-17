@@ -50,6 +50,92 @@ typedef struct { FILE *f; int writable; } VStream;
 static VHandle handles[CFG_HANDLES];
 static VStream streams[CFG_STREAMS];
 static void report(const char *s) { if(note) note(s); }
+/* Both native CHEATS result branches share this single pushed gain.
+ * Keep the original result dispatch, effect IDs, pan, native playback,
+ * and global SFX scaling. No dependency on the experimental text editor. */
+static void SpiderCfg_InstallCheatResultGain(void (*logger)(const char *)) {
+  static const BYTE success[]={0x83,0xFE,0xFF,0x6A,0x00,0x68,0x00,0x20,0x00,0x00,0x74,0x13,0x6A,0x1D,0xE8,0x6E,0x36,0xFD,0xFF};
+  static const BYTE failure[]={0x6A,0x1B,0xE8,0x5B,0x36,0xFD,0xFF,0x83,0xC4,0x0C};
+  static const BYTE sound[]={0x53,0x56,0x8B,0x74,0x24,0x0C,0x57,0x8B,0xDE,0x8B,0xD6};
+  static const BYTE gain[]={0xFF,0x2F,0x00,0x00};
+  BYTE observed[sizeof(success)],other[sizeof(failure)],entry[sizeof(sound)];
+  BYTE *site=(BYTE *)(uintptr_t)0x49E5CFu;
+  SIZE_T got=0;
+  DWORD old=0,ignored=0;
+  if((uintptr_t)GetModuleHandleA(NULL)!=0x400000u ||
+     !ReadProcessMemory(GetCurrentProcess(),site,observed,sizeof(observed),&got) || got!=sizeof(observed) ||
+     memcmp(observed,success,sizeof(success)) ||
+     !ReadProcessMemory(GetCurrentProcess(),(const void *)(uintptr_t)0x49E5EEu,other,sizeof(other),&got) || got!=sizeof(other) ||
+     memcmp(other,failure,sizeof(failure)) ||
+     !ReadProcessMemory(GetCurrentProcess(),(const void *)(uintptr_t)0x471C50u,entry,sizeof(entry),&got) || got!=sizeof(entry) ||
+     memcmp(entry,sound,sizeof(sound)) ||
+     !VirtualProtect(site+6,4,PAGE_EXECUTE_READWRITE,&old)) {
+    if(logger)logger("CHEAT-AUDIO: REFUSED original signature/protection mismatch");
+    return;
+  }
+  memcpy(site+6,gain,4);
+  if(!FlushInstructionCache(GetCurrentProcess(),site+6,4)){
+    memcpy(site+6,success+6,4);
+    FlushInstructionCache(GetCurrentProcess(),site+6,4);
+    VirtualProtect(site+6,4,old,&ignored);
+    if(logger)logger("CHEAT-AUDIO: REFUSED cache flush failed; original gain restored");
+    return;
+  }
+  if(!VirtualProtect(site+6,4,old,&ignored) && logger)
+    logger("CHEAT-AUDIO: WARNING original code protection not restored");
+  if(logger)logger("CHEAT-AUDIO: ACTIVE both result sounds 0x2000 -> 0x2FFF (75% native gain)");
+}
+
+/* INITIAL SETTINGS, menu case 4 at 0x497DEB, authenticated retail PC.
+ * Preserve the original sound cue, live/global writes and config persistence.
+ * Replace only the three immediate operands, using the same factory bytes
+ * as first-run INI generation. Stereo/mono remains independently selectable,
+ * just as in the original menu reset. No current settings are touched here. */
+int SpiderCfg_InstallAudioDefaults(void (*logger)(const char *)) {
+  static const BYTE original[]={
+    0x39,0x6C,0x24,0x10,0x74,0x44,0x55,0x68,0x00,0x20,0x00,0x00,0x6A,0x1F,0xE8,0x52,0x9E,0xFD,0xFF,
+    0xBA,0x4F,0x2B,0x00,0x00,0xB9,0xB1,0x00,0x00,0x00,0xB8,0xC9,0x00,0x00,0x00,
+    0x83,0xC4,0x0C,0x66,0x89,0x15,0x2C,0x48,0x6B,0x00,0x66,0x89,0x0D,0x2A,0x48,0x6B,0x00,
+    0x66,0xA3,0x2E,0x48,0x6B,0x00,0x89,0x15,0xEC,0x28,0x68,0x00,0x89,0x0D,0xF0,0x28,0x68,0x00,
+    0xA3,0xF4,0x28,0x68,0x00
+  };
+  BYTE *site=(BYTE *)(uintptr_t)0x497DEBu;
+  BYTE replacement[sizeof(original)];
+  MEMORY_BASIC_INFORMATION mbi;
+  DWORD old=0,ignored=0;
+  SpiderCfg_InstallCheatResultGain(logger);
+  if((uintptr_t)GetModuleHandleA(NULL)!=0x400000u ||
+     VirtualQuery(site,&mbi,sizeof(mbi))!=sizeof(mbi) ||
+     mbi.State!=MEM_COMMIT || (mbi.Protect&(PAGE_NOACCESS|PAGE_GUARD)) ||
+     (uintptr_t)site-(uintptr_t)mbi.BaseAddress>mbi.RegionSize ||
+     mbi.RegionSize-((uintptr_t)site-(uintptr_t)mbi.BaseAddress)<sizeof(original)) {
+    if(logger)logger("SPIDEY-AUDIO-DEFAULT: REFUSED unavailable original reset routine");
+    return 0;
+  }
+  memcpy(replacement,original,sizeof(original));
+  memcpy(replacement+20,spidey_cfg_factory+0xEC,4);
+  memcpy(replacement+25,spidey_cfg_factory+0xF0,4);
+  memcpy(replacement+30,spidey_cfg_factory+0xF4,4);
+  if(memcmp(site,replacement,sizeof(original))==0)return 1;
+  if(memcmp(site,original,sizeof(original))!=0 ||
+     !VirtualProtect(site+19,15,PAGE_EXECUTE_READWRITE,&old)) {
+    if(logger)logger("SPIDEY-AUDIO-DEFAULT: REFUSED original reset signature/protection mismatch");
+    return 0;
+  }
+  memcpy(site+19,replacement+19,15);
+  if(!FlushInstructionCache(GetCurrentProcess(),site+19,15)) {
+    memcpy(site+19,original+19,15);
+    FlushInstructionCache(GetCurrentProcess(),site+19,15);
+    VirtualProtect(site+19,15,old,&ignored);
+    if(logger)logger("SPIDEY-AUDIO-DEFAULT: REFUSED cache flush failed; original reset restored");
+    return 0;
+  }
+  if(!VirtualProtect(site+19,15,old,&ignored) && logger)
+    logger("SPIDEY-AUDIO-DEFAULT: WARNING original code protection not restored");
+  if(logger)logger("SPIDEY-AUDIO-DEFAULT: ACTIVE INITIAL SETTINGS uses factory Music/SFX 50%, Voice 75%, Movie 50%; existing settings untouched");
+  return 1;
+}
+
 static int ends_in_cfg_a(const char *p) {
   size_t n;
   if(!p) return 0;
