@@ -928,6 +928,7 @@ typedef HRESULT (WINAPI *DrawPrimitiveFn)(void *, D3DPRIMITIVETYPE, DWORD, LPVOI
 typedef HRESULT (WINAPI *DrawIndexedPrimitiveFn)(void *, D3DPRIMITIVETYPE, DWORD, LPVOID, DWORD, LPWORD, DWORD, DWORD);
 static DrawPrimitiveFn original_draw_primitive;
 static DrawIndexedPrimitiveFn original_draw_indexed_primitive;
+#include "world_depth_submit.inc"
 /* SHA-pinned original menubg source provenance. Built-in after Wine
  * Rather than guessing by vertex color/z/size, both native original call
  * sites to 0x509D20 are wrapped with their original 7-arg cdecl ABI.
@@ -3717,12 +3718,12 @@ static int ui_transition_native43_handle_draw(
 #include "shadow_material_trial.inc"
 #include "ny_sign_draw_trace.inc"
 
-static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,DWORD flags) {
+static HRESULT draw_primitive_impl(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,DWORD flags,void *native_caller) {
   HRESULT native43_result;
-  if(ny_sign_draw_enabled)ny_sign_draw_observe(self,type,fvf,verts,count,0,0,__builtin_return_address(0));
-  if(shadow_hd_audit)shadow_hd_probe_draw(self,type,fvf,verts,count,0,0,__builtin_return_address(0));
+  if(ny_sign_draw_enabled)ny_sign_draw_observe(self,type,fvf,verts,count,0,0,native_caller);
+  if(shadow_hd_audit)shadow_hd_probe_draw(self,type,fvf,verts,count,0,0,native_caller);
   if(ui_transition_native43_handle_draw(self,type,fvf,verts,count,flags,
-              __builtin_return_address(0),&native43_result))
+              native_caller,&native43_result))
     return native43_result;
   if(InterlockedCompareExchange(&menu_upscale_active,0,0)==1 &&
      fvf==0x144UL && verts && count>=3 && count<=128)
@@ -3731,7 +3732,7 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
     SpiderMenuVertex small[64],*allocated=NULL;
     int native_esc_primitive=0;
     const void *v;
-    void *draw_caller=__builtin_return_address(0);
+    void *draw_caller=native_caller;
     native_pause_source_observe_ribbon(self,type,fvf,verts,count,draw_caller);
     if(native_pause_source_remap_original_4x3(
            self,type,fvf,verts,count,draw_caller,small))
@@ -3740,7 +3741,7 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
       v=scale_menu_vertices(fvf,verts,count,small,64,&allocated);
     if(v==verts && count==4) {
       v=maybe_correct_native_comic(self,type,fvf,verts,count,
-                                   __builtin_return_address(0),small);
+                                   native_caller,small);
     }
     int verified_hud_canvas=0;
     /* In the unified trial, bypass older fragment-level HUD scaling. */
@@ -3748,13 +3749,13 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
     /* BD has precedence and a separate signature; never rescale it. */
     if(v==verts && count==4)
       v=maybe_correct_adaptive_hud(self,type,fvf,verts,count,
-                                   __builtin_return_address(0),small);
+                                   native_caller,small);
     /* A second, independently observed boss-HUD variant: right-side
      * 4:3 UI corrected about screen center. The previous adaptive
      * variant retains precedence and its old right-edge policy. */
     if(v==verts && count==4)
       v=maybe_correct_native_boss_hud(self,type,fvf,verts,count,
-                                      __builtin_return_address(0),small);
+                                      native_caller,small);
     }
     /* Correct the native translucent motif. Where these same alpha
      * primitives previously tinted the entire 16:9 frame, replay the
@@ -3762,7 +3763,7 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
      * Central motif and original banner/cursor stay unchanged. */
     if(v==verts && count==4) {
       v=maybe_correct_native_motif43(self,type,fvf,verts,count,
-                                    __builtin_return_address(0),small);
+                                    native_caller,small);
       if(v!=verts) native_esc_primitive=SPIDER_UI_COMP_PAUSE_DECOR;
       if(v!=verts && InterlockedCompareExchange(&ui_canvas_trial_enabled,0,0)!=1)
         native_motif43_restore_gutters(self,(const SpiderMenuVertex*)verts,flags);
@@ -3771,13 +3772,13 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
      * The older Wine stack-owner hypothesis has been retired. */
     if(v==verts && count==4) {
       v=maybe_correct_native_cursor43(self,type,fvf,verts,count,
-                                      __builtin_return_address(0),small);
+                                      native_caller,small);
       if(v!=verts) native_esc_primitive=SPIDER_UI_COMP_PAUSE_MENU;
     }
     /* Native ESC after known comic/HUD precedence. */
     if(v==verts && count==4) {
       v=maybe_correct_native_pause43(self,type,fvf,verts,count,
-                                     __builtin_return_address(0),small);
+                                     native_caller,small);
       if(v!=verts) native_esc_primitive=SPIDER_UI_COMP_PAUSE_MENU;
     }
     /* The original native Pause glyphs can have different per-level RHW:
@@ -3785,28 +3786,28 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
      * corrected this draw, once a verified ribbon is present. */
     if(count==4) {
       maybe_log_native_pause43_detail(self,type,fvf,verts,count,
-                       __builtin_return_address(0),v!=verts);
+                       native_caller,v!=verts);
       maybe_log_native_pause43_border(self,type,fvf,verts,count,
-                       __builtin_return_address(0),v!=verts);
+                       native_caller,v!=verts);
     }
     /* Source-only boss UI probe remains active whether or not the
      * previous adaptive HUD handler already corrected a known boss. */
     if(count==4)
       maybe_log_boss_hud_candidate(self,type,fvf,verts,count,
-                                  __builtin_return_address(0),v!=verts);
+                                  native_caller,v!=verts);
     /* Uncorrected suspected aim/ribbon draws only. No rendering changes. */
     if(v==verts && count==4)
       maybe_log_hud_visual_candidate(self,type,fvf,verts,count,
-                                     __builtin_return_address(0));
+                                     native_caller);
     /* Strict user-verified 64x64 red/green aim sprites only, after
      * compass/native ESC precedence and before depth-tested Hor+. */
     if(v==verts && count==4)
       v=maybe_correct_aim_reticle(self,type,fvf,verts,count,
-                                  __builtin_return_address(0),small);
+                                  native_caller,small);
     /* The game-owned iris is handled before other HUD/ESC draws. */
     if(v==verts && count==4) {
       const void *candidate=maybe_correct_unified_ui_canvas(
-        type,fvf,verts,count,__builtin_return_address(0),small);
+        type,fvf,verts,count,native_caller,small);
       if(candidate!=verts) {
         maybe_probe_pause_hud_layer(self,(const SpiderMenuVertex*)candidate);
         /* The generic screen-space classifier already excluded
@@ -3829,13 +3830,13 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
      * pathways may only fill its proven gaps, never reapply its transform. */
     if(v==verts && count==4) {
       v=maybe_correct_menubg43_companion(
-          type,fvf,verts,count,__builtin_return_address(0),small);
+          type,fvf,verts,count,native_caller,small);
       if(v==verts) v=maybe_correct_menubg43_title(
-          self,type,fvf,verts,count,__builtin_return_address(0),small);
+          self,type,fvf,verts,count,native_caller,small);
     }
     if(v==verts) v=maybe_correct_horplus(type,fvf,verts,count,small);
     menubg43_probe_unmapped_art(self,"DrawPrimitive",type,fvf,
-       verts,count,__builtin_return_address(0),v!=verts);
+       verts,count,native_caller,v!=verts);
     /* Probe any genuine independent screen-size native tint candidate.
      * Log original source geometry, never a corrected copy. */
     ui_comp_probe_fullscreen_source(self,type,fvf,verts,count,native_esc_primitive);
@@ -3852,7 +3853,7 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
       DWORD late_rva=0;
       const SpiderMenuVertex *candidate=(const SpiderMenuVertex*)verts;
       if(candidate[0].z>=0.0f && candidate[0].z<0.02f &&
-         geom_rva(__builtin_return_address(0),&late_rva) &&
+         geom_rva(native_caller,&late_rva) &&
          late_rva==0x00102C72UL) {
         LONG sample=InterlockedIncrement(&ui_comp_late_draw_samples);
         if(sample<=16) {
@@ -3892,12 +3893,12 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
                                  count,flags,native_esc_primitive);
     else if(!native_esc_primitive && !verified_hud_canvas &&
        shadow_hd_registry_draw(self,type,fvf,verts,(LPVOID)v,count,flags,
-                               __builtin_return_address(0),&hr)) {
+                               native_caller,&hr)) {
       /* HD draw already completed; original stage-0 binding restored. */
     }
     else if(!native_esc_primitive && !verified_hud_canvas &&
        ny_sign_trial_draw(self,type,fvf,verts,(LPVOID)v,count,flags,
-                          __builtin_return_address(0),&hr)) {
+                          native_caller,&hr)) {
       /* Scoped alpha-tested depth-writing trial; original draw performed. */
     }
     else
@@ -3906,7 +3907,36 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
     return hr;
   }
 }
+/* Capture original caller and queue record at the native submission
+ * boundary. Existing hooks get the same caller and unmodified vertices. */
+static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,DWORD flags){
+  void *caller=__builtin_return_address(0);
+  WorldDepthContext saved=world_depth_context;
+  DWORD rva=0,record_count=0;
+  uint32_t idx;
+  HRESULT hr;
+  if(!world_depth_trial)return draw_primitive_impl(self,type,fvf,verts,count,flags,caller);
+  memset(&world_depth_context,0,sizeof(world_depth_context));
+  if(InterlockedCompareExchange(&menu_upscale_active,0,0)==0 &&
+     fvf==0x144u && type==D3DPT_TRIANGLEFAN && verts && (count==3u || count==4u) &&
+     geom_rva(caller,&rva) && (rva==0x00102c72u || rva==0x00103389u) &&
+     SpiderMenubg43_RecordIndex((uintptr_t)verts,&idx) &&
+     spark_depth_read((uintptr_t)verts-4u,&record_count,4u) && record_count==count){
+    world_depth_context.thread=GetCurrentThreadId();
+    world_depth_context.rva=rva;world_depth_context.count=count;
+    world_depth_context.device=self;world_depth_context.source=(const SpiderMenuVertex*)verts;
+  }
+  hr=draw_primitive_impl(self,type,fvf,verts,count,flags,caller);
+  world_depth_context=saved;
+  return hr;
+}
 static HRESULT WINAPI hooked_draw_indexed_primitive(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,LPWORD indices,DWORD icount,DWORD flags) {
+  if(world_depth_trial && InterlockedCompareExchange(&menu_upscale_active,0,0)==0){
+    DWORD ze=0;
+    if(SUCCEEDED(IDirect3DDevice7_GetRenderState((IDirect3DDevice7*)self,D3DRENDERSTATE_ZENABLE,&ze)) && ze==D3DZB_TRUE &&
+       (++world_depth_indexed<=8u || world_depth_indexed%10000u==0u))
+      log_line("WORLD-DEPTH: AUDIT depth-enabled indexed draw outside trial");
+  }
   if(ny_sign_draw_enabled)ny_sign_draw_observe(self,type,fvf,verts,count,icount,1,__builtin_return_address(0));
   if(shadow_hd_audit)shadow_hd_probe_draw(self,type,fvf,verts,count,icount,1,__builtin_return_address(0));
   if(InterlockedCompareExchange(&menu_upscale_active,0,0)==1 &&
@@ -6162,6 +6192,12 @@ static DWORD initialize_body(LPVOID unused) {
     if(ny_sign_depth_trial && GetPrivateProfileIntA("Debug","NewYorkShadowInterpolationTrial",0,ini)==1){
       ny_sign_interp_trial=1;
       log_line("NY-SIGN-INTERP: ARMED sign-only perspective-correct depth subdivision");
+    }
+    if(debug_log_enabled && spider_path_ini_a(ini,sizeof(ini)) &&
+       GetPrivateProfileIntA("Debug","WorldPerspectiveDepthTrial",0,ini)==1){
+      world_depth_trial=1;
+      ny_sign_interp_trial=0; /* separate A/B from validated subdivision */
+      log_line("WORLD-DEPTH: ARMED opt-in shared native queue perspective remap; no subdivision");
     }
   }
   if (base && base[0x1163E0]==0x31 && base[0x1163E1]==0xC0 && base[0x1163E2]==0xC3)
