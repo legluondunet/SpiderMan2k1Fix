@@ -3714,9 +3714,11 @@ static int ui_transition_native43_handle_draw(
 }
 
 #include "shadow_material_trial.inc"
+#include "ny_sign_draw_trace.inc"
 
 static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,DWORD flags) {
   HRESULT native43_result;
+  if(ny_sign_draw_enabled)ny_sign_draw_observe(self,type,fvf,verts,count,0,0,__builtin_return_address(0));
   if(shadow_hd_audit)shadow_hd_probe_draw(self,type,fvf,verts,count,0,0,__builtin_return_address(0));
   if(ui_transition_native43_handle_draw(self,type,fvf,verts,count,flags,
               __builtin_return_address(0),&native43_result))
@@ -3899,6 +3901,7 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
   }
 }
 static HRESULT WINAPI hooked_draw_indexed_primitive(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,LPWORD indices,DWORD icount,DWORD flags) {
+  if(ny_sign_draw_enabled)ny_sign_draw_observe(self,type,fvf,verts,count,icount,1,__builtin_return_address(0));
   if(shadow_hd_audit)shadow_hd_probe_draw(self,type,fvf,verts,count,icount,1,__builtin_return_address(0));
   if(InterlockedCompareExchange(&menu_upscale_active,0,0)==1 &&
      fvf==0x144UL && verts && count>=3 && count<=128)
@@ -6141,6 +6144,9 @@ static DWORD initialize_body(LPVOID unused) {
     /* Validated renderer fix is independent of Log and legacy trial settings. */
     spark_depth_fix_install(log_line,sign_trace);
     if(sign_trace)ny_trace_install(log_line);
+    if(debug_log_enabled && spider_path_ini_a(ini,sizeof(ini)) &&
+       GetPrivateProfileIntA("Debug","NewYorkShadowTrace",0,ini)==1)
+      ny_sign_draw_enabled=ny_sign_draw_init();
   }
   if (base && base[0x1163E0]==0x31 && base[0x1163E1]==0xC0 && base[0x1163E2]==0xC3)
     log_line("OK: early No-CD memory patch present at RVA 0x1163E0");
