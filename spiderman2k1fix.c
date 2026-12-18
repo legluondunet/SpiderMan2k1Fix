@@ -41,6 +41,8 @@
 #include "gamepad_ui_profile.h"
 #include "input_notacquired_retry.h"
 #include "pickup_shadow_trace.h"
+#include "spark_depth_fix.h"
+#include "new_york_trace.h"
 #include "fps_timing_trace.h"
 #include "native_text_entry_trace.h"
 #include "alt_latch_recovery.h"
@@ -926,6 +928,7 @@ typedef HRESULT (WINAPI *DrawPrimitiveFn)(void *, D3DPRIMITIVETYPE, DWORD, LPVOI
 typedef HRESULT (WINAPI *DrawIndexedPrimitiveFn)(void *, D3DPRIMITIVETYPE, DWORD, LPVOID, DWORD, LPWORD, DWORD, DWORD);
 static DrawPrimitiveFn original_draw_primitive;
 static DrawIndexedPrimitiveFn original_draw_indexed_primitive;
+#include "world_depth_submit.inc"
 /* SHA-pinned original menubg source provenance. Built-in after Wine
  * Rather than guessing by vertex color/z/size, both native original call
  * sites to 0x509D20 are wrapped with their original 7-arg cdecl ABI.
@@ -3713,6 +3716,7 @@ static int ui_transition_native43_handle_draw(
 }
 
 #include "shadow_material_trial.inc"
+#include "world_cutout_trial.inc"
 
 static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,DWORD flags) {
   HRESULT native43_result;
@@ -3868,6 +3872,24 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
      * keep the original draw path (even if state blocks are unsupported).
      * The old depth-only experiment stays disabled in compositor mode. */
     HRESULT hr;
+    WorldDepthContext saved=world_depth_context;
+    /* Both trials require the same authenticated native queue context.
+     * Cutouts can be tested without remapping the original vertex depths. */
+    if(world_depth_trial || world_cutout_trial){
+      DWORD rva=0,record_count=0;
+      uint32_t idx;
+      memset(&world_depth_context,0,sizeof(world_depth_context));
+      if(!native_esc_primitive && !verified_hud_canvas &&
+         InterlockedCompareExchange(&menu_upscale_active,0,0)==0 &&
+         fvf==0x144u && type==D3DPT_TRIANGLEFAN && verts && (count==3u || count==4u) &&
+         geom_rva(draw_caller,&rva) && (rva==0x00102c72u || rva==0x00103389u) &&
+         SpiderMenubg43_RecordIndex((uintptr_t)verts,&idx) &&
+         spark_depth_read((uintptr_t)verts-4u,&record_count,4u) && record_count==count){
+        world_depth_context.thread=GetCurrentThreadId();
+        world_depth_context.rva=rva;world_depth_context.count=count;
+        world_depth_context.device=self;world_depth_context.source=(const SpiderMenuVertex*)verts;
+      }
+    }
     if(!native_esc_primitive && verified_hud_canvas &&
        InterlockedCompareExchange(&ui_compositor_hud_over_veil_enabled,0,0)==1 &&
        native_pause43_visible_near_flip(
@@ -3891,13 +3913,24 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
                                __builtin_return_address(0),&hr)) {
       /* HD draw already completed; original stage-0 binding restored. */
     }
+    else if(!native_esc_primitive && !verified_hud_canvas &&
+       world_cutout_draw(self,type,fvf,verts,(LPVOID)v,count,flags,&hr)) {
+      /* Classified native cutout; original blend and scoped state restore. */
+    }
     else
        hr=original_draw_primitive(self,type,fvf,(LPVOID)v,count,flags);
+    world_depth_context=saved;
     free_menu_vertices(allocated);
     return hr;
   }
 }
 static HRESULT WINAPI hooked_draw_indexed_primitive(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,LPWORD indices,DWORD icount,DWORD flags) {
+  if(debug_log_enabled && world_depth_trial && InterlockedCompareExchange(&menu_upscale_active,0,0)==0){
+    DWORD ze=0;
+    if(SUCCEEDED(IDirect3DDevice7_GetRenderState((IDirect3DDevice7*)self,D3DRENDERSTATE_ZENABLE,&ze)) && ze==D3DZB_TRUE &&
+       (++world_depth_indexed<=8u || world_depth_indexed%10000u==0u))
+      log_line("WORLD-DEPTH: AUDIT depth-enabled indexed draw outside trial");
+  }
   if(shadow_hd_audit)shadow_hd_probe_draw(self,type,fvf,verts,count,icount,1,__builtin_return_address(0));
   if(InterlockedCompareExchange(&menu_upscale_active,0,0)==1 &&
      fvf==0x144UL && verts && count>=3 && count<=128)
@@ -4203,6 +4236,7 @@ static HRESULT WINAPI hooked_blt(void *self, LPRECT dest, IDirectDrawSurface7 *s
     presented_dest=&dest_mapped;
   }
   hr=original_blt(self,presented_dest,source,source_rect,flags,fx);
+  if(world_cutout_trial)world_cutout_upload(self,source,dest,source_rect,flags,__builtin_return_address(0),hr);
   /* Only retain surfaces actually presented as recognized intro video.
    * Same game thread as F9; no worker accesses DirectDraw objects. */
   if(SUCCEEDED(hr) && f9_movie_present && source) {
@@ -4339,6 +4373,7 @@ static HRESULT WINAPI hooked_f9_surface_lock(void *self,LPRECT rect,
     log_line(msg);
   }
   hr=original_surface_lock(self,rect,desc,flags,event);
+  if(SUCCEEDED(hr) && !(flags&DDLOCK_READONLY))world_cutout_invalidate(self);
   if(f9_trace_report()) {
     DWORD rva=0;char msg[430];
     geom_rva(__builtin_return_address(0),&rva);
@@ -5661,6 +5696,13 @@ static void instrument_surface(IDirectDrawSurface7 *surface) {
       patched_surface_vtable[32]=(void *)hooked_f9_surface_unlock;
       log_line("F9-TRACE: read-only DirectDraw7 GetDC/GetSurfaceDesc/Lock/ReleaseDC/Unlock diagnostics installed");
     }
+    if(world_cutout_trial) {
+      /* Independently observe writable texture locks; do not activate
+       * the unrelated F9 GetDC/GetSurfaceDesc/Unlock hooks. */
+      original_surface_lock=(SurfaceLockFn)vtable[25];
+      patched_surface_vtable[25]=(void *)hooked_f9_surface_lock;
+      log_line("WORLD-CUTOUT: writable Lock invalidation hook installed");
+    }
     log_line("DDRAW: Surface7 vtable captured; Blt/Flip/GetAttachedSurface hooks ready");
     InterlockedExchange(&surface_vtable_ready,2);
   }
@@ -5798,6 +5840,7 @@ static HRESULT WINAPI hooked_surface_create(void *self, DDSURFACEDESC2 *desc,
     char line[160]; snprintf(line,sizeof(line),"DDRAW: CreateSurface #%ld result=0x%08lX surface=%p",
                              (long)count,(unsigned long)hr,(void*)(out?*out:NULL)); log_line(line);
   }
+  if(SUCCEEDED(hr) && out && *out)world_cutout_invalidate(*out);
   if(SUCCEEDED(hr) && out && *out) instrument_surface(*out);
   return hr;
 }
@@ -6135,6 +6178,30 @@ static DWORD initialize_body(LPVOID unused) {
     debug_log_load_setting();
     if (debug_log_enabled && !previous_log_enabled)
       log_line("START: SpiderMan2k1Fix debug logging enabled by generated/repaired INI");
+  }
+  {
+    char ini[MAX_PATH];
+    int have_ini=spider_path_ini_a(ini,sizeof(ini));
+    int sign_trace=debug_log_enabled && have_ini &&
+       GetPrivateProfileIntA("Debug","NewYorkTrace",0,ini)==1;
+    /* Validated renderer fix is independent of Log and legacy trial settings. */
+    spark_depth_fix_install(log_line,sign_trace);
+    if(sign_trace)ny_trace_install(log_line);
+    /* Field-validated generic pair. Enable independently of logging.
+     * Keep independent debug-only A/B controls for future regressions.
+     * Depth surface creation remains on the original native path. */
+    world_depth_trial=1;
+    world_cutout_trial=1;
+    if(debug_log_enabled && have_ini){
+      world_depth_trial=GetPrivateProfileIntA("Debug","WorldPerspectiveDepthTrial",1,ini)==1;
+      world_cutout_trial=GetPrivateProfileIntA("Debug","WorldCutoutTrial",1,ini)==1;
+    }
+    if(world_depth_trial)
+      log_line("WORLD-DEPTH: ARMED shared native queue perspective remap; no subdivision");
+    if(world_cutout_trial)
+      log_line(world_depth_trial ?
+        "WORLD-CUTOUT: ARMED classify native upload alpha coverage; opaque nonblack cutouts only; perspective remap on" :
+        "WORLD-CUTOUT: ARMED classify native upload alpha coverage; opaque nonblack cutouts only; native depth unchanged");
   }
   if (base && base[0x1163E0]==0x31 && base[0x1163E1]==0xC0 && base[0x1163E2]==0xC3)
     log_line("OK: early No-CD memory patch present at RVA 0x1163E0");
