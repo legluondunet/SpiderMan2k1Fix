@@ -4,9 +4,6 @@
  * existing UI/shadow helper. Only the final driver vertex copy is remapped. */
 #include "world_perspective_depth.h"
 static int world_depth_trial;
-static int world_depth_precision_trial;
-static GUID world_depth_device_class;
-static int world_depth_device_class_known;
 static unsigned world_depth_applied,world_depth_native,world_depth_other,world_depth_indexed;
 typedef struct {
   DWORD thread,rva,count;

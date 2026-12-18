@@ -42,7 +42,6 @@
 #include "input_notacquired_retry.h"
 #include "pickup_shadow_trace.h"
 #include "spark_depth_fix.h"
-#include "ny_sign_geometry_trial.h"
 #include "new_york_trace.h"
 #include "fps_timing_trace.h"
 #include "alt_latch_recovery.h"
@@ -3716,12 +3715,10 @@ static int ui_transition_native43_handle_draw(
 }
 
 #include "shadow_material_trial.inc"
-#include "ny_sign_draw_trace.inc"
 #include "world_cutout_trial.inc"
 
 static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,DWORD flags) {
   HRESULT native43_result;
-  if(ny_sign_draw_enabled)ny_sign_draw_observe(self,type,fvf,verts,count,0,0,__builtin_return_address(0));
   if(shadow_hd_audit)shadow_hd_probe_draw(self,type,fvf,verts,count,0,0,__builtin_return_address(0));
   if(ui_transition_native43_handle_draw(self,type,fvf,verts,count,flags,
               __builtin_return_address(0),&native43_result))
@@ -3916,11 +3913,6 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
       /* HD draw already completed; original stage-0 binding restored. */
     }
     else if(!native_esc_primitive && !verified_hud_canvas &&
-       ny_sign_trial_draw(self,type,fvf,verts,(LPVOID)v,count,flags,
-                          __builtin_return_address(0),&hr)) {
-      /* Scoped alpha-tested depth-writing trial; original draw performed. */
-    }
-    else if(!native_esc_primitive && !verified_hud_canvas &&
        world_cutout_draw(self,type,fvf,verts,(LPVOID)v,count,flags,&hr)) {
       /* Classified native cutout; original blend and scoped state restore. */
     }
@@ -3938,7 +3930,6 @@ static HRESULT WINAPI hooked_draw_indexed_primitive(void *self,D3DPRIMITIVETYPE 
        (++world_depth_indexed<=8u || world_depth_indexed%10000u==0u))
       log_line("WORLD-DEPTH: AUDIT depth-enabled indexed draw outside trial");
   }
-  if(ny_sign_draw_enabled)ny_sign_draw_observe(self,type,fvf,verts,count,icount,1,__builtin_return_address(0));
   if(shadow_hd_audit)shadow_hd_probe_draw(self,type,fvf,verts,count,icount,1,__builtin_return_address(0));
   if(InterlockedCompareExchange(&menu_upscale_active,0,0)==1 &&
      fvf==0x144UL && verts && count>=3 && count<=128)
@@ -4049,14 +4040,7 @@ static void instrument_d3d_device(IDirect3DDevice7 *device) {
 static HRESULT WINAPI hooked_d3d_create_device(void *self,REFCLSID clsid,IDirectDrawSurface7 *target,IDirect3DDevice7 **out) {
   HRESULT hr=original_d3d_create_device(self,clsid,target,out);
   { char line[180]; snprintf(line,sizeof(line),"D3D7: CreateDevice hr=0x%08lX device=%p",(unsigned long)hr,(void*)(out?*out:NULL)); log_line(line); }
-  if(SUCCEEDED(hr) && out && *out){
-    if(world_depth_precision_trial && clsid){
-      if(world_depth_device_class_known && !IsEqualGUID(clsid,&world_depth_device_class))
-        log_line("WORLD-DEPTH-PRECISION: WARNING device class changed since enumeration");
-      world_depth_device_class=*clsid;world_depth_device_class_known=1;
-    }
-    instrument_d3d_device(*out);
-  }
+  if(SUCCEEDED(hr) && out && *out) instrument_d3d_device(*out);
   return hr;
 }
 static void instrument_d3d(IDirect3D7 *d3d) {
@@ -5734,7 +5718,6 @@ static void instrument_surface(IDirectDrawSurface7 *surface) {
            InterlockedIncrement(&flip_hook_mismatches)==1)
     log_line("FPS-HOOK: WARNING: Surface7 vtable mismatch; some surfaces are NOT instrumented");
 }
-#include "world_depth_precision.inc"
 static HRESULT WINAPI hooked_surface_create(void *self, DDSURFACEDESC2 *desc,
                                             IDirectDrawSurface7 **out, IUnknown *outer) {
   HRESULT hr; LONG count=InterlockedIncrement(&surface_create_count);
@@ -5842,7 +5825,7 @@ static HRESULT WINAPI hooked_surface_create(void *self, DDSURFACEDESC2 *desc,
     DDSURFACEDESC2 native=*desc;
     native.dwWidth=InterlockedCompareExchange(&menu_upscale_active,0,0)==1 ? desktop_w : game_output_w;
     native.dwHeight=InterlockedCompareExchange(&menu_upscale_active,0,0)==1 ? desktop_h : game_output_h;
-    hr=world_depth_create_surface(self,&native,out,outer);
+    hr=original_surface_create(self,&native,out,outer);
     {
       char line[176];
       snprintf(line,sizeof(line),"DISPLAY-TEST: depth surface %lux%lu -> %lux%lu hr=0x%08lX",
@@ -5850,7 +5833,7 @@ static HRESULT WINAPI hooked_surface_create(void *self, DDSURFACEDESC2 *desc,
                (unsigned long)native.dwWidth,(unsigned long)native.dwHeight,(unsigned long)hr);
       log_line(line);
     }
-  } else hr=world_depth_create_surface(self,desc,out,outer);
+  } else hr=original_surface_create(self,desc,out,outer);
   if(count<=48) {
     char line[160]; snprintf(line,sizeof(line),"DDRAW: CreateSurface #%ld result=0x%08lX surface=%p",
                              (long)count,(unsigned long)hr,(void*)(out?*out:NULL)); log_line(line);
@@ -6200,36 +6183,17 @@ static DWORD initialize_body(LPVOID unused) {
     /* Validated renderer fix is independent of Log and legacy trial settings. */
     spark_depth_fix_install(log_line,sign_trace);
     if(sign_trace)ny_trace_install(log_line);
-    if(debug_log_enabled && have_ini &&
-       GetPrivateProfileIntA("Debug","NewYorkShadowTrace",0,ini)==1)
-      ny_sign_draw_enabled=ny_sign_draw_init();
-    if(ny_sign_draw_enabled && GetPrivateProfileIntA("Debug","NewYorkShadowDepthTrial",0,ini)==1){
-      ny_sign_depth_trial=1;
-      log_line("NY-SIGN-DEPTH: ARMED opt-in letter-only cutout; black silhouettes native");
-    }
-    if(ny_sign_draw_enabled && GetPrivateProfileIntA("Debug","NewYorkShadowLiftTrial",0,ini)==1)
-      ny_lift_install(log_line);
-    if(ny_sign_depth_trial && GetPrivateProfileIntA("Debug","NewYorkShadowInterpolationTrial",0,ini)==1){
-      ny_sign_interp_trial=1;
-      log_line("NY-SIGN-INTERP: ARMED sign-only perspective-correct depth subdivision");
-    }
-    /* Candidate for broad gameplay validation. The field-proven pair
-     * is enabled without logging or any INI keys; debug overrides retain
-     * independent A/B controls. Native 16-bit depth request stays default. */
+    /* Field-validated generic pair. Enable independently of logging.
+     * Keep independent debug-only A/B controls for future regressions.
+     * Depth surface creation remains on the original native path. */
     world_depth_trial=1;
     world_cutout_trial=1;
-    world_depth_precision_trial=0;
     if(debug_log_enabled && have_ini){
       world_depth_trial=GetPrivateProfileIntA("Debug","WorldPerspectiveDepthTrial",1,ini)==1;
       world_cutout_trial=GetPrivateProfileIntA("Debug","WorldCutoutTrial",1,ini)==1;
-      world_depth_precision_trial=world_depth_trial && GetPrivateProfileIntA("Debug","WorldDepthPrecisionTrial",0,ini)==1;
     }
-    if(world_depth_trial){
-      ny_sign_interp_trial=0; /* separate A/B from validated subdivision */
+    if(world_depth_trial)
       log_line("WORLD-DEPTH: ARMED shared native queue perspective remap; no subdivision");
-    }
-    if(world_depth_precision_trial)
-      log_line("WORLD-DEPTH-PRECISION: ARMED enumerate higher-precision gameplay Z buffer");
     if(world_cutout_trial)
       log_line(world_depth_trial ?
         "WORLD-CUTOUT: ARMED classify native upload alpha coverage; opaque nonblack cutouts only; perspective remap on" :

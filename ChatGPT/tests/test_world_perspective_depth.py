@@ -11,7 +11,6 @@ def test_shared_submission_scope():
     assert 'GetPrivateProfileIntA("Debug","WorldPerspectiveDepthTrial",1,ini)==1' in CORE
     assert 'rva==0x00102c72u || rva==0x00103389u' in CORE
     assert 'world_depth_context=saved;' in CORE
-    assert 'ny_sign_interp_trial=0; /* separate A/B' in CORE
     assert 'SpiderMenubg43_RecordIndex((uintptr_t)verts,&idx)' in CORE
     assert '#define original_draw_primitive(...) world_depth_forward(__VA_ARGS__)' in SRC
     assert 'copy[i]=v[i];' in SRC
@@ -44,16 +43,14 @@ def test_original_hook_structure_preserved():
     assert body.index("world_depth_context=saved;")<body.index("return hr;")
 
 
-def test_candidate_default_pair_and_logging_are_independent():
-    start=CORE.split("/* Candidate for broad gameplay validation.",1)[1]
-    block=start.split("if(world_depth_trial){",1)[0]
+def test_default_pair_and_logging_are_independent():
+    start=CORE.split("/* Field-validated generic pair.",1)[1]
+    block=start.split("if(world_depth_trial)",1)[0]
     defaults, overrides=block.split("if(debug_log_enabled && have_ini){",1)
     assert "world_depth_trial=1;" in defaults
     assert "world_cutout_trial=1;" in defaults
-    assert "world_depth_precision_trial=0;" in defaults
     assert 'GetPrivateProfileIntA("Debug","WorldPerspectiveDepthTrial",1,ini)==1' in overrides
     assert 'GetPrivateProfileIntA("Debug","WorldCutoutTrial",1,ini)==1' in overrides
-    assert 'GetPrivateProfileIntA("Debug","WorldDepthPrecisionTrial",0,ini)==1' in overrides
     assert "if(!debug_log_enabled || world_depth_format_device==self)return;" in SRC
     assert "if(debug_log_enabled && (++world_depth_applied" in SRC
     cutout=(ROOT/"world_cutout_trial.inc").read_text()
@@ -61,3 +58,16 @@ def test_candidate_default_pair_and_logging_are_independent():
     assert "if(debug_log_enabled && (++world_cutout_hits" in cutout
     assert "if(!world_cutout_trial || !source || source!=drawn" in cutout
     assert "if(ok)*result=original_draw_primitive" in cutout
+
+
+def test_retired_trials_removed_and_native_surface_creation_preserved():
+    for key in ("NewYorkShadowTrace","NewYorkShadowDepthTrial","NewYorkShadowLiftTrial","NewYorkShadowInterpolationTrial","WorldDepthPrecisionTrial"):
+        assert '"'+key+'"' in INI  # still accept existing user's INIs
+        assert '"'+key+'"' not in CORE
+    for retired in ("ny_sign_trial_draw","ny_sign_draw_observe","ny_lift_install","world_depth_create_surface","world_depth_precision_trial"):
+        assert retired not in CORE
+        assert retired not in SRC
+    assert "hr=original_surface_create(self,&native,out,outer);" in CORE
+    assert "} else hr=original_surface_create(self,desc,out,outer);" in CORE
+    assert "if(SUCCEEDED(hr) && out && *out) instrument_d3d_device(*out);" in CORE
+    assert "spark_depth_fix_install(log_line,sign_trace);" in CORE
