@@ -70,7 +70,7 @@ static void world_cutout_upload(void *dest,IDirectDrawSurface7 *source,
   entry=world_cutout_entry(dest);
   entry->surface=(uintptr_t)dest;entry->thread=GetCurrentThreadId();
   entry->eligible=(unsigned)world_cutout_classify(zero,full,total);
-  if(++world_cutout_uploads<=512u || world_cutout_uploads%256u==0u){
+  if(debug_log_enabled && (++world_cutout_uploads<=512u || world_cutout_uploads%256u==0u)){
     snprintf(msg,sizeof(msg),"WORLD-CUTOUT: UPLOAD surface=%p size=%lux%lu zero=%u full=%u mid=%u eligible=%u",
       dest,(unsigned long)sd.dwWidth,(unsigned long)sd.dwHeight,zero,full,total-zero-full,entry->eligible);
     log_line(msg);
@@ -134,10 +134,10 @@ static int world_cutout_draw(void *self,D3DPRIMITIVETYPE type,DWORD fvf,
     log_line("WORLD-CUTOUT: WARNING state restore failed; trial disabled");
   }
   if(!ok){
-    if(++world_cutout_refused<=8u)log_line("WORLD-CUTOUT: FALLBACK state setup failed");
+    if(debug_log_enabled && ++world_cutout_refused<=8u)log_line("WORLD-CUTOUT: FALLBACK state setup failed");
     return 0;
   }
-  if(++world_cutout_hits<=32u || world_cutout_hits%300u==0u){
+  if(debug_log_enabled && (++world_cutout_hits<=32u || world_cutout_hits%300u==0u)){
     snprintf(msg,sizeof(msg),"WORLD-CUTOUT: DRAW n=%u surface=%08lX rgb=%08lX restored=%d hr=%08lX",
       world_cutout_hits,(unsigned long)material,(unsigned long)v[0].diffuse,restored,(unsigned long)*result);
     log_line(msg);

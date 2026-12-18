@@ -21,7 +21,7 @@ static void world_depth_format(void *self){
   DDSCAPS2 caps;
   DDPIXELFORMAT pf;
   char line[180];
-  if(world_depth_format_device==self)return;
+  if(!debug_log_enabled || world_depth_format_device==self)return;
   world_depth_format_device=self;
   memset(&caps,0,sizeof(caps));caps.dwCaps=DDSCAPS_ZBUFFER;
   memset(&pf,0,sizeof(pf));pf.dwSize=sizeof(pf);
@@ -51,7 +51,7 @@ static HRESULT WINAPI world_depth_forward(void *self,D3DPRIMITIVETYPE type,DWORD
     return original_draw_primitive(self,type,fvf,verts,count,flags);
   if(FAILED(IDirect3DDevice7_GetRenderState((IDirect3DDevice7*)self,D3DRENDERSTATE_ZENABLE,&zen)) ||
      zen!=D3DZB_TRUE){
-    if(world_depth_native<0xffffffffu)++world_depth_native;
+    if(debug_log_enabled && world_depth_native<0xffffffffu)++world_depth_native;
     return original_draw_primitive(self,type,fvf,verts,count,flags);
   }
   /* Native authenticated setter 505bc0 publishes live near/far.
@@ -60,18 +60,18 @@ static HRESULT WINAPI world_depth_forward(void *self,D3DPRIMITIVETYPE type,DWORD
   memcpy(&f,(const void*)(uintptr_t)0x568180u,4u);
   for(i=0;i<count;i++){
     if(v[i].z!=world_depth_context.source[i].z || v[i].rhw!=world_depth_context.source[i].rhw){
-      if(++world_depth_other<=8u)log_line("WORLD-DEPTH: FALLBACK modified vertex depth or RHW");
+      if(debug_log_enabled && ++world_depth_other<=8u)log_line("WORLD-DEPTH: FALLBACK modified vertex depth or RHW");
       return original_draw_primitive(self,type,fvf,verts,count,flags);
     }
     copy[i]=v[i];
     if(!SpiderWorldDepth_Project(v[i].z,n,f,&copy[i].z)){
-      if(++world_depth_other<=8u)log_line("WORLD-DEPTH: FALLBACK invalid native depth/range");
+      if(debug_log_enabled && ++world_depth_other<=8u)log_line("WORLD-DEPTH: FALLBACK invalid native depth/range");
       return original_draw_primitive(self,type,fvf,verts,count,flags);
     }
   }
   world_depth_format(self);
   HRESULT hr=original_draw_primitive(self,type,fvf,copy,count,flags);
-  if(++world_depth_applied<=12u || world_depth_applied%10000u==0u){
+  if(debug_log_enabled && (++world_depth_applied<=12u || world_depth_applied%10000u==0u)){
     snprintf(line,sizeof(line),"WORLD-DEPTH: DRAW n=%u caller=%08lX near=%.8g far=%.8g z=%.8f->%.8f native-noz=%u refused=%u hr=%08lX",
       world_depth_applied,(unsigned long)world_depth_context.rva,n,f,v[0].z,copy[0].z,
       world_depth_native,world_depth_other,(unsigned long)hr);

@@ -3932,7 +3932,7 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
   }
 }
 static HRESULT WINAPI hooked_draw_indexed_primitive(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,LPWORD indices,DWORD icount,DWORD flags) {
-  if(world_depth_trial && InterlockedCompareExchange(&menu_upscale_active,0,0)==0){
+  if(debug_log_enabled && world_depth_trial && InterlockedCompareExchange(&menu_upscale_active,0,0)==0){
     DWORD ze=0;
     if(SUCCEEDED(IDirect3DDevice7_GetRenderState((IDirect3DDevice7*)self,D3DRENDERSTATE_ZENABLE,&ze)) && ze==D3DZB_TRUE &&
        (++world_depth_indexed<=8u || world_depth_indexed%10000u==0u))
@@ -6194,12 +6194,13 @@ static DWORD initialize_body(LPVOID unused) {
   }
   {
     char ini[MAX_PATH];
-    int sign_trace=debug_log_enabled && spider_path_ini_a(ini,sizeof(ini)) &&
+    int have_ini=spider_path_ini_a(ini,sizeof(ini));
+    int sign_trace=debug_log_enabled && have_ini &&
        GetPrivateProfileIntA("Debug","NewYorkTrace",0,ini)==1;
     /* Validated renderer fix is independent of Log and legacy trial settings. */
     spark_depth_fix_install(log_line,sign_trace);
     if(sign_trace)ny_trace_install(log_line);
-    if(debug_log_enabled && spider_path_ini_a(ini,sizeof(ini)) &&
+    if(debug_log_enabled && have_ini &&
        GetPrivateProfileIntA("Debug","NewYorkShadowTrace",0,ini)==1)
       ny_sign_draw_enabled=ny_sign_draw_init();
     if(ny_sign_draw_enabled && GetPrivateProfileIntA("Debug","NewYorkShadowDepthTrial",0,ini)==1){
@@ -6212,23 +6213,27 @@ static DWORD initialize_body(LPVOID unused) {
       ny_sign_interp_trial=1;
       log_line("NY-SIGN-INTERP: ARMED sign-only perspective-correct depth subdivision");
     }
-    if(debug_log_enabled && spider_path_ini_a(ini,sizeof(ini)) &&
-       GetPrivateProfileIntA("Debug","WorldPerspectiveDepthTrial",0,ini)==1){
-      world_depth_trial=1;
+    /* Candidate for broad gameplay validation. The field-proven pair
+     * is enabled without logging or any INI keys; debug overrides retain
+     * independent A/B controls. Native 16-bit depth request stays default. */
+    world_depth_trial=1;
+    world_cutout_trial=1;
+    world_depth_precision_trial=0;
+    if(debug_log_enabled && have_ini){
+      world_depth_trial=GetPrivateProfileIntA("Debug","WorldPerspectiveDepthTrial",1,ini)==1;
+      world_cutout_trial=GetPrivateProfileIntA("Debug","WorldCutoutTrial",1,ini)==1;
+      world_depth_precision_trial=world_depth_trial && GetPrivateProfileIntA("Debug","WorldDepthPrecisionTrial",0,ini)==1;
+    }
+    if(world_depth_trial){
       ny_sign_interp_trial=0; /* separate A/B from validated subdivision */
-      log_line("WORLD-DEPTH: ARMED opt-in shared native queue perspective remap; no subdivision");
+      log_line("WORLD-DEPTH: ARMED shared native queue perspective remap; no subdivision");
     }
-    if(world_depth_trial && GetPrivateProfileIntA("Debug","WorldDepthPrecisionTrial",0,ini)==1){
-      world_depth_precision_trial=1;
+    if(world_depth_precision_trial)
       log_line("WORLD-DEPTH-PRECISION: ARMED enumerate higher-precision gameplay Z buffer");
-    }
-    if(debug_log_enabled && spider_path_ini_a(ini,sizeof(ini)) &&
-       GetPrivateProfileIntA("Debug","WorldCutoutTrial",0,ini)==1){
-      world_cutout_trial=1;
+    if(world_cutout_trial)
       log_line(world_depth_trial ?
         "WORLD-CUTOUT: ARMED classify native upload alpha coverage; opaque nonblack cutouts only; perspective remap on" :
         "WORLD-CUTOUT: ARMED classify native upload alpha coverage; opaque nonblack cutouts only; native depth unchanged");
-    }
   }
   if (base && base[0x1163E0]==0x31 && base[0x1163E1]==0xC0 && base[0x1163E2]==0xC3)
     log_line("OK: early No-CD memory patch present at RVA 0x1163E0");

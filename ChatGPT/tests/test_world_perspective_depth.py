@@ -8,7 +8,7 @@ INI=(ROOT/"ini_validation.h").read_text()
 
 def test_shared_submission_scope():
     assert '"WorldPerspectiveDepthTrial"' in INI
-    assert 'GetPrivateProfileIntA("Debug","WorldPerspectiveDepthTrial",0,ini)==1' in CORE
+    assert 'GetPrivateProfileIntA("Debug","WorldPerspectiveDepthTrial",1,ini)==1' in CORE
     assert 'rva==0x00102c72u || rva==0x00103389u' in CORE
     assert 'world_depth_context=saved;' in CORE
     assert 'ny_sign_interp_trial=0; /* separate A/B' in CORE
@@ -42,3 +42,22 @@ def test_original_hook_structure_preserved():
     assert body.index("verified_hud_canvas=1")<body.index("WorldDepthContext saved=world_depth_context;")
     assert "!native_esc_primitive && !verified_hud_canvas" in body
     assert body.index("world_depth_context=saved;")<body.index("return hr;")
+
+
+def test_candidate_default_pair_and_logging_are_independent():
+    start=CORE.split("/* Candidate for broad gameplay validation.",1)[1]
+    block=start.split("if(world_depth_trial){",1)[0]
+    defaults, overrides=block.split("if(debug_log_enabled && have_ini){",1)
+    assert "world_depth_trial=1;" in defaults
+    assert "world_cutout_trial=1;" in defaults
+    assert "world_depth_precision_trial=0;" in defaults
+    assert 'GetPrivateProfileIntA("Debug","WorldPerspectiveDepthTrial",1,ini)==1' in overrides
+    assert 'GetPrivateProfileIntA("Debug","WorldCutoutTrial",1,ini)==1' in overrides
+    assert 'GetPrivateProfileIntA("Debug","WorldDepthPrecisionTrial",0,ini)==1' in overrides
+    assert "if(!debug_log_enabled || world_depth_format_device==self)return;" in SRC
+    assert "if(debug_log_enabled && (++world_depth_applied" in SRC
+    cutout=(ROOT/"world_cutout_trial.inc").read_text()
+    assert "if(debug_log_enabled && (++world_cutout_uploads" in cutout
+    assert "if(debug_log_enabled && (++world_cutout_hits" in cutout
+    assert "if(!world_cutout_trial || !source || source!=drawn" in cutout
+    assert "if(ok)*result=original_draw_primitive" in cutout
