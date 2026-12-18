@@ -5,7 +5,7 @@ CORE=(ROOT/"spiderman2k1fix.c").read_text()
 INI=(ROOT/"ini_validation.h").read_text()
 def test_upload_and_draw_guards():
     assert '"WorldCutoutTrial"' in INI
-    assert 'world_depth_trial && GetPrivateProfileIntA("Debug","WorldCutoutTrial",0,ini)==1' in CORE
+    assert 'debug_log_enabled && spider_path_ini_a(ini,sizeof(ini)) &&\n       GetPrivateProfileIntA("Debug","WorldCutoutTrial",0,ini)==1' in CORE
     for guard in ['rva!=0x0010fea7u','flags!=DDBLT_WAIT','DDSCAPS_SYSTEMMEMORY','DDLOCK_READONLY|DDLOCK_WAIT','mask!=0xf000u','(total-zero-full)*5u<=total','world_cutout_invalidate(dest);','source!=drawn','world_depth_context.source!=v','world_depth_context.rva!=0x00102c72u','!(v[0].diffuse&0xffffffu)','entry->surface!=material || !entry->eligible','(uintptr_t)tex!=material','WC_SET(2u,D3DRENDERSTATE_ALPHAREF,128u)','WC_SET(8u,D3DRENDERSTATE_ZWRITEENABLE,TRUE)','WC_RESTORE(8u,D3DRENDERSTATE_ZWRITEENABLE,zw)','WC_RESTORE(4u,D3DRENDERSTATE_ALPHATESTENABLE,at)','WC_RESTORE(2u,D3DRENDERSTATE_ALPHAREF,ar)','WC_RESTORE(1u,D3DRENDERSTATE_ALPHAFUNC,af)']:
         assert guard in SRC
     assert 'world_cutout_invalidate(*out);' in CORE
@@ -40,3 +40,15 @@ def test_field_alpha_histograms_and_boundary():
     assert not cutout(3999,4000,10000)
     assert not cutout(0,8000,10000)
     assert not cutout(8000,0,10000)
+
+
+def test_cutout_can_use_native_depth_without_remap():
+    depth=(ROOT/"world_depth_submit.inc").read_text()
+    context=CORE.split("WorldDepthContext saved=world_depth_context;",1)[1].split("if(!native_esc_primitive && verified_hud_canvas",1)[0]
+    assert "if(world_depth_trial || world_cutout_trial){" in context
+    assert "SpiderMenubg43_RecordIndex((uintptr_t)verts,&idx)" in context
+    assert 'world_depth_trial && GetPrivateProfileIntA("Debug","WorldCutoutTrial",0,ini)' not in CORE
+    assert "native depth unchanged" in CORE
+    assert "if(!world_depth_trial)world_depth_format(self);" in SRC
+    assert depth.index("if(!world_depth_trial ||") < depth.index("copy[i]=v[i];")
+    assert "return original_draw_primitive(self,type,fvf,verts,count,flags);" in depth.split("copy[i]=v[i];",1)[0]

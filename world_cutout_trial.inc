@@ -114,6 +114,8 @@ static int world_cutout_draw(void *self,D3DPRIMITIVETYPE type,DWORD fvf,
      !WC_GET(D3DRENDERSTATE_SRCBLEND,sb) || sb!=D3DBLEND_SRCALPHA ||
      !WC_GET(D3DRENDERSTATE_DESTBLEND,db) || db!=D3DBLEND_INVSRCALPHA)return 0;
 #undef WC_GET
+  /* Audit the attached depth format even in the native-depth-only A/B. */
+  if(!world_depth_trial)world_depth_format(self);
 #define WC_SET(bit,st,val) do{if(ok){changed|=(bit);if(FAILED(IDirect3DDevice7_SetRenderState(dev,st,val)))ok=0;}}while(0)
   WC_SET(1u,D3DRENDERSTATE_ALPHAFUNC,D3DCMP_GREATEREQUAL);
   WC_SET(2u,D3DRENDERSTATE_ALPHAREF,128u);

@@ -3875,7 +3875,9 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
      * The old depth-only experiment stays disabled in compositor mode. */
     HRESULT hr;
     WorldDepthContext saved=world_depth_context;
-    if(world_depth_trial){
+    /* Both trials require the same authenticated native queue context.
+     * Cutouts can be tested without remapping the original vertex depths. */
+    if(world_depth_trial || world_cutout_trial){
       DWORD rva=0,record_count=0;
       uint32_t idx;
       memset(&world_depth_context,0,sizeof(world_depth_context));
@@ -6220,9 +6222,12 @@ static DWORD initialize_body(LPVOID unused) {
       world_depth_precision_trial=1;
       log_line("WORLD-DEPTH-PRECISION: ARMED enumerate higher-precision gameplay Z buffer");
     }
-    if(world_depth_trial && GetPrivateProfileIntA("Debug","WorldCutoutTrial",0,ini)==1){
+    if(debug_log_enabled && spider_path_ini_a(ini,sizeof(ini)) &&
+       GetPrivateProfileIntA("Debug","WorldCutoutTrial",0,ini)==1){
       world_cutout_trial=1;
-      log_line("WORLD-CUTOUT: ARMED classify native upload alpha coverage; opaque nonblack cutouts only");
+      log_line(world_depth_trial ?
+        "WORLD-CUTOUT: ARMED classify native upload alpha coverage; opaque nonblack cutouts only; perspective remap on" :
+        "WORLD-CUTOUT: ARMED classify native upload alpha coverage; opaque nonblack cutouts only; native depth unchanged");
     }
   }
   if (base && base[0x1163E0]==0x31 && base[0x1163E1]==0xC0 && base[0x1163E2]==0xC3)
