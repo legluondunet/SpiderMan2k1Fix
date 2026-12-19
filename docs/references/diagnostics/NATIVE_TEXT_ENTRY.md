@@ -85,3 +85,10 @@ After comparative listening, the maintainer requested the same maximum native ga
 ## Integration on current main (2026-12-17)
 
 Rebased the shared text editor onto the validated audio integration #207. The two cheat result CALL wrappers are removed; the permanent audio patch owns both 75% gains via the original shared operand. Nine guarded editor CALLs remain. Controller text entry no longer depends on Log=1; log_line still respects the ordinary logging preference. Existing text-entry layout, repeat, navigation sound and controller routing are unchanged. Test CHEATS and SAVE NAME with both Log=0 and Log=1, including a disposable save and cancel, and check menu return and keyboard fallback. This development branch is not yet a release or a merge of #193.
+
+
+## Windows end-of-level save route (2026-12-19)
+
+Build 477, maintainer log 20261219-065036 (native Windows 11): both CHEATS callers delivered native actions; two SAVE NAME sessions at 0x4A02B5 entered and updated for 880 and 1211 iterations respectively, but neither resolved the character map nor delivered an action. The second session reported renderer2d=0, task=20, pause_ctx=0. The SDL3 text-owner route incorrectly required menu==1 even for an authenticated native editor in the 3D shell. Remove only this redundant 2D renderer condition; retain selected mapped controller, foreground/DI isolation, movie/pause guards, native editor ownership, map, visible grid and neutral checks. No new native hooks or save data modifications. Field test the same end-of-stage save with the controller and verify a disposable slot in LOAD GAME; regression-test CHEATS and physical keyboard. No field validation yet.
+
+The same log shows resource=1 FPS sample median 5.08 (min 3.90) vs resource=0 median 29.43. Diagnose separately: with Log=1 compare the same 3D level/camera with both WorldPerspectiveDepthTrial and WorldCutoutTrial disabled, then isolate each if performance recovers. No change to validated rendering defaults in this commit.

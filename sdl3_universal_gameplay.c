@@ -985,7 +985,10 @@ void SpiderSDL3Universal_OnFlip(HWND hwnd,int menu,int gameplay,
     previous_context=SPIDER_UNIVERSAL_CTX_MENU;
     spider_sdl3_universal_reset(&state);
     spider_sdl3_gameover_trial_reset(&gameover_trial);
-    if(menu && !bink && !native_pause) {
+    /* The exact native editor CALL is authoritative: post-level SAVE NAME
+     * is rendered by the 3D shell (menu==0), unlike the CHEATS menu.
+     * Keep foreground/selected-owner checks above and movie/pause guards. */
+    if(!bink && !native_pause) {
       for(i=0;i<4u;i++)if(sample.buttons&(1u<<(SPIDER_UNIVERSAL_DPAD_UP+i)))held|=1u<<i;
       if(sample.axis[SPIDER_SDL3_AXIS_LEFTY]<-12000)held|=SPIDER_TEXT_UP;
       if(sample.axis[SPIDER_SDL3_AXIS_LEFTY]>12000)held|=SPIDER_TEXT_DOWN;

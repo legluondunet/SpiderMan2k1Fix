@@ -59,6 +59,11 @@ def test_shared_controller_route_requires_verified_owner_and_visible_grid():
     assert "if(!release_all())" in exclusive
     assert "menu_arm=menu_previous=0;" in exclusive
     assert "SpiderTextEntry_StagePad(hwnd,id,held);" in exclusive
+    # Verified save editor can be active while the native renderer is 3D.
+    # Do not impose the generic 2D menu gate on authenticated text ownership.
+    assert "if(!bink && !native_pause)" in exclusive
+    assert "if(menu" not in exclusive
+    assert exclusive.index("if(!bink && !native_pause)") < exclusive.index("SpiderTextEntry_StagePad")
     assert "return;" in exclusive and "pulse(" not in exclusive
     assert "SpiderTextEntry_ResetPad();" in route.split("static void restore_original(const char *reason) {", 1)[1]
 
