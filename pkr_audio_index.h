@@ -8,6 +8,8 @@
  * NO audio replacement, data mutations, or game-owned PKR calls. */
 void SpiderPKRAudioIndex_Init(void (*logger)(const char*),int enabled);
 void SpiderPKRAudioIndex_Probe(int slot,IDirectSoundBuffer *buffer,int looping);
+/* Bounded opt-in full PCM16 measurement and exact source matching. */
+void SpiderPKRAudioIndex_TraceMix(unsigned seq,int slot,IDirectSoundBuffer *buffer,int looping);
 /* Experimental, OFF by default: correct two proven rogue PCM16 samples
  * in uniquely identified original Heli1.wav, stopped secondary buffer. */
 void SpiderPKRAudioIndex_EnableHeli1Declick(int enabled);

@@ -81,8 +81,8 @@ static int shadow_hd_registry_draw(void *self,D3DPRIMITIVETYPE type,DWORD fvf,
      *(const volatile DWORD *)(uintptr_t)0x00682950u ||
      !geom_rva(caller,&rva) || (rva!=0x00102C72UL && rva!=0x00103389UL) ||
      !SpiderMenubg43_RecordIndex((uintptr_t)source,&idx) ||
-     !shadow_trace_read((uintptr_t)source-12u,&material,sizeof(material)) || !material ||
-     !shadow_trace_read((uintptr_t)source-4u,&record_count,sizeof(record_count)))return 0;
+     !native_queue_read_u32((uintptr_t)source,12u,&material) || !material ||
+     !native_queue_read_u32((uintptr_t)source,4u,&record_count))return 0;
   flip=InterlockedCompareExchange(&flip_count,0,0);
   /* Resolve once per Flip; reject unrelated queue materials before any
    * repeated descriptor/table read or COM GetTexture. Positive matches

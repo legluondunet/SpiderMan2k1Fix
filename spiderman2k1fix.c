@@ -44,6 +44,7 @@
 #include "spark_depth_fix.h"
 #include "new_york_trace.h"
 #include "fps_timing_trace.h"
+#include "native_text_entry_trace.h"
 #include "alt_latch_recovery.h"
 #include "native_joystick_unplug.h"
 #include "native_joystick_reconnect.h"
@@ -68,6 +69,7 @@
 #include "quick_exit_f12.h"
 #include "pkr_audio_index.h"
 #include "pkr_audio_play_hook.h"
+#include "audio_mix_trace.h"
 #include "pkr_audio_loader.h"
 
 static const BYTE expected_sha256[32] = {
@@ -808,8 +810,77 @@ static volatile LONG fov_game_height=0;
 static volatile LONG fov_horplus_scopes_ready=0, fov_horplus_skips_hud=0;
 static volatile LONG fov_horplus_calls=0, fov_horplus_skips_unknown=0,
   fov_horplus_skips_depth=0, fov_horplus_skips_shape=0;
+/* Opt-in wall-clock profile of one foreground 3D frame every 30 Flips.
+ * No per-draw logging or changed render/input decisions. Phase times
+ * are inclusive; raw draw and state timings can overlap dispatch/UI.
+ * Arm on the Flip thread and ignore calls from other threads. */
+enum RenderPerfPhase {
+  RP_EARLY, RP_LEGACY_UI, RP_CANVAS, RP_CONTEXT, RP_DISPATCH,
+  RP_INDEXED, RP_RAW_DRAW, RP_STATE, RP_VIEWPORT, RP_PHASES
+};
+static int render_perf_enabled;
+static struct {
+  int active;
+  DWORD thread;
+  LONGLONG frequency,frame_start;
+  LONGLONG ticks[RP_PHASES];
+  unsigned draws,indexed,raw,states,viewports;
+} render_perf;
+
+static inline LONGLONG render_perf_start(void) {
+  LARGE_INTEGER now;
+  if(!render_perf.active || render_perf.thread!=GetCurrentThreadId())return 0;
+  return QueryPerformanceCounter(&now)?now.QuadPart:0;
+}
+static inline void render_perf_phase(LONGLONG *start,unsigned phase) {
+  LARGE_INTEGER now;
+  if(!*start)return;
+  if(!QueryPerformanceCounter(&now) || now.QuadPart<*start){*start=0;return;}
+  render_perf.ticks[phase]+=now.QuadPart-*start;
+  *start=now.QuadPart;
+}
+static void render_perf_init(void) {
+  LARGE_INTEGER frequency;
+  if(QueryPerformanceFrequency(&frequency) && frequency.QuadPart>0){
+    render_perf.frequency=frequency.QuadPart;
+    render_perf_enabled=1;
+    log_line("RENDER-PERF: ARMED sampled foreground 3D frame, inclusive wall-clock phases");
+  }
+}
+static void render_perf_on_flip(LONG flip,int gameplay) {
+  DWORD thread;
+  LARGE_INTEGER now;
+  if(!render_perf_enabled)return;
+  thread=GetCurrentThreadId();
+  if(gameplay && render_perf.active && render_perf.thread==thread &&
+     QueryPerformanceCounter(&now) && now.QuadPart>=render_perf.frame_start &&
+     render_perf.draws+render_perf.indexed>0){
+    char line[420];
+    double scale=1000.0/(double)render_perf.frequency;
+    snprintf(line,sizeof(line),
+      "RENDER-PERF: flip=%ld frame_ms=%.3f draws=%u indexed=%u raw=%u states=%u viewports=%u early_ms=%.3f legacy_ui_ms=%.3f canvas_ms=%.3f context_ms=%.3f dispatch_ms=%.3f indexed_ms=%.3f raw_draw_ms=%.3f state_ms=%.3f viewport_ms=%.3f [inclusive]",
+      (long)flip,(double)(now.QuadPart-render_perf.frame_start)*scale,
+      render_perf.draws,render_perf.indexed,render_perf.raw,render_perf.states,render_perf.viewports,
+      (double)render_perf.ticks[RP_EARLY]*scale,(double)render_perf.ticks[RP_LEGACY_UI]*scale,
+      (double)render_perf.ticks[RP_CANVAS]*scale,(double)render_perf.ticks[RP_CONTEXT]*scale,
+      (double)render_perf.ticks[RP_DISPATCH]*scale,(double)render_perf.ticks[RP_INDEXED]*scale,
+      (double)render_perf.ticks[RP_RAW_DRAW]*scale,(double)render_perf.ticks[RP_STATE]*scale,
+      (double)render_perf.ticks[RP_VIEWPORT]*scale);
+    log_line(line);
+  }
+  render_perf.active=0;
+  if(!gameplay || flip%30!=0 || !QueryPerformanceCounter(&now))return;
+  render_perf.thread=thread;
+  render_perf.frame_start=now.QuadPart;
+  memset(render_perf.ticks,0,sizeof(render_perf.ticks));
+  render_perf.draws=render_perf.indexed=render_perf.raw=render_perf.states=render_perf.viewports=0;
+  render_perf.active=1;
+}
+
 static HRESULT WINAPI hooked_set_render_state(void *self,D3DRENDERSTATETYPE state,DWORD value) {
+  LONGLONG sample=render_perf_start();
   HRESULT hr=original_set_render_state(self,state,value);
+  if(sample){++render_perf.states;render_perf_phase(&sample,RP_STATE);}
   if(SUCCEEDED(hr) && state==D3DRENDERSTATE_ZENABLE) {
     InterlockedExchange(&fov_z_state_enabled,value!=D3DZB_FALSE);
     InterlockedExchange(&fov_z_state_known,1);
@@ -846,7 +917,11 @@ static HRESULT call_original_set_viewport_traced(void *self,LPD3DVIEWPORT7 view,
     log_line("D3D7-VIEWPORT-DIAG: ERROR original SetViewport pointer is NULL");
     return E_POINTER;
   }
-  hr=original_set_viewport(self,view);
+  {
+    LONGLONG sample=render_perf_start();
+    hr=original_set_viewport(self,view);
+    if(sample){++render_perf.viewports;render_perf_phase(&sample,RP_VIEWPORT);}
+  }
   if(debug_log_enabled && sequence<=24) {
     char line[160];
     snprintf(line,sizeof(line),"D3D7-VIEWPORT-DIAG: AFTER #%ld mode=%s hr=0x%08lX",
@@ -927,6 +1002,18 @@ typedef HRESULT (WINAPI *DrawPrimitiveFn)(void *, D3DPRIMITIVETYPE, DWORD, LPVOI
 typedef HRESULT (WINAPI *DrawIndexedPrimitiveFn)(void *, D3DPRIMITIVETYPE, DWORD, LPVOID, DWORD, LPWORD, DWORD, DWORD);
 static DrawPrimitiveFn original_draw_primitive;
 static DrawIndexedPrimitiveFn original_draw_indexed_primitive;
+static inline HRESULT render_perf_driver_draw(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,DWORD flags) {
+  LONGLONG sample=render_perf_start();
+  HRESULT hr=original_draw_primitive(self,type,fvf,verts,count,flags);
+  if(sample){++render_perf.raw;render_perf_phase(&sample,RP_RAW_DRAW);}
+  return hr;
+}
+static inline HRESULT render_perf_driver_indexed(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,LPWORD indices,DWORD icount,DWORD flags) {
+  LONGLONG sample=render_perf_start();
+  HRESULT hr=original_draw_indexed_primitive(self,type,fvf,verts,count,indices,icount,flags);
+  if(sample){++render_perf.raw;render_perf_phase(&sample,RP_RAW_DRAW);}
+  return hr;
+}
 #include "world_depth_submit.inc"
 /* SHA-pinned original menubg source provenance. Built-in after Wine
  * Rather than guessing by vertex color/z/size, both native original call
@@ -1219,10 +1306,71 @@ static int menubg43_install_source_hooks(void)
   return menubg43_call_hooks_installed;
 }
 
+/* Hot native queue checks used to call Windows once per field and once
+ * per caller-RVA check. The SHA-pinned main image and its fixed-size
+ * static queue cannot be unloaded while the engine is running.
+ * Authenticate committed, writable, unguarded image pages once; cache
+ * only the address range, NEVER the live record values or render state.
+ * If any page fails preflight, retain the original checked OS reads. */
+static uintptr_t render_fast_image_base;
+static DWORD render_fast_image_size;
+static int render_fast_queue_ready;
+
+static void render_fast_init(BYTE *base) {
+  const IMAGE_DOS_HEADER *dos=(const IMAGE_DOS_HEADER*)base;
+  const IMAGE_NT_HEADERS32 *nt;
+  uintptr_t cursor=(uintptr_t)SPIDER_MENUBG43_RECORD_BASE;
+  const uintptr_t end=cursor+(uintptr_t)SPIDER_MENUBG43_RECORD_CAP*SPIDER_MENUBG43_RECORD_STRIDE;
+  if(!base || dos->e_magic!=IMAGE_DOS_SIGNATURE)return;
+  nt=(const IMAGE_NT_HEADERS32*)(base+dos->e_lfanew);
+  if(nt->Signature!=IMAGE_NT_SIGNATURE || !nt->OptionalHeader.SizeOfImage)return;
+  render_fast_image_base=(uintptr_t)base;
+  render_fast_image_size=nt->OptionalHeader.SizeOfImage;
+  log_line("RENDER-FAST: cached original main-image RVA bounds");
+  if((uintptr_t)base!=0x00400000u || cursor<(uintptr_t)base ||
+     end<cursor || end-(uintptr_t)base>render_fast_image_size) {
+    log_line("RENDER-FAST: queue outside verified image; original checked reads retained");
+    return;
+  }
+  while(cursor<end) {
+    MEMORY_BASIC_INFORMATION mi;
+    uintptr_t region_end;
+    if(VirtualQuery((const void*)cursor,&mi,sizeof(mi))!=sizeof(mi) ||
+       mi.State!=MEM_COMMIT || mi.Type!=MEM_IMAGE || mi.AllocationBase!=(void*)base ||
+       (mi.Protect&PAGE_GUARD) ||
+       ((mi.Protect&0xffu)!=PAGE_READWRITE && (mi.Protect&0xffu)!=PAGE_WRITECOPY) ||
+       (uintptr_t)mi.BaseAddress>cursor ||
+       mi.RegionSize>UINTPTR_MAX-(uintptr_t)mi.BaseAddress) {
+      log_line("RENDER-FAST: static queue page preflight failed; original checked reads retained");
+      return;
+    }
+    region_end=(uintptr_t)mi.BaseAddress+mi.RegionSize;
+    if(region_end<=cursor)return;
+    cursor=region_end;
+  }
+  render_fast_queue_ready=1;
+  log_line("RENDER-FAST: verified static queue pages; live metadata reads use bounded direct copies");
+}
+static inline int native_queue_read_u32(uintptr_t source,unsigned back,DWORD *out) {
+  uint32_t idx;
+  if(!out || (back!=4u && back!=12u) ||
+     !SpiderMenubg43_RecordIndex(source,&idx))return 0;
+  if(!render_fast_queue_ready)
+    return spark_depth_read(source-back,out,sizeof(*out));
+  memcpy(out,(const void*)(source-back),sizeof(*out));
+  return 1;
+}
+
 static int geom_rva(void *ret,DWORD *rva) {
-  uintptr_t base=(uintptr_t)GetModuleHandleA(NULL),addr=(uintptr_t)ret;
-  IMAGE_DOS_HEADER *dos=(IMAGE_DOS_HEADER*)base;
+  uintptr_t base=render_fast_image_base,addr=(uintptr_t)ret;
+  IMAGE_DOS_HEADER *dos;
   IMAGE_NT_HEADERS32 *nt;
+  if(base && render_fast_image_size) {
+    if(!ret || !rva || addr<base || addr-base>=render_fast_image_size)return 0;
+    *rva=(DWORD)(addr-base);return 1;
+  }
+  base=(uintptr_t)GetModuleHandleA(NULL);
+  dos=(IMAGE_DOS_HEADER*)base;
   if(!base || !ret || dos->e_magic!=IMAGE_DOS_SIGNATURE) return 0;
   nt=(IMAGE_NT_HEADERS32*)(base+dos->e_lfanew);
   if(nt->Signature!=IMAGE_NT_SIGNATURE || addr<base || addr-base>=nt->OptionalHeader.SizeOfImage) return 0;
@@ -3719,10 +3867,15 @@ static int ui_transition_native43_handle_draw(
 
 static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,DWORD flags) {
   HRESULT native43_result;
+  LONGLONG sample=render_perf_start();
+  if(sample)++render_perf.draws;
   if(shadow_hd_audit)shadow_hd_probe_draw(self,type,fvf,verts,count,0,0,__builtin_return_address(0));
   if(ui_transition_native43_handle_draw(self,type,fvf,verts,count,flags,
-              __builtin_return_address(0),&native43_result))
+              __builtin_return_address(0),&native43_result)) {
+    render_perf_phase(&sample,RP_EARLY);
     return native43_result;
+  }
+  render_perf_phase(&sample,RP_EARLY);
   if(InterlockedCompareExchange(&menu_upscale_active,0,0)==1 &&
      fvf==0x144UL && verts && count>=3 && count<=128)
     InterlockedIncrement(&menu_version_draws);
@@ -3802,6 +3955,7 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
     if(v==verts && count==4)
       v=maybe_correct_aim_reticle(self,type,fvf,verts,count,
                                   __builtin_return_address(0),small);
+    render_perf_phase(&sample,RP_LEGACY_UI);
     /* The game-owned iris is handled before other HUD/ESC draws. */
     if(v==verts && count==4) {
       const void *candidate=maybe_correct_unified_ui_canvas(
@@ -3870,6 +4024,7 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
      * inside a confirmed game-owned BeginScene/EndScene pair. Otherwise
      * keep the original draw path (even if state blocks are unsupported).
      * The old depth-only experiment stays disabled in compositor mode. */
+    render_perf_phase(&sample,RP_CANVAS);
     HRESULT hr;
     WorldDepthContext saved=world_depth_context;
     /* Both trials require the same authenticated native queue context.
@@ -3883,12 +4038,13 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
          fvf==0x144u && type==D3DPT_TRIANGLEFAN && verts && (count==3u || count==4u) &&
          geom_rva(draw_caller,&rva) && (rva==0x00102c72u || rva==0x00103389u) &&
          SpiderMenubg43_RecordIndex((uintptr_t)verts,&idx) &&
-         spark_depth_read((uintptr_t)verts-4u,&record_count,4u) && record_count==count){
+         native_queue_read_u32((uintptr_t)verts,4u,&record_count) && record_count==count){
         world_depth_context.thread=GetCurrentThreadId();
         world_depth_context.rva=rva;world_depth_context.count=count;
         world_depth_context.device=self;world_depth_context.source=(const SpiderMenuVertex*)verts;
       }
     }
+    render_perf_phase(&sample,RP_CONTEXT);
     if(!native_esc_primitive && verified_hud_canvas &&
        InterlockedCompareExchange(&ui_compositor_hud_over_veil_enabled,0,0)==1 &&
        native_pause43_visible_near_flip(
@@ -3920,10 +4076,13 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
        hr=original_draw_primitive(self,type,fvf,(LPVOID)v,count,flags);
     world_depth_context=saved;
     free_menu_vertices(allocated);
+    render_perf_phase(&sample,RP_DISPATCH);
     return hr;
   }
 }
 static HRESULT WINAPI hooked_draw_indexed_primitive(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,LPWORD indices,DWORD icount,DWORD flags) {
+  LONGLONG sample=render_perf_start();
+  if(sample)++render_perf.indexed;
   if(debug_log_enabled && world_depth_trial && InterlockedCompareExchange(&menu_upscale_active,0,0)==0){
     DWORD ze=0;
     if(SUCCEEDED(IDirect3DDevice7_GetRenderState((IDirect3DDevice7*)self,D3DRENDERSTATE_ZENABLE,&ze)) && ze==D3DZB_TRUE &&
@@ -3940,8 +4099,9 @@ static HRESULT WINAPI hooked_draw_indexed_primitive(void *self,D3DPRIMITIVETYPE 
     menubg43_probe_unmapped_art(self,"DrawIndexedPrimitive",type,fvf,
       verts,count,__builtin_return_address(0),v!=verts);
     /* No indexed comic path was observed: keep it unchanged. */
-    HRESULT hr=original_draw_indexed_primitive(self,type,fvf,(LPVOID)v,count,indices,icount,flags);
+    HRESULT hr=render_perf_driver_indexed(self,type,fvf,(LPVOID)v,count,indices,icount,flags);
     free_menu_vertices(allocated);
+    render_perf_phase(&sample,RP_INDEXED);
     return hr;
   }
 }
@@ -5369,6 +5529,14 @@ static void pause_at_flip_if_background(void) {
 }
 static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD flags) {
   HRESULT hr; LONG count=InterlockedIncrement(&flip_count);
+  if(render_perf_enabled)
+    render_perf_on_flip(count,
+      InterlockedCompareExchange(&menu_upscale_active,0,0)==0 &&
+      InterlockedCompareExchange(&fov_game_height,0,0)>0 &&
+      !(*(const volatile DWORD *)(uintptr_t)0x006151F8u) &&
+      !(*(const volatile DWORD *)(uintptr_t)0x00682950u) &&
+      game_hwnd && GetForegroundWindow()==game_hwnd);
+  native_text_begin_frame();
   shadow_hd_finish_frame(count);
   focus_timeline_pulse(1,count,self);
   if(debug_log_enabled &&
@@ -6080,9 +6248,21 @@ static DWORD initialize_body(LPVOID unused) {
   /* A repaired INI can change Log. Honor the effective setting before
    * initializing optional diagnostics; retain first-process log latch. */
   debug_log_load_setting();
+  /* Main image and static native queue are already SHA-verified.
+   * One debug-only A/B switch retains the exact previous read path. */
+  {
+    char render_ini[MAX_PATH];
+    int fast=1;
+    if(debug_log_enabled && spider_path_ini_a(render_ini,sizeof(render_ini)))
+      fast=GetPrivateProfileIntA("Debug","RenderFastPath",1,render_ini)==1;
+    if(fast)render_fast_init(base);
+    else log_line("RENDER-FAST: diagnostic bypass; original checked reads retained");
+  }
   /* The supported executable is already SHA-verified and the logger is
    * enabled only with [Debug] Log=1. Read-only inventory, never DllMain. */
   if(debug_log_enabled)SpiderSystemDiagnostics_Log(log_line);
+  /* Native controller text entry is functional with logging disabled. */
+  native_text_trace_install(log_line);
   /* Passive profile setup only: independent DI8 discovery begins later,
    * on the game's real window and Flip thread, never under loader lock.
    * All original gameplay controls are preserved. */
@@ -6167,6 +6347,7 @@ static DWORD initialize_body(LPVOID unused) {
     SpiderPKRAudioIndex_EnableHeli1Declick(pkr_heli_declick);
     SpiderPKRAudioPlayHook_Init(log_line,pkr_index||pkr_play_trace||pkr_heli_declick,pkr_play_trace);
     SpiderPKRAudioLoader_Init(log_line,pkr_loader_tail);
+    if(pkr_play_trace)mix_trace_install(log_line);
   }
   /* The first-run generator or repair may have changed [Debug] Log. */
   {
@@ -6189,6 +6370,7 @@ static DWORD initialize_body(LPVOID unused) {
     world_depth_trial=1;
     world_cutout_trial=1;
     if(debug_log_enabled && have_ini){
+      if(GetPrivateProfileIntA("Debug","RenderPerfTrace",0,ini)==1)render_perf_init();
       world_depth_trial=GetPrivateProfileIntA("Debug","WorldPerspectiveDepthTrial",1,ini)==1;
       world_cutout_trial=GetPrivateProfileIntA("Debug","WorldCutoutTrial",1,ini)==1;
     }
