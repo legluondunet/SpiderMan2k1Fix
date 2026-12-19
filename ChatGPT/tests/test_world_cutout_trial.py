@@ -51,4 +51,4 @@ def test_cutout_can_use_native_depth_without_remap():
     assert "native depth unchanged" in CORE
     assert "if(!world_depth_trial)world_depth_format(self);" in SRC
     assert depth.index("if(!world_depth_trial ||") < depth.index("copy[i]=v[i];")
-    assert "return original_draw_primitive(self,type,fvf,verts,count,flags);" in depth.split("copy[i]=v[i];",1)[0]
+    assert "return render_perf_driver_draw(self,type,fvf,verts,count,flags);" in depth.split("copy[i]=v[i];",1)[0]
