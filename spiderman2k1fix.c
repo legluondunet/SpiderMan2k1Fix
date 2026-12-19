@@ -1305,10 +1305,71 @@ static int menubg43_install_source_hooks(void)
   return menubg43_call_hooks_installed;
 }
 
+/* Hot native queue checks used to call Windows once per field and once
+ * per caller-RVA check. The SHA-pinned main image and its fixed-size
+ * static queue cannot be unloaded while the engine is running.
+ * Authenticate committed, writable, unguarded image pages once; cache
+ * only the address range, NEVER the live record values or render state.
+ * If any page fails preflight, retain the original checked OS reads. */
+static uintptr_t render_fast_image_base;
+static DWORD render_fast_image_size;
+static int render_fast_queue_ready;
+
+static void render_fast_init(BYTE *base) {
+  const IMAGE_DOS_HEADER *dos=(const IMAGE_DOS_HEADER*)base;
+  const IMAGE_NT_HEADERS32 *nt;
+  uintptr_t cursor=(uintptr_t)SPIDER_MENUBG43_RECORD_BASE;
+  const uintptr_t end=cursor+(uintptr_t)SPIDER_MENUBG43_RECORD_CAP*SPIDER_MENUBG43_RECORD_STRIDE;
+  if(!base || dos->e_magic!=IMAGE_DOS_SIGNATURE)return;
+  nt=(const IMAGE_NT_HEADERS32*)(base+dos->e_lfanew);
+  if(nt->Signature!=IMAGE_NT_SIGNATURE || !nt->OptionalHeader.SizeOfImage)return;
+  render_fast_image_base=(uintptr_t)base;
+  render_fast_image_size=nt->OptionalHeader.SizeOfImage;
+  log_line("RENDER-FAST: cached original main-image RVA bounds");
+  if((uintptr_t)base!=0x00400000u || cursor<(uintptr_t)base ||
+     end<cursor || end-(uintptr_t)base>render_fast_image_size) {
+    log_line("RENDER-FAST: queue outside verified image; original checked reads retained");
+    return;
+  }
+  while(cursor<end) {
+    MEMORY_BASIC_INFORMATION mi;
+    uintptr_t region_end;
+    if(VirtualQuery((const void*)cursor,&mi,sizeof(mi))!=sizeof(mi) ||
+       mi.State!=MEM_COMMIT || mi.Type!=MEM_IMAGE || mi.AllocationBase!=(void*)base ||
+       (mi.Protect&PAGE_GUARD) ||
+       ((mi.Protect&0xffu)!=PAGE_READWRITE && (mi.Protect&0xffu)!=PAGE_WRITECOPY) ||
+       (uintptr_t)mi.BaseAddress>cursor ||
+       mi.RegionSize>UINTPTR_MAX-(uintptr_t)mi.BaseAddress) {
+      log_line("RENDER-FAST: static queue page preflight failed; original checked reads retained");
+      return;
+    }
+    region_end=(uintptr_t)mi.BaseAddress+mi.RegionSize;
+    if(region_end<=cursor)return;
+    cursor=region_end;
+  }
+  render_fast_queue_ready=1;
+  log_line("RENDER-FAST: verified static queue pages; live metadata reads use bounded direct copies");
+}
+static inline int native_queue_read_u32(uintptr_t source,unsigned back,DWORD *out) {
+  uint32_t idx;
+  if(!out || (back!=4u && back!=12u) ||
+     !SpiderMenubg43_RecordIndex(source,&idx))return 0;
+  if(!render_fast_queue_ready)
+    return spark_depth_read(source-back,out,sizeof(*out));
+  memcpy(out,(const void*)(source-back),sizeof(*out));
+  return 1;
+}
+
 static int geom_rva(void *ret,DWORD *rva) {
-  uintptr_t base=(uintptr_t)GetModuleHandleA(NULL),addr=(uintptr_t)ret;
-  IMAGE_DOS_HEADER *dos=(IMAGE_DOS_HEADER*)base;
+  uintptr_t base=render_fast_image_base,addr=(uintptr_t)ret;
+  IMAGE_DOS_HEADER *dos;
   IMAGE_NT_HEADERS32 *nt;
+  if(base && render_fast_image_size) {
+    if(!ret || !rva || addr<base || addr-base>=render_fast_image_size)return 0;
+    *rva=(DWORD)(addr-base);return 1;
+  }
+  base=(uintptr_t)GetModuleHandleA(NULL);
+  dos=(IMAGE_DOS_HEADER*)base;
   if(!base || !ret || dos->e_magic!=IMAGE_DOS_SIGNATURE) return 0;
   nt=(IMAGE_NT_HEADERS32*)(base+dos->e_lfanew);
   if(nt->Signature!=IMAGE_NT_SIGNATURE || addr<base || addr-base>=nt->OptionalHeader.SizeOfImage) return 0;
@@ -3976,7 +4037,7 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
          fvf==0x144u && type==D3DPT_TRIANGLEFAN && verts && (count==3u || count==4u) &&
          geom_rva(draw_caller,&rva) && (rva==0x00102c72u || rva==0x00103389u) &&
          SpiderMenubg43_RecordIndex((uintptr_t)verts,&idx) &&
-         spark_depth_read((uintptr_t)verts-4u,&record_count,4u) && record_count==count){
+         native_queue_read_u32((uintptr_t)verts,4u,&record_count) && record_count==count){
         world_depth_context.thread=GetCurrentThreadId();
         world_depth_context.rva=rva;world_depth_context.count=count;
         world_depth_context.device=self;world_depth_context.source=(const SpiderMenuVertex*)verts;
@@ -6186,6 +6247,16 @@ static DWORD initialize_body(LPVOID unused) {
   /* A repaired INI can change Log. Honor the effective setting before
    * initializing optional diagnostics; retain first-process log latch. */
   debug_log_load_setting();
+  /* Main image and static native queue are already SHA-verified.
+   * One debug-only A/B switch retains the exact previous read path. */
+  {
+    char render_ini[MAX_PATH];
+    int fast=1;
+    if(debug_log_enabled && spider_path_ini_a(render_ini,sizeof(render_ini)))
+      fast=GetPrivateProfileIntA("Debug","RenderFastPath",1,render_ini)==1;
+    if(fast)render_fast_init(base);
+    else log_line("RENDER-FAST: diagnostic bypass; original checked reads retained");
+  }
   /* The supported executable is already SHA-verified and the logger is
    * enabled only with [Debug] Log=1. Read-only inventory, never DllMain. */
   if(debug_log_enabled)SpiderSystemDiagnostics_Log(log_line);

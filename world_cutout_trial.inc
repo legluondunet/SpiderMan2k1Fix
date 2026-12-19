@@ -94,7 +94,7 @@ static int world_cutout_draw(void *self,D3DPRIMITIVETYPE type,DWORD fvf,
   if((v[0].diffuse&0xff000000u)!=0xff000000u || !(v[0].diffuse&0xffffffu))return 0;
   for(i=0;i<count;i++)if(v[i].diffuse!=v[0].diffuse ||
      !isfinite(v[i].z) || v[i].z<0.0f || v[i].z>1.0f)return 0;
-  if(!spark_depth_read((uintptr_t)source-12u,&material,4u) || !material)return 0;
+  if(!native_queue_read_u32((uintptr_t)source,12u,&material) || !material)return 0;
   entry=world_cutout_entry((void*)(uintptr_t)material);
   if(entry->surface!=material || !entry->eligible || entry->thread!=GetCurrentThreadId())return 0;
   if(FAILED(IDirect3DDevice7_GetTexture(dev,0,&tex)) || !tex ||
