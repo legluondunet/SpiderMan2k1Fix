@@ -1,70 +1,76 @@
-# Bank Approach: rooftop glass synchronization (#152)
+# Stationary dual-clock script waits (#152)
 
-The maintainer observed that the original glass breaks before Spider-Man's
-web animation at 30 FPS, but the same cutscene is correct at 20 FPS.
-The existing class-203 terminal-wait correction does not cover this object.
+## Evidence and validated pilot
+
+The original PC rooftop cutscene in Bank Approach breaks the glass
+before Spider-Man's web animation at 30 FPS; native 20 FPS is correct.
+The maintainer validated the scene-specific pilot (build 483) at 30 FPS:
+the log recorded initialization at tick 11534, flip 2734, with frame
+wait 50 and elapsed wait 140; dispatch at tick 11674, flip 2804.
+That pilot is superseded, not stacked with the fix below.
 
 Offline analysis used the user-supplied original PE32 (SHA-256
 `0a11a49f3f63d4bb15650f322d654553fc47234b01885b852a058ff074689dea`)
-and CRC-verified resources from the original PKR archive:
+and CRC-verified retail TRG resources. The two bank resource variants
+use independent player and class-402 glass scripts. The glass breaks
+on its own command, not on projectile collision. Class 402 appears in
+62 of 68 TRG resources (1,108 class-402 object records); this inventory
+does **not** mean all those objects exercise the faulty dual-clock path.
 
-| Resource | Nodes | Player script node | Glass actor node |
-|---|---:|---:|---:|
-| L1A2_T.trg | 181 | 53 | 74 |
-| L1A2a_T.trg | 172 | 51 | 71 |
+## Root cause and engine correction
 
-Both glass nodes contain the same 50-byte object record (FNV-1a
-`cc85ae90`); the record itself is not distributed. The player script
-uses synthetic button action 17 (native alternate web input, bit 0x80
-at 0x5058af..0x5058bf). A separate class-402 actor waits, plays a sound
-and dispatches opcode 0x4301. The native opcode handler at 0x469aea
-calls the face-shatter routine at 0x48cff0; the two sequences are not
-synchronized by a web projectile collision in this script.
+The common opcode 0x4280 stores a script wait F in the actor's +0x230
+field. In native code, the auxiliary timing path is reached by the
+original chapter/act checks (0x0803 and 0x0102); it initializes +0x2b0
+to 2*F ticks for stationary waits, or 2*F+40 in the native extended
+class-402 branch. Motion uses a distinct +0x2b4 path.
 
-## Exact timing mechanism
+At 0x4691ef class 402 unconditionally decrements the frame count once per
+update. The stationary elapsed helper at 0x404d6e decrements the native
+60Hz tick count and clears both counters when *either* expires. This
+causes the frame count to win too early with a higher update frequency.
 
-The native wait opcode initializes the object's update countdown at
-+0x230 to 50. For chapter/act 0x0102 and class 402, the PC executable
-already has a special case (0x406208..0x406226): for this literal wait,
-it initializes the auxiliary tick countdown (+0x2b0) to 2*50+40 = 140.
-The class-402 update at 0x4691e5..0x4691f6 decrements the former by one
-per update, irrespective of the native delta. The elapsed helper
-0x404d6e..0x404da7 subtracts the actual tick delta from the latter and
-clears BOTH when either expires. The command interpreter dispatches on
-the next update. Thus the intended elapsed guard can be prematurely
-terminated at 30Hz. Constant-delta model, relative to initialization:
+For a positive stationary dual-clock wait, the original 20 FPS reference
+has an effective elapsed limit of min(A, 3*(F+1)), where A is its native
+auxiliary duration and the initialization update already consumes ticks.
+The timing is rounded to the next native update. Ordinary A=2*F waits
+are already below this ceiling. Short extended waits may not be.
 
-| Configured rate | Delta (60Hz ticks) | Modeled shatter tick |
+| Configured rate | 60Hz delta | Modeled dispatch tick (F=50, A=140) |
 |---|---:|---:|
-| 20 FPS native | 3 | 141 |
-| 30 FPS native | 2 | 102 |
-| 30 FPS experiment | 2 | 140 |
+| Native 20 FPS | 3 | 141 |
+| Native 30 FPS | 2 | 102 |
+| Corrected 30 FPS | 2 | 140 |
 
-These are modeled values, not yet measured scene durations.
+At configured 30 FPS only, replace two complete native instructions
+with CALL/NOP sequences (authenticated original signatures):
+* 0x4691ef: hold the positive frame latch when class 402 has a positive
+  stationary auxiliary clock and no motion timer. The already-existing
+  elapsed helper clears both counters upon expiration. Zero-delta
+  updates therefore cannot prematurely exhaust the frame latch. Ordinary
+  frame-only waits, motion, other classes and nonpositive counters
+  use the original decrement.
+* 0x406220: at initialization of the native extended stationary wait,
+  cap its existing auxiliary tick count at the original 20 FPS reference
+  ceiling for positive valid operands, without changing the frame latch.
+  No modification is needed at the ordinary 2*F store.
 
-## Trial
+There is no scene, node, resource fingerprint or opcode-specific
+shatter hook in the runtime. No game asset is modified or included.
+The two patches install together during the verified 30 FPS setup,
+independent of Log and without per-update Win32 calls. At other caps
+the original instructions remain. The existing class-203 Venom
+correction is separate and unchanged. These changes do not claim to
+correct unrelated animation or script timing mechanisms.
 
-At configured 30 FPS, intercept only the authenticated class-402
-command-list CALL at 0x469201. After the original call initializes the
-specific live glass wait (original resource table/offset/count/node
-fingerprint, class, vtable, actor and cursor, exact native countdowns,
-no auxiliary movement, no skip or modal gates, same game thread),
-replace only the fresh 50-update value with 140. This lets the
-original 140-tick auxiliary countdown govern at ordinary native deltas.
-The auxiliary elapsed counter, shatter function, scripts, timers,
-input, and FPS cap are untouched. The other class-402 actors and the
-existing Venom correction are not modified. No retained actor pointers
-or per-frame repeated initial adjustment. No new INI option.
-
-At other configured caps this hook is read-only, and only installed
-when timing diagnostics are enabled. At 30 it does not depend on
-logging. The diagnostic reports `FPS-BANK-GLASS: wait-init` and
-`shatter-dispatch` with native tick/flip, node and countdowns. A refused
-signature or state leaves the native behavior intact.
-
-Field validation pending: return to Bank Approach at 30 FPS, observe
-the complete rooftop sequence, including sound, web and window; repeat
-at 20 with tracing for comparison, then 30 with Log=0. Check the
-transition to Hostage Situation, and later replay Catch Venom as a
-non-regression check. No generalized global timing change is proposed
-before field validation.
+Test coverage: all positive signed-16-bit waits for both native
+duration formulas, rounding against 20 FPS, zero and irregular deltas,
+stationary vs moving counters, and real compiled IA-32 routines on
+runners supporting 32-bit execution. Six original instruction
+signatures were matched against the supplied PE32. The installer
+reports `FPS-EFFECT-WAIT: native stationary dual-clock correction installed (30 FPS)`
+when logging is enabled; refusal leaves the native instructions in
+place. The new source-level version still requires in-game validation:
+Bank Approach, continuation to Hostage Situation, Catch Venom
+non-regression, and the final act (0x0803), at 30 FPS; repeat with Log=0.
+20 FPS is a native reference/control.
