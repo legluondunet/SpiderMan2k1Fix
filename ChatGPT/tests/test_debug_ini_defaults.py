@@ -48,4 +48,13 @@ def test_script_wait_cadence_is_builtin_without_ini_switch():
     assert "ScriptWaitCadenceTrial=" not in source_ini
     assert "ScriptWaitCadenceTrial=" not in virtual
     assert '"ScriptWaitCadenceTrial"' not in core
-    assert 'GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30,log_line);' in core
+    # Both functional wait corrections use the validated limiter cap, not
+    # a separate raw INI read or a 30-FPS-only boolean.
+    timing = (ROOT / 'fps_timing_trace.h').read_text()
+    assert core.count('SpiderFPSTiming_Init(') == 1
+    init_call = core.split('SpiderFPSTiming_Init(', 1)[1].split(');', 1)[0]
+    assert init_call.rstrip().endswith('(unsigned)fps,log_line')
+    assert core.index('number>=0 && number<=240') < core.index('SpiderFPSTiming_Init(')
+    assert 'int script_trial=spider_effect_wait_requested(fps_cap);' in timing
+    assert 'fps_timing_script_trial=script_trial;' in timing
+    assert 'fps_timing_script_cap=fps_cap;' in timing
