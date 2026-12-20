@@ -1,8 +1,9 @@
 #ifndef SPIDER_FPS_LOGIC_LOOP_TRACE_H
 #define SPIDER_FPS_LOGIC_LOOP_TRACE_H
-/* V49: common native update/queue/camera-render call boundaries.
- * No level-name restriction, no game-state writes, no cadence change.
- * Count dispatch opportunities (not number of executed commands).
+/* Diagnostic boundaries plus a branch-only 60 FPS simulation trial.
+ * The trial requires existing opt-in FPSTimingTrace and a 60 FPS cap.
+ * Native timing counters and actor fields are never overwritten here.
+ * No interpolation yet: intentionally repeat the last simulated pose.
  * A queue snapshot never follows any command pointers. */
 #define FPS_LOGIC_WINDOW 120u
 #define FPS_LOGIC_MAX_WINDOWS 128u
@@ -28,6 +29,7 @@ typedef struct FPSLogicWindow {
     unsigned update_frame_bad,delta_hist[7],ticks;
     FPSAnimStats anim[2][FPS_ANIM_SITES+1u]; /* final bucket: player only */
     unsigned anim_samples,anim_dropped;
+    unsigned opportunities,skipped,cam_run,cam_skip,cam_refused,missed_steps;
 } FPSLogicWindow;
 static FPSLogicWindow fps_logic_stats;
 static FPSLogicSample fps_logic_prev;
@@ -35,6 +37,29 @@ static unsigned fps_logic_epoch,fps_logic_windows,fps_logic_valid;
 static unsigned fps_logic_in_update,fps_logic_pending_render,fps_logic_in_render;
 static unsigned fps_logic_eligible,fps_logic_attempted,fps_logic_installed;
 static unsigned fps_anim_attempted,fps_anim_installed;
+/* Bounded integer phase scheduler. Given elapsed native 60Hz ticks, run
+ * at most one simulation step per render opportunity. Keep the fractional
+ * phase and discard missed whole steps rather than issuing catch-up bursts. */
+typedef struct FPSFixedClock {
+    unsigned credit;
+} FPSFixedClock;
+static int fps_fixed_step(FPSFixedClock *c,unsigned elapsed,unsigned *missed){
+    unsigned total=c->credit+elapsed;
+    unsigned steps=total/2u;
+    c->credit=total%2u;
+    if(steps>1u)*missed+=steps-1u;
+    return steps!=0u;
+}
+typedef struct FPSFixedSample {
+    FPSLogicSample logic;
+    uint32_t player,camera;
+} FPSFixedSample;
+static FPSFixedSample fps_fixed_prev;
+static FPSFixedClock fps_fixed_clock;
+static unsigned fps_fixed_valid,fps_fixed_camera_attempted,fps_fixed_camera_installed;
+static unsigned fps_fixed_skip_camera,fps_fixed_rendering,fps_fixed_announced,fps_fixed_refusal_logs;
+typedef void (__cdecl *FPSFixedCameraCall)(void *,int);
+static FPSFixedCameraCall const fps_fixed_camera_original=(FPSFixedCameraCall)(uintptr_t)0x460fc0u;
 static const uintptr_t fps_anim_sites[FPS_ANIM_SITES]={
     0x460fa0u,0x461118u,0x48db73u,0x491c78u,0x49397fu};
 typedef void (__attribute__((fastcall)) *FPSAnimCall)(void *,void *);
@@ -141,6 +166,101 @@ static void fps_logic_report(void){
         w->delta_hist[4],w->delta_hist[5],w->delta_hist[6]);
     fps_timing_log(line);if(fps_anim_installed)fps_anim_report();++fps_logic_windows;
 }
+static int fps_fixed_sample(FPSFixedSample *s){
+    uint32_t flags;
+    /* Native special input/debug branches (AH: 0x01,0x02,0x04)
+     * cannot be throttled; keep all their original handling. */
+    return fps_logic_sample(&s->logic) &&
+        fps_timing_read(0x2e0988cu,&flags,4) && !(flags&0x700u) &&
+        fps_timing_read(0x6a9038u,&s->player,4) && s->player &&
+        fps_timing_read(0x56f3b8u,&s->camera,4) && s->camera;
+}
+static int fps_fixed_same(const FPSFixedSample *a,const FPSFixedSample *b){
+    return a->logic.resource==b->logic.resource &&
+        a->player==b->player && a->camera==b->camera;
+}
+static void fps_fixed_reset(void){
+    if(fps_fixed_valid)fps_logic_reset();
+    fps_fixed_valid=0;fps_fixed_clock.credit=0;fps_fixed_skip_camera=0;
+}
+static void fps_fixed_report(void){
+    const FPSLogicWindow *w=&fps_logic_stats;
+    char line[512];
+    snprintf(line,sizeof(line),"FPS-FIXED-LOGIC-WINDOW: epoch=%u opportunities=%u updates=%u ticks=%u skipped=%u render_calls=%u queue_calls=%u queue_missing=%u queue_multiple=%u queue_before=%u queue_after=%u queue_read_fail=%u frame_bad=%u camera_updates=%u camera_skips=%u camera_refused=%u missed_steps=%u remainder=%u; trial 30Hz logic / 60 FPS presentation, no interpolation",
+        fps_logic_epoch,w->opportunities,w->updates,w->ticks,w->skipped,w->render_calls,
+        w->queue_calls,w->queue_missing,w->queue_multiple,w->queue_before,w->queue_after,
+        w->queue_read_fail,w->update_frame_bad,w->cam_run,w->cam_skip,w->cam_refused,
+        w->missed_steps,fps_fixed_clock.credit);
+    fps_timing_log(line);if(fps_anim_installed)fps_anim_report();++fps_logic_windows;
+}
+/* Returns 1 iff the opportunity was handled by the fixed-logic trial.
+ * The first opportunity or any discontinuity executes the complete
+ * original update. No skipped updates during paused/special states. */
+static int fps_fixed_update(void){
+    FPSFixedSample a={0},b={0};
+    unsigned delta=0,q,missed=0,cap;
+    int stable,run=1,watch;
+    fps_fixed_skip_camera=0;
+    if(!fps_fixed_camera_installed || fps_timing_script_cap!=60u ||
+       !fps_timing_enabled || !fps_logic_eligible || !fps_fixed_sample(&a)){
+        if(fps_fixed_valid && !fps_timing_enabled)
+            fps_timing_log("FPS-FIXED-LOGIC: timing diagnostics ended; native cadence restored");
+        fps_fixed_reset();return 0;
+    }
+    delta=a.logic.tick-fps_fixed_prev.logic.tick;
+    stable=fps_fixed_valid && fps_fixed_same(&a,&fps_fixed_prev) &&
+        a.logic.frame==fps_fixed_prev.logic.frame && delta<=6u;
+    if(!stable){
+        fps_fixed_reset();fps_logic_reset();++fps_logic_epoch;
+        fps_fixed_valid=1;fps_fixed_clock.credit=0;
+    }
+    if(!fps_fixed_announced){
+        fps_fixed_announced=1;
+        fps_timing_log("FPS-FIXED-LOGIC: branch-only trial ACTIVE; 30Hz simulation, 60 FPS presentation; no interpolation");
+    }
+    if(stable && fps_logic_watch() && fps_logic_stats.opportunities==FPS_LOGIC_WINDOW){
+        fps_fixed_report();memset(&fps_logic_stats,0,sizeof(fps_logic_stats));
+    }
+    watch=stable && fps_logic_watch();
+    if(stable)run=fps_fixed_step(&fps_fixed_clock,delta,&missed);
+    fps_logic_pending_render=0;
+    q=fps_logic_stats.queue_calls;
+    if(run){
+        /* The class-203 script wait compensates for simulation handoff
+         * opportunities, not render FPS. Use 30 only within this update.
+         * Class-402 stationary waits already use the native elapsed clock. */
+        cap=fps_timing_script_cap;fps_timing_script_cap=30u;
+        fps_logic_in_update=1;
+        fps_logic_update_original();
+        fps_logic_in_update=0;
+        fps_timing_script_cap=cap;
+    }
+    if(!fps_fixed_sample(&b) || !fps_fixed_same(&a,&b) || !fps_logic_eligible ||
+       !fps_timing_enabled || b.logic.frame-a.logic.frame!=(unsigned)run){
+        fps_fixed_reset();return 1;
+    }
+    /* Store the PRE-update tick but the POST-update frame count. A change
+     * from outside this call is a discontinuity; never skip across it. */
+    fps_fixed_prev=b;fps_fixed_prev.logic.tick=a.logic.tick;
+    fps_fixed_skip_camera=!run;
+    if(watch){
+        ++fps_logic_stats.opportunities;
+        fps_logic_stats.ticks+=delta;++fps_logic_stats.delta_hist[delta];
+        fps_logic_stats.missed_steps+=missed;
+        if(run){
+            ++fps_logic_stats.updates;
+            q=fps_logic_stats.queue_calls-q;
+            if(!q)++fps_logic_stats.queue_missing;
+            else if(q>1u)++fps_logic_stats.queue_multiple;
+        }else ++fps_logic_stats.skipped;
+        fps_logic_pending_render=1;
+    }else if(!stable){
+        /* Baseline is not part of a measured window (including any queue
+         * and animation probes executed during its original update). */
+        memset(&fps_logic_stats,0,sizeof(fps_logic_stats));
+    }
+    return 1;
+}
 static void __cdecl fps_logic_update_hook(void){
     FPSLogicSample a={0},b={0};
     unsigned q;
@@ -150,6 +270,7 @@ static void __cdecl fps_logic_update_hook(void){
     if(GetCurrentThreadId()!=fps_timing_thread || fps_logic_in_update){
         fps_logic_update_original();return;
     }
+    if(fps_fixed_update())return;
     watch=fps_logic_watch() && fps_logic_sample(&a);
     if(!watch){
         fps_logic_reset();fps_logic_update_original();return;
@@ -214,8 +335,75 @@ static void __cdecl fps_logic_render_hook(void){
         ++fps_logic_stats.render_calls;fps_logic_pending_render=0;
         fps_logic_in_render=1;
     }
+    /* Always draw each frame. Gate ONLY the known camera actor list
+     * dispatch within render, never the entire render routine. */
+    if(GetCurrentThreadId()==fps_timing_thread)fps_fixed_rendering=1;
     fps_logic_render_original();
+    if(GetCurrentThreadId()==fps_timing_thread){
+        fps_fixed_rendering=0;fps_fixed_skip_camera=0;
+    }
     if(watch)fps_logic_in_render=0;
+}
+static void __cdecl fps_fixed_camera_hook(void *list,int flags){
+    FPSFixedSample s={0};
+    int own=GetCurrentThreadId()==fps_timing_thread && fps_fixed_rendering && fps_fixed_valid;
+    int watch=own && fps_logic_in_render && fps_logic_watch();
+    if(own && fps_fixed_skip_camera){
+        /* Recheck every skip at the actual callsite. An intervening
+         * transition or changed root forces the complete native call. */
+        if((uintptr_t)list==0x56f3b8u && !flags && fps_timing_enabled &&
+           fps_logic_eligible && fps_fixed_sample(&s) && fps_fixed_same(&s,&fps_fixed_prev)){
+            if(watch)++fps_logic_stats.cam_skip;
+            return;
+        }
+        if(watch)++fps_logic_stats.cam_refused;
+        if(fps_fixed_refusal_logs<16u){
+            ++fps_fixed_refusal_logs;
+            fps_timing_log("FPS-FIXED-LOGIC: camera recheck refused; native camera update and epoch reset");
+        }
+        /* Drop this incomplete window, even if the ordinary gameplay
+         * eligibility has changed in the meantime. */
+        fps_fixed_reset();
+    }
+    if(watch)++fps_logic_stats.cam_run;
+    fps_fixed_camera_original(list,flags);
+}
+static int fps_fixed_install_camera(void){
+    static const BYTE ctx[25]={
+        0x6a,0x00,0x68,0xb8,0xf3,0x56,0x00,0xe8,0xbf,0xb9,0x00,0x00,
+        0x83,0xc4,0x08,0x8b,0x0d,0xb8,0xf3,0x56,0x00,0xe8,0x91,0x26,0xfc};
+    static const BYTE entry[32]={
+        0x53,0x55,0x56,0x57,0x8b,0x7c,0x24,0x14,0x33,0xed,0x8b,0x37,0x3b,0xf5,0x0f,0x84,
+        0x87,0x01,0x00,0x00,0x8b,0x46,0x20,0xbb,0x01,0x00,0x00,0x00,0x89,0x44,0x24,0x14};
+    static const BYTE counters[32]={
+        0x8b,0x15,0xf4,0xcc,0x5f,0x00,0x8b,0x0d,0xa8,0xcf,0x60,0x00,0x42,0x41,0x89,0x15,
+        0xf4,0xcc,0x5f,0x00,0x89,0x0d,0xa8,0xcf,0x60,0x00,0xe8,0xa4,0x02,0x0b,0x00,0xa1};
+    const uintptr_t site=0x4555fcu;
+    BYTE patch[5]={0xe8,0,0,0,0};
+    uint32_t rel;
+    DWORD protection,ignored;
+    int ok=0;
+    if(fps_fixed_camera_attempted)return fps_fixed_camera_installed;
+    fps_fixed_camera_attempted=1;
+    if(!fps_timing_sig(0x4555f5u,ctx,sizeof(ctx)) ||
+       !fps_timing_sig(0x460fc0u,entry,sizeof(entry)) ||
+       !fps_timing_sig(0x45545du,counters,sizeof(counters)))goto done;
+    rel=(uint32_t)((uintptr_t)fps_fixed_camera_hook-(site+5u));
+    memcpy(patch+1,&rel,4);
+    if(!VirtualProtect((void*)site,sizeof(patch),PAGE_EXECUTE_READWRITE,&protection))goto done;
+    memcpy((void*)site,patch,5);
+    ok=FlushInstructionCache(GetCurrentProcess(),(void*)site,5)!=0;
+    if(!ok){
+        memcpy((void*)site,ctx+7,5);
+        FlushInstructionCache(GetCurrentProcess(),(void*)site,5);
+    }
+    if(!VirtualProtect((void*)site,sizeof(patch),protection,&ignored))
+        fps_timing_log("FPS-FIXED-LOGIC: camera patch page protection restore warning");
+done:
+    fps_fixed_camera_installed=ok;
+    fps_timing_log(ok?"FPS-FIXED-LOGIC: authenticated camera call installed; trial armed":
+                      "FPS-FIXED-LOGIC: preflight/install refused; original cadence retained");
+    return ok;
 }
 static int fps_logic_install(void){
     static const uintptr_t sites[3]={0x455a8bu,0x45551du,0x455aa1u};
@@ -321,10 +509,18 @@ done:
     return ok;
 }
 static void fps_logic_onflip(int eligible){
-    fps_logic_eligible=eligible && fps_logic_windows<FPS_LOGIC_MAX_WINDOWS &&
+    /* Keep an armed trial running past the usual census window budget;
+     * only its logging stops. The overall diagnostic enable/context
+     * gates still protect the experimental simulation path. */
+    fps_logic_eligible=eligible &&
+        (fps_logic_windows<FPS_LOGIC_MAX_WINDOWS || fps_fixed_camera_installed) &&
         fps_logic_install();
     /* Its CALL words occur in the body observer's wider signatures.
      * Install that observer first, including passive 20 FPS runs. */
-    if(fps_logic_eligible && fps_obj_install())fps_anim_install();
+    if(fps_logic_eligible && fps_obj_install()){
+        int anim_ok=fps_anim_install();
+        if(anim_ok && fps_timing_script_cap==60u && fps_timing_enabled)
+            fps_fixed_install_camera();
+    }
 }
 #endif
