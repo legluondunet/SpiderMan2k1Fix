@@ -28,9 +28,9 @@ static int fps_timing_sig(uintptr_t address,const BYTE *bytes,SIZE_T length) {
 }
 
 #include "savestate_timer_native.h"
-#include "fps_effect_wait.h"
 
-static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_trial,int script_trial,void (*logger)(const char *)) {
+/* Shared signature gate, independent of debug sampling or FPS policy. */
+static int fps_timing_native_supported(void) {
     static const BYTE level_copy[]={
         0x8d,0x0c,0x80,0x6a,0x09,0x68,0x5c,0x28,0x68,0x00,
         0x8b,0x14,0x8d,0x1c,0xa5,0x54,0x00,0x52,0xe8,0x67,0x07,0x09,0x00};
@@ -42,21 +42,25 @@ static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_tri
         0xa1,0xb0,0xcf,0x60,0x00,0x85,0xc0,0x75,0x0d,
         0x8b,0x15,0xa8,0x4c,0x6b,0x00,0x42,0x89,0x15,0xa8,0x4c,0x6b,0x00};
     static const BYTE body_time[]={0x56,0x8b,0xf1,0x66,0x8b,0x46,0x46,0xa8,0x04,0x74,0x27};
-    fps_timing_enabled=0;fps_timing_heading_trial=0;fps_timing_script_trial=0;
-    if((!enabled && !script_trial) || !logger)return;
     if(sizeof(void*)!=4 || (uintptr_t)GetModuleHandleA(NULL)!=0x400000u ||
        !fps_timing_sig(0x455e62u,level_copy,sizeof(level_copy)) ||
        !fps_timing_sig(0x4de770u,level_id,sizeof(level_id)) ||
        !fps_timing_sig(0x4dec2bu,resource_store,sizeof(resource_store)) ||
        !fps_timing_sig(0x4e5d2bu,timer,sizeof(timer)) ||
-       !fps_timing_sig(0x460ed0u,body_time,sizeof(body_time))){
+       !fps_timing_sig(0x460ed0u,body_time,sizeof(body_time)))return 0;
+    return 1;
+}
+
+static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_trial,int script_trial,void (*logger)(const char *)) {
+    fps_timing_enabled=0;fps_timing_heading_trial=0;fps_timing_script_trial=0;
+    if((!enabled && !script_trial) || !logger)return;
+    if(!fps_timing_native_supported()){
         logger("FPS-TIMING: refused; original native signatures differ");
         return;
     }
     fps_timing_log=logger;fps_timing_enabled=enabled;
     fps_timing_script_trial=script_trial;
     fps_timing_heading_trial=enabled && heading_trial && !script_trial;
-    if(script_trial)fps_effect_wait_install();
     if(!enabled){
         logger("FPS-SCRIPT-CADENCE: built-in 30 FPS correction without timing diagnostics");
         return;
@@ -65,7 +69,7 @@ static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_tri
     logger(fps_timing_heading_trial?"FPS-HEADING-TRIAL: enabled for configured 30 FPS; guarded scene-local experiment":
                          "FPS-HEADING-TRIAL: disabled; native heading unchanged");
     logger(script_trial?"FPS-SCRIPT-CADENCE: built-in 30 FPS terminal-wait normalization; heading workaround OFF":
-                        "FPS-SCRIPT-CADENCE: disabled; native waits unchanged; passive candidate observation when heading trial OFF");
+                        "FPS-SCRIPT-CADENCE: disabled; native terminal waits unchanged; passive candidate observation when heading trial OFF");
     logger("FPS-TIMING: level/timer sampling armed; no FPS changes; trace_version=52; F7 expected release / F8 control regained; F3/F4 detached allocation lifecycle and opcode15 observation; no live restore; optional heading trial separately reported");
 }
 

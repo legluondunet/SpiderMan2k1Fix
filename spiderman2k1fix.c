@@ -44,6 +44,7 @@
 #include "spark_depth_fix.h"
 #include "new_york_trace.h"
 #include "fps_timing_trace.h"
+#include "fps_effect_wait.h"
 #include "native_text_entry_trace.h"
 #include "alt_latch_recovery.h"
 #include "native_joystick_unplug.h"
@@ -6466,6 +6467,9 @@ static DWORD initialize_body(LPVOID unused) {
     log_line(comic_native_aspect_enabled==1 ?
       "COMIC-NATIVE-FIX: ExperimentalComicNativeAspect=1 (only native fullscreen comics, opt-in)" :
       "COMIC-NATIVE-FIX: ExperimentalComicNativeAspect=0 (native comic rendering unchanged)");
+    /* Class-402 stationary waits use the native elapsed clock above 20 FPS
+     * (also when uncapped). Not coupled to the class-203 30 FPS trial. */
+    SpiderEffectWait_Init((unsigned)fps,log_line);
     g_frame_limiter_ready=SpiderFrameLimiter_Init(&g_frame_limiter,(unsigned)fps);
     if (!g_frame_limiter_ready) log_line("FPS: ERROR: high-resolution timer initialization failed; limiter disabled");
     else {

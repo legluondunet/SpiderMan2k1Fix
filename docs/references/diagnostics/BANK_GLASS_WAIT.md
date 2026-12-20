@@ -41,8 +41,11 @@ are already below this ceiling. Short extended waits may not be.
 | Native 20 FPS | 3 | 141 |
 | Native 30 FPS | 2 | 102 |
 | Corrected 30 FPS | 2 | 140 |
+| Native 60 FPS | 1 | 51 |
+| Corrected 60 FPS | 1 | 140 |
+| Corrected 120/240 FPS | 0 or 1 | 140 |
 
-At configured 30 FPS only, replace two complete native instructions
+At a validated cap of 21..240 FPS, or FPSLimit=0 (uncapped), replace two complete native instructions
 with CALL/NOP sequences (authenticated original signatures):
 * 0x4691ef: hold the positive frame latch when class 402 has a positive
   stationary auxiliary clock and no motion timer. The already-existing
@@ -57,20 +60,25 @@ with CALL/NOP sequences (authenticated original signatures):
 
 There is no scene, node, resource fingerprint or opcode-specific
 shatter hook in the runtime. No game asset is modified or included.
-The two patches install together during the verified 30 FPS setup,
-independent of Log and without per-update Win32 calls. At other caps
-the original instructions remain. The existing class-203 Venom
-correction is separate and unchanged. These changes do not claim to
-correct unrelated animation or script timing mechanisms.
+The two patches install together during verified limiter setup, using
+the exact validated FPSLimit value, independent of Log and without
+per-update Win32 calls. Caps 1..20 retain the original instructions.
+The uncapped option is included because it can exceed 20 FPS. The
+existing class-203 Venom correction remains separate and restricted
+to 30 FPS. The default FPSLimit stays 30; higher caps are not a claim
+of general game compatibility. These changes do not correct unrelated
+animation or script timing mechanisms.
 
 Test coverage: all positive signed-16-bit waits for both native
-duration formulas, rounding against 20 FPS, zero and irregular deltas,
+duration formulas, rounding against 20 FPS, simulated 21..240 FPS,
+zero and irregular deltas, validated cap policy,
 stationary vs moving counters, and real compiled IA-32 routines on
 runners supporting 32-bit execution. Six original instruction
 signatures were matched against the supplied PE32. The installer
-reports `FPS-EFFECT-WAIT: native stationary dual-clock correction installed (30 FPS)`
+reports `FPS-EFFECT-WAIT: native stationary dual-clock correction installed (>20 FPS or uncapped)`
 when logging is enabled; refusal leaves the native instructions in
 place. The new source-level version still requires in-game validation:
 Bank Approach, continuation to Hostage Situation, Catch Venom
 non-regression, and the final act (0x0803), at 30 FPS; repeat with Log=0.
-20 FPS is a native reference/control.
+20 FPS is a native reference/control. Additional validation: 60 FPS
+and optionally 120 FPS on the bank sequence, with and without Log.

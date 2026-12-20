@@ -54,6 +54,45 @@ def test_reference_cadence():
     assert dispatch_tick(1, 2, [0] * 500 + [2, 2], True) == 2
 
 
+
+def test_cap_policy(tmp_path):
+    """Compile and exhaustively exercise the production cap predicate."""
+    source = tmp_path / "policy.c"
+    binary = tmp_path / "policy"
+    source.write_text(r'''#include "effect_wait_policy.h"
+int main(void){
+    unsigned n;
+    for(n=0;n<=300;n++){
+        int expected=n==0 || (n>=21 && n<=240);
+        if(spider_effect_wait_requested(n)!=expected)return 1;
+    }
+    if(spider_effect_wait_requested(~0u))return 2;
+    return 0;
+}
+''')
+    subprocess.run(["cc", "-std=c99", "-Wall", "-Wextra", "-Werror",
+                    "-I", str(ROOT), str(source), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+
+def test_higher_caps_and_native_twenty():
+    # Simulate the native 60Hz tick clock, including repeated zero-delta
+    # updates at refresh rates higher than 60. The dispatch time remains
+    # bounded by one native update of quantization, independent of FPS.
+    for fps in range(21, 241):
+        pattern = [((i+1)*60)//fps - (i*60)//fps for i in range(fps)]
+        for frames, auxiliary in ((1, 2), (1, 42), (10, 60), (50, 140),
+                                 (140, 320), (300, 640)):
+            target = min(auxiliary, 3*(frames+1))
+            result = dispatch_tick(frames, target, pattern * ((target + 59)//60 + 2), True)
+            assert target <= result < target + max(pattern), (fps, frames, result)
+    assert dispatch_tick(50, 140, [1] * 200) == 51  # native 60 FPS
+    assert dispatch_tick(50, 140, [1] * 200, True) == 140
+    assert dispatch_tick(50, 140, [0, 1] * 200, True) == 140
+    assert dispatch_tick(50, 140, [0, 0, 0, 1] * 200, True) == 140
+    assert dispatch_tick(50, 140, [3] * 200) == 141  # native 20 FPS
+
+
 def test_actual_x86_stubs(tmp_path):
     """Execute the actual compiled naked routines, not just pseudocode.
     No 32-bit libc or Windows libraries are required."""
@@ -135,8 +174,15 @@ def test_runtime_scoped_and_functional_without_logging():
     assert "cmpw $402, 0x38(%esi)" in stubs
     assert "cmpl $0, 0x2b4(%esi)" in stubs
     assert "cmpl $0, 0x2b0(%esi)" in stubs
-    assert 'if(script_trial)fps_effect_wait_install();' in timing
-    assert timing.index('if(script_trial)fps_effect_wait_install();') < timing.index('if(!enabled){')
+    main = (ROOT / "spiderman2k1fix.c").read_text()
+    assert "fps_effect_wait_install" not in timing
+    assert "fps_timing_native_supported()" in source
+    assert "if(!spider_effect_wait_requested(fps_limit))" in source
+    assert "return fps_effect_wait_install(logger);" in source
+    assert main.count("SpiderEffectWait_Init((unsigned)fps,log_line);") == 1
+    assert main.index("if (fps<0 || fps>240)") < main.index("SpiderEffectWait_Init((unsigned)fps,log_line);") < main.index("SpiderFrameLimiter_Init(&g_frame_limiter,(unsigned)fps);")
+    assert 'GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30,log_line);' in main
+    assert "fps_timing_script_trial=script_trial;" in timing
     assert "fps_bank_glass" not in timing
     assert "VirtualProtect" not in stubs
     assert "ReadProcessMemory" not in stubs

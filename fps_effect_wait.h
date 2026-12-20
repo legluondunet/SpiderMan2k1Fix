@@ -1,12 +1,13 @@
 #ifndef SPIDER_FPS_EFFECT_WAIT_H
 #define SPIDER_FPS_EFFECT_WAIT_H
 #include "effect_wait_x86.h"
+#include "effect_wait_policy.h"
 
-/* Install both native corrections together, before gameplay at the
- * configured 30 FPS. No per-level identity or asset is involved.
+/* Install both native corrections together before gameplay, independent
+ * of timing diagnostics and the class-203 30 FPS correction. No per-level identity or asset is involved.
  * Open both pages before writing either instruction and restore both
  * original instructions if the instruction-cache flush fails. */
-static int fps_effect_wait_install(void){
+static int fps_effect_wait_install(void (*logger)(const char *)){
     static const BYTE wait_init[32]={
         0xe8,0x63,0x85,0x0d,0x00,0x3d,0x02,0x01,0x00,0x00,0x75,0x19,0x66,0x81,0x7e,0x38,
         0x92,0x01,0x75,0x11,0x8d,0x44,0x3f,0x28,0x89,0x86,0xb0,0x02,0x00,0x00,0x33,0xc0};
@@ -31,7 +32,8 @@ static int fps_effect_wait_install(void){
     int a=0,b=0;
     if(attempted)return installed;
     attempted=1;
-    if(!fps_timing_sig(0x406208u,wait_init,sizeof(wait_init)) ||
+    if(!fps_timing_native_supported() ||
+       !fps_timing_sig(0x406208u,wait_init,sizeof(wait_init)) ||
        !fps_timing_sig(0x40622du,ordinary_wait,sizeof(ordinary_wait)) ||
        !fps_timing_sig(0x4691e5u,frame_wait,sizeof(frame_wait)) ||
        !fps_timing_sig(0x404d6eu,elapsed_wait,sizeof(elapsed_wait)) ||
@@ -54,13 +56,22 @@ static int fps_effect_wait_install(void){
         FlushInstructionCache(GetCurrentProcess(),(void*)dec_site,sizeof(dec_patch));
     }else installed=1;
     if(!VirtualProtect((void*)dec_site,sizeof(dec_patch),dec_prot,&ignored))
-        fps_timing_log("FPS-EFFECT-WAIT: warning: decrement page protection not restored");
+        logger("FPS-EFFECT-WAIT: warning: decrement page protection not restored");
 restore_init:
     if(!VirtualProtect((void*)init_site,sizeof(init_patch),init_prot,&ignored))
-        fps_timing_log("FPS-EFFECT-WAIT: warning: init page protection not restored");
+        logger("FPS-EFFECT-WAIT: warning: init page protection not restored");
 done:
-    fps_timing_log(installed?"FPS-EFFECT-WAIT: native stationary dual-clock correction installed (30 FPS)":
+    logger(installed?"FPS-EFFECT-WAIT: native stationary dual-clock correction installed (>20 FPS or uncapped)":
         "FPS-EFFECT-WAIT: refused native signatures/install; original waits unchanged");
     return installed;
+}
+/* Use the exact validated limit passed to the actual DirectDraw limiter. */
+static int SpiderEffectWait_Init(unsigned fps_limit,void (*logger)(const char *)){
+    if(!logger)return 0;
+    if(!spider_effect_wait_requested(fps_limit)){
+        logger("FPS-EFFECT-WAIT: disabled; native stationary waits unchanged (cap <=20 FPS)");
+        return 0;
+    }
+    return fps_effect_wait_install(logger);
 }
 #endif
