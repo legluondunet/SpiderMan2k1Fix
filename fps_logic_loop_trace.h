@@ -1,5 +1,6 @@
 #ifndef SPIDER_FPS_LOGIC_LOOP_TRACE_H
 #define SPIDER_FPS_LOGIC_LOOP_TRACE_H
+#include <math.h>
 /* Diagnostic boundaries plus a branch-only 60 FPS simulation trial.
  * The trial requires existing opt-in FPSTimingTrace and a 60 FPS cap.
  * Native timing counters and actor fields are never overwritten here.
@@ -179,7 +180,299 @@ static int fps_fixed_same(const FPSFixedSample *a,const FPSFixedSample *b){
     return a->logic.resource==b->logic.resource &&
         a->player==b->player && a->camera==b->camera;
 }
+/* Render interpolation preparation: observe actual camera setup and animated
+ * model submissions, retain two adjacent native simulation snapshots and
+ * compute shadow midpoints. Never write native transforms or animation state.
+ * Camera +0x34 is the unscaled basis; +0x54/+0x74 are derived by setup. */
+#define FPS_INTERP_SLOTS 128u
+#define FPS_INTERP_SCALE 4096.0
+#define FPS_INTERP_JUMP 512u /* diagnostic only, in whole world units */
+typedef struct FPSInterpPose {
+    int32_t pos[3];
+    int16_t basis[9];
+    uint16_t anim_frame,anim_frac;
+    uint32_t vtable,model;
+} FPSInterpPose;
+typedef struct FPSInterpHistory {
+    uint32_t key,frame;
+    unsigned valid,adjacent;
+    FPSInterpPose previous,current;
+} FPSInterpHistory;
+typedef struct FPSInterpCounts {
+    unsigned samples,seed,pairs,repeat,drift,gap,identity;
+    unsigned pos_move,rot_move,anim_move,large_jump,invalid_basis;
+    unsigned phase0,phase1,mid_pos,mid_rot,render_pos_write,render_rot_write,render_anim_write;
+    uint32_t max_world_delta;
+} FPSInterpCounts;
+typedef struct FPSInterpWindow {
+    unsigned frames,body_calls,player_calls,read_fail,overflow,context_refused;
+    FPSInterpCounts camera,player,actors;
+} FPSInterpWindow;
+static FPSInterpHistory fps_interp_camera,fps_interp_actors[FPS_INTERP_SLOTS];
+static FPSInterpWindow fps_interp_stats;
+static FPSInterpPose fps_interp_camera_before;
+static unsigned fps_interp_attempted,fps_interp_installed,fps_interp_active,fps_interp_history;
+static uint32_t fps_interp_frame;
+static unsigned fps_interp_phase;
+static volatile int32_t fps_interp_shadow_pos[3];
+static volatile int16_t fps_interp_shadow_basis[9];
+
+typedef void (__cdecl *FPSInterpCameraCall)(void *,void *,void *);
+typedef void (__cdecl *FPSInterpBodyCall)(void *,int);
+static FPSInterpCameraCall const fps_interp_camera_original=(FPSInterpCameraCall)(uintptr_t)0x472dc0u;
+static FPSInterpBodyCall const fps_interp_body_original=(FPSInterpBodyCall)(uintptr_t)0x474c10u;
+
+/* Verify the 12-bit fixed-point basis before converting it. Mirrored,
+ * scaled and degenerate matrices are deliberately excluded. */
+static int fps_interp_basis_valid(const int16_t b[9]){
+    const int64_t unit=4096LL*4096LL,tol=unit/16;
+    unsigned i,j,k;
+    int64_t det;
+    for(i=0;i<3u;++i)for(j=i;j<3u;++j){
+        int64_t dot=0,expected=(i==j?unit:0);
+        for(k=0;k<3u;++k)dot+=(int64_t)b[i*3u+k]*b[j*3u+k];
+        if(dot<expected-tol || dot>expected+tol)return 0;
+    }
+    det=(int64_t)b[0]*((int64_t)b[4]*b[8]-(int64_t)b[5]*b[7])
+        -(int64_t)b[1]*((int64_t)b[3]*b[8]-(int64_t)b[5]*b[6])
+        +(int64_t)b[2]*((int64_t)b[3]*b[7]-(int64_t)b[4]*b[6]);
+    return det>0;
+}
+static int fps_interp_normalize(double q[4]){
+    double n=sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3]);
+    unsigned i;
+    if(!(n>1e-8 && n<10.0))return 0;
+    for(i=0;i<4u;++i)q[i]/=n;
+    return 1;
+}
+/* Row-major proper rotation matrix -> quaternion (w,x,y,z). The same
+ * convention is used in the inverse; no angle-wrap discontinuity. */
+static int fps_interp_quat(const int16_t b[9],double q[4]){
+    double m[9],s,t;
+    unsigned i;
+    if(!fps_interp_basis_valid(b))return 0;
+    for(i=0;i<9u;++i)m[i]=b[i]/FPS_INTERP_SCALE;
+    t=m[0]+m[4]+m[8];
+    if(t>0.0){s=2.0*sqrt(t+1.0);q[0]=s/4.0;q[1]=(m[7]-m[5])/s;q[2]=(m[2]-m[6])/s;q[3]=(m[3]-m[1])/s;}
+    else if(m[0]>m[4] && m[0]>m[8]){s=2.0*sqrt(1.0+m[0]-m[4]-m[8]);q[0]=(m[7]-m[5])/s;q[1]=s/4.0;q[2]=(m[1]+m[3])/s;q[3]=(m[2]+m[6])/s;}
+    else if(m[4]>m[8]){s=2.0*sqrt(1.0+m[4]-m[0]-m[8]);q[0]=(m[2]-m[6])/s;q[1]=(m[1]+m[3])/s;q[2]=s/4.0;q[3]=(m[5]+m[7])/s;}
+    else{s=2.0*sqrt(1.0+m[8]-m[0]-m[4]);q[0]=(m[3]-m[1])/s;q[1]=(m[2]+m[6])/s;q[2]=(m[5]+m[7])/s;q[3]=s/4.0;}
+    return fps_interp_normalize(q);
+}
+static int fps_interp_mid_basis(const int16_t a[9],const int16_t b[9],int16_t out[9]){
+    double p[4],q[4],m[9],dot,w,x,y,z;
+    unsigned i;
+    if(!fps_interp_quat(a,p)||!fps_interp_quat(b,q))return 0;
+    dot=p[0]*q[0]+p[1]*q[1]+p[2]*q[2]+p[3]*q[3];
+    /* Near-antipodal rotations (180-degree relative rotation) have an
+     * ambiguous shortest path. Treat them as a potential discontinuity. */
+    if(dot>-0.015 && dot<0.015)return 0;
+    for(i=0;i<4u;++i)p[i]+=dot<0.0?-q[i]:q[i];
+    if(!fps_interp_normalize(p))return 0;
+    w=p[0];x=p[1];y=p[2];z=p[3];
+    m[0]=1.0-2.0*(y*y+z*z);m[1]=2.0*(x*y-z*w);m[2]=2.0*(x*z+y*w);
+    m[3]=2.0*(x*y+z*w);m[4]=1.0-2.0*(x*x+z*z);m[5]=2.0*(y*z-x*w);
+    m[6]=2.0*(x*z-y*w);m[7]=2.0*(y*z+x*w);m[8]=1.0-2.0*(x*x+y*y);
+    for(i=0;i<9u;++i){double v=m[i]*FPS_INTERP_SCALE;out[i]=(int16_t)(v+(v<0.0?-0.5:0.5));}
+    return fps_interp_basis_valid(out);
+}
+static int fps_interp_same_transform(const FPSInterpPose *a,const FPSInterpPose *b){
+    return !memcmp(a->pos,b->pos,sizeof(a->pos)) && !memcmp(a->basis,b->basis,sizeof(a->basis));
+}
+static int fps_interp_same_anim(const FPSInterpPose *a,const FPSInterpPose *b){
+    return a->anim_frame==b->anim_frame && a->anim_frac==b->anim_frac;
+}
+static void fps_interp_seed(FPSInterpHistory *h,uint32_t key,uint32_t frame,const FPSInterpPose *p){
+    h->valid=1;h->adjacent=0;h->key=key;h->frame=frame;h->current=*p;
+}
+/* One snapshot per simulation frame, never advance history on repeated
+ * presentations. Any identity or cadence discontinuity reseeds it. */
+static void fps_interp_sample(FPSInterpHistory *h,FPSInterpCounts *s,
+    uint32_t key,uint32_t frame,unsigned phase,unsigned units,const FPSInterpPose *p){
+    unsigned i,delta,move=0,rot=0;
+    uint32_t max_delta=0;
+    int32_t middle[3];
+    int16_t basis[9];
+    ++s->samples;
+    if(!h->valid){++s->seed;fps_interp_seed(h,key,frame,p);return;}
+    if(h->key!=key || h->current.vtable!=p->vtable || h->current.model!=p->model){
+        ++s->identity;fps_interp_seed(h,key,frame,p);return;
+    }
+    delta=frame-h->frame;
+    if(!delta){
+        ++s->repeat;
+        if(!fps_interp_same_transform(&h->current,p) || !fps_interp_same_anim(&h->current,p)){
+            ++s->drift;fps_interp_seed(h,key,frame,p);return;
+        }
+    }else if(delta==1u){
+        ++s->pairs;h->previous=h->current;h->current=*p;h->frame=frame;h->adjacent=1;
+        s->pos_move+=memcmp(h->previous.pos,p->pos,sizeof(p->pos))!=0;
+        s->rot_move+=memcmp(h->previous.basis,p->basis,sizeof(p->basis))!=0;
+        s->anim_move+=!fps_interp_same_anim(&h->previous,p);
+    }else{++s->gap;fps_interp_seed(h,key,frame,p);return;}
+    if(!h->adjacent)return;
+    for(i=0;i<3u;++i){
+        int64_t d=(int64_t)h->current.pos[i]-h->previous.pos[i];
+        uint32_t abs_d=(uint32_t)(d<0?-d:d);
+        if(abs_d>max_delta)max_delta=abs_d;
+        middle[i]=(int32_t)((int64_t)h->previous.pos[i]+(phase?d/2:0));
+        move|=middle[i]!=h->current.pos[i];
+    }
+    if(max_delta/units>s->max_world_delta)s->max_world_delta=max_delta/units;
+    if((uint64_t)max_delta>(uint64_t)FPS_INTERP_JUMP*units){++s->large_jump;return;}
+    if(!phase){
+        if(!fps_interp_basis_valid(h->previous.basis)||!fps_interp_basis_valid(h->current.basis)){++s->invalid_basis;return;}
+        memcpy(basis,h->previous.basis,sizeof(basis));
+    }else if(!fps_interp_mid_basis(h->previous.basis,h->current.basis,basis)){++s->invalid_basis;return;}
+    rot=memcmp(basis,h->current.basis,sizeof(basis))!=0;
+    if(phase){++s->phase1;s->mid_pos+=move;s->mid_rot+=rot;}else ++s->phase0;
+    /* Publish only into private scratch storage; neither native actor nor
+     * renderer reads these values. Volatile keeps the trial from becoming
+     * a dead computation under optimization. */
+    for(i=0;i<3u;++i)fps_interp_shadow_pos[i]=middle[i];
+    for(i=0;i<9u;++i)fps_interp_shadow_basis[i]=basis[i];
+}
+static int fps_interp_read_camera(FPSInterpPose *p){
+    BYTE data[0x46];
+    memset(p,0,sizeof(*p));
+    if(!fps_timing_read(0x56f1b0u,data,sizeof(data)))return 0;
+    memcpy(p->pos,data+4,sizeof(p->pos));memcpy(p->basis,data+0x34,sizeof(p->basis));
+    return 1;
+}
+static int fps_interp_read_body(uintptr_t actor,FPSInterpPose *p){
+    BYTE data[0x176];uint16_t type,model;
+    memset(p,0,sizeof(*p));
+    if(!actor || !fps_timing_read(actor,data,sizeof(data)))return 0;
+    memcpy(&p->vtable,data,4);if(!p->vtable)return 0;
+    memcpy(&type,data+0x38,2);memcpy(&model,data+0x1a,2);
+    p->model=((uint32_t)type<<16)|model;
+    memcpy(p->pos,data+8,sizeof(p->pos));memcpy(p->basis,data+0x164,sizeof(p->basis));
+    memcpy(&p->anim_frame,data+0x128,2);memcpy(&p->anim_frac,data+0x146,2);
+    return 1;
+}
+static FPSInterpHistory *fps_interp_slot(uint32_t key,uint32_t frame){
+    FPSInterpHistory *candidate=NULL;
+    unsigned i;
+    for(i=0;i<FPS_INTERP_SLOTS;++i){
+        FPSInterpHistory *h=&fps_interp_actors[i];
+        if(h->valid && h->key==key)return h;
+        if(!candidate && (!h->valid || frame-h->frame>2u))candidate=h;
+    }
+    if(candidate)candidate->valid=0;
+    return candidate;
+}
+static void fps_interp_compare(FPSInterpCounts *s,const FPSInterpPose *before,const FPSInterpPose *after){
+    s->render_pos_write+=memcmp(before->pos,after->pos,sizeof(before->pos))!=0;
+    s->render_rot_write+=memcmp(before->basis,after->basis,sizeof(before->basis))!=0;
+    s->render_anim_write+=!fps_interp_same_anim(before,after);
+}
+static void fps_interp_reset(void){
+    fps_interp_active=0;
+    if(!fps_interp_history)return;
+    fps_interp_history=0;memset(&fps_interp_camera,0,sizeof(fps_interp_camera));
+    memset(fps_interp_actors,0,sizeof(fps_interp_actors));memset(&fps_interp_stats,0,sizeof(fps_interp_stats));
+}
+static void fps_interp_end(void){
+    FPSInterpPose after;
+    if(!fps_interp_active)return;
+    fps_interp_active=0;
+    if(fps_interp_read_camera(&after))fps_interp_compare(&fps_interp_stats.camera,&fps_interp_camera_before,&after);
+    else ++fps_interp_stats.read_fail;
+}
+static void __cdecl fps_interp_camera_hook(void *camera,void *viewport,void *page){
+    FPSFixedSample s={0};
+    if(GetCurrentThreadId()==fps_timing_thread && fps_fixed_rendering && fps_fixed_valid && fps_logic_in_render && fps_logic_watch()){
+        if(!fps_interp_active && (uintptr_t)camera==0x56f1b0u && (uintptr_t)viewport==0x54d490u &&
+           fps_fixed_sample(&s) && fps_fixed_same(&s,&fps_fixed_prev) && s.logic.frame==fps_fixed_prev.logic.frame){
+            if(fps_interp_read_camera(&fps_interp_camera_before)){
+                fps_interp_active=1;fps_interp_history=1;fps_interp_frame=s.logic.frame;fps_interp_phase=fps_fixed_clock.credit;
+                ++fps_interp_stats.frames;
+                fps_interp_sample(&fps_interp_camera,&fps_interp_stats.camera,s.camera,s.logic.frame,fps_interp_phase,1u,&fps_interp_camera_before);
+            }else ++fps_interp_stats.read_fail;
+        }else ++fps_interp_stats.context_refused;
+    }
+    fps_interp_camera_original(camera,viewport,page);
+}
+static void __cdecl fps_interp_body_hook(void *actor,int flags){
+    FPSInterpHistory *h;
+    FPSInterpPose before,after;
+    FPSInterpCounts *s=NULL;
+    if(fps_interp_active && GetCurrentThreadId()==fps_timing_thread && actor){
+        ++fps_interp_stats.body_calls;
+        if((uintptr_t)actor==fps_fixed_prev.player){++fps_interp_stats.player_calls;s=&fps_interp_stats.player;}
+        else s=&fps_interp_stats.actors;
+        if(!fps_interp_read_body((uintptr_t)actor,&before)){++fps_interp_stats.read_fail;s=NULL;}
+        else{
+            h=fps_interp_slot((uint32_t)(uintptr_t)actor,fps_interp_frame);
+            if(h)fps_interp_sample(h,s,(uint32_t)(uintptr_t)actor,fps_interp_frame,fps_interp_phase,4096u,&before);
+            else ++fps_interp_stats.overflow;
+        }
+    }
+    fps_interp_body_original(actor,flags);
+    if(s){
+        if(fps_interp_active && fps_interp_read_body((uintptr_t)actor,&after) && before.vtable==after.vtable && before.model==after.model)
+            fps_interp_compare(s,&before,&after);
+        else ++fps_interp_stats.read_fail;
+    }
+}
+static void fps_interp_report_one(const char *scope,const FPSInterpCounts *w){
+    char line[768];
+    snprintf(line,sizeof(line),"FPS-INTERP: epoch=%u scope=%s samples=%u seed=%u pairs=%u repeat=%u drift=%u gap=%u identity=%u pos_move=%u rot_move=%u anim_move=%u large_jump=%u invalid_basis=%u phase0=%u phase1=%u mid_pos=%u mid_rot=%u render_pos_write=%u render_rot_write=%u render_anim_write=%u max_world_delta=%lu",
+        fps_logic_epoch,scope,w->samples,w->seed,w->pairs,w->repeat,w->drift,w->gap,w->identity,
+        w->pos_move,w->rot_move,w->anim_move,w->large_jump,w->invalid_basis,w->phase0,w->phase1,w->mid_pos,w->mid_rot,
+        w->render_pos_write,w->render_rot_write,w->render_anim_write,(unsigned long)w->max_world_delta);
+    fps_timing_log(line);
+}
+static void fps_interp_report(void){
+    char line[256];
+    if(!fps_interp_installed)return;
+    snprintf(line,sizeof(line),"FPS-INTERP-WINDOW: epoch=%u frames=%u body_calls=%u player_calls=%u read_fail=%u overflow=%u context_refused=%u; shadow only, no native transform writes",
+        fps_logic_epoch,fps_interp_stats.frames,fps_interp_stats.body_calls,fps_interp_stats.player_calls,
+        fps_interp_stats.read_fail,fps_interp_stats.overflow,fps_interp_stats.context_refused);
+    fps_timing_log(line);
+    fps_interp_report_one("camera",&fps_interp_stats.camera);
+    fps_interp_report_one("player",&fps_interp_stats.player);
+    fps_interp_report_one("other_bodies",&fps_interp_stats.actors);
+    memset(&fps_interp_stats,0,sizeof(fps_interp_stats));
+}
+static int fps_interp_install(void){
+    static const uintptr_t sites[2]={0x455633u,0x473debu},entries[2]={0x472dc0u,0x474c10u};
+    static const BYTE ctx[2][32]={
+        {0x56,0x00,0x8b,0x51,0x70,0x52,0x68,0x90,0xd4,0x54,0x00,0x68,0xb0,0xf1,0x56,0x00,0xe8,0x88,0xd7,0x01,0x00,0xa1,0x74,0xd3,0x54,0x00,0x83,0xc4,0x0c,0x85,0xc0,0x74},
+        {0x61,0x00,0x66,0x8b,0x96,0x02,0x01,0x00,0x00,0x66,0x89,0x15,0x98,0x4f,0x61,0x00,0xe8,0x20,0x0e,0x00,0x00,0x66,0x8b,0x44,0x24,0x14,0x83,0xc4,0x08,0x66,0x89,0x3d}};
+    static const BYTE entry[2][32]={
+        {0xa1,0xa4,0xcf,0x65,0x00,0x81,0xec,0xc0,0x00,0x00,0x00,0xa3,0x88,0x0f,0x66,0x00,0x8b,0x0d,0xa8,0x4c,0x6b,0x00,0x3b,0xc1,0x89,0x0d,0xa4,0xcf,0x65,0x00,0x74,0x06},
+        {0x81,0xec,0xd4,0x04,0x00,0x00,0x53,0x55,0x8b,0xac,0x24,0xe0,0x04,0x00,0x00,0xa1,0x28,0x00,0x55,0x00,0x56,0x57,0xdb,0x45,0x08,0x8b,0x3d,0x38,0x90,0x6a,0x00,0x33}};
+    static const BYTE camera_copy[32]={0x56,0x8b,0xf1,0x68,0xe4,0xf1,0x56,0x00,0x8b,0x46,0x08,0x8b,0x4e,0x0c,0x8b,0x56,0x10,0xc1,0xf8,0x0c,0xa3,0xb4,0xf1,0x56,0x00,0x8d,0x86,0x14,0x02,0x00,0x00,0xc1};
+    static const BYTE body_copy[32]={0x56,0x8b,0x74,0x24,0x08,0xf6,0x86,0x2c,0x01,0x00,0x00,0x01,0x75,0x13,0x8d,0x86,0x64,0x01,0x00,0x00,0x8d,0x4e,0x14,0x50,0x51,0xe8,0xc2,0x87,0xff,0xff,0x83,0xc4};
+    uintptr_t hooks[2]={(uintptr_t)fps_interp_camera_hook,(uintptr_t)fps_interp_body_hook};
+    uintptr_t pages[2];DWORD protection[2],ignored;
+    BYTE patches[2][5];SYSTEM_INFO si;unsigned i,opened=0;int ok=0;
+    if(fps_interp_attempted)return fps_interp_installed;
+    fps_interp_attempted=1;GetSystemInfo(&si);
+    if(si.dwPageSize<5u || !fps_timing_sig(0x416a20u,camera_copy,sizeof(camera_copy)) || !fps_timing_sig(0x475f50u,body_copy,sizeof(body_copy)))goto done;
+    for(i=0;i<2u;++i){
+        uint32_t rel=(uint32_t)(hooks[i]-(sites[i]+5u));
+        pages[i]=sites[i]-sites[i]%si.dwPageSize;
+        if(sites[i]-pages[i]>si.dwPageSize-5u || !fps_timing_sig(sites[i]-16u,ctx[i],sizeof(ctx[i])) || !fps_timing_sig(entries[i],entry[i],sizeof(entry[i])))goto done;
+        patches[i][0]=0xe8;memcpy(patches[i]+1,&rel,4);
+    }
+    /* These two native sites are far apart on ordinary Win32 pages. */
+    if(pages[0]==pages[1])goto done;
+    for(i=0;i<2u;++i){if(!VirtualProtect((void*)pages[i],si.dwPageSize,PAGE_EXECUTE_READWRITE,&protection[i]))goto done;++opened;}
+    for(i=0;i<2u;++i)memcpy((void*)sites[i],patches[i],5);
+    ok=1;
+    for(i=0;i<2u;++i)if(!FlushInstructionCache(GetCurrentProcess(),(void*)sites[i],5))ok=0;
+    if(!ok)for(i=0;i<2u;++i){memcpy((void*)sites[i],ctx[i]+16,5);FlushInstructionCache(GetCurrentProcess(),(void*)sites[i],5);}
+done:
+    while(opened){--opened;if(!VirtualProtect((void*)pages[opened],si.dwPageSize,protection[opened],&ignored))fps_timing_log("FPS-INTERP: page protection restore warning");}
+    fps_interp_installed=ok;
+    fps_timing_log(ok?"FPS-INTERP: authenticated shadow camera/body snapshots installed; native transforms unchanged":"FPS-INTERP: probe preflight/install refused; fixed logic unchanged");
+    return ok;
+}
+
 static void fps_fixed_reset(void){
+    fps_interp_reset();
     if(fps_fixed_valid)fps_logic_reset();
     fps_fixed_valid=0;fps_fixed_clock.credit=0;fps_fixed_skip_camera=0;
 }
@@ -191,7 +484,7 @@ static void fps_fixed_report(void){
         w->queue_calls,w->queue_missing,w->queue_multiple,w->queue_before,w->queue_after,
         w->queue_read_fail,w->update_frame_bad,w->cam_run,w->cam_skip,w->cam_refused,
         w->missed_steps,fps_fixed_clock.credit);
-    fps_timing_log(line);if(fps_anim_installed)fps_anim_report();++fps_logic_windows;
+    fps_timing_log(line);if(fps_anim_installed)fps_anim_report();fps_interp_report();++fps_logic_windows;
 }
 /* Returns 1 iff the opportunity was handled by the fixed-logic trial.
  * The first opportunity or any discontinuity executes the complete
@@ -340,6 +633,7 @@ static void __cdecl fps_logic_render_hook(void){
     if(GetCurrentThreadId()==fps_timing_thread)fps_fixed_rendering=1;
     fps_logic_render_original();
     if(GetCurrentThreadId()==fps_timing_thread){
+        fps_interp_end();
         fps_fixed_rendering=0;fps_fixed_skip_camera=0;
     }
     if(watch)fps_logic_in_render=0;
@@ -520,7 +814,8 @@ static void fps_logic_onflip(int eligible){
     if(fps_logic_eligible && fps_obj_install()){
         int anim_ok=fps_anim_install();
         if(anim_ok && fps_timing_script_cap==60u && fps_timing_enabled)
-            fps_fixed_install_camera();
+            if(fps_fixed_install_camera())fps_interp_install();
     }
 }
 #endif
+
