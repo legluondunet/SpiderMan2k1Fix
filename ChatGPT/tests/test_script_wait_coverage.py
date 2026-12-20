@@ -73,3 +73,16 @@ def test_observation_model_totals():
     assert r['epochs'][0]['hypothetical_native_deficit_ticks'] == 4
     assert r['epochs'][0]['hypothetical_rounding_excess_ticks'] == 0
     assert r['epochs'][0]['modeled_excess_ticks'] is None
+
+
+def test_new_cap_modes():
+    for cap in (0, 21, 60, 120, 144, 240):
+        model = mod.wait_plan(5, cap)
+        fields = ' '.join(f'{k}={v}' for k,v in model.items())
+        rows = [r.replace('FPS-SCRIPT-OBSERVE','FPS-SCRIPT-CADENCE') + f' cap={cap} {fields}' for r in ROWS]
+        summary = SUMMARY.replace('adjusted=0 short_adjusted=0','adjusted=2 short_adjusted=0').replace(
+            'observed=2','observed=0').replace('mode=observe','mode=adjust')
+        limit = LIMIT.replace('30', str(cap))
+        report = mod.analyze([limit, HEADER, *rows, summary], 'adjust')
+        assert not report['errors'], report['errors']
+        assert mod.analyze([LIMIT.replace('30','59'), HEADER, *rows, summary], 'adjust')['errors']

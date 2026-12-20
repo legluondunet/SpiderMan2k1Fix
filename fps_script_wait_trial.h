@@ -13,7 +13,7 @@ static int fps_script_trial_collect;
 static long fps_script_trial_flip;
 
 /* Counts per contiguous eligible gameplay segment; no actor pointers
- * retained and no changes to the V50 adjustment predicates or math.
+ * retained. The V50 eligibility predicates are unchanged.
  * Observed and adjusted are mutually exclusive outcomes. */
 typedef struct FPSScriptCoverage {
     uint32_t resource;
@@ -141,7 +141,8 @@ static void fps_script_trial_adjust(void *obj){
     if(node_size>sizeof(raw) || !fps_timing_read(pair[0],raw,node_size) ||
        !spider_wait_single_node(raw,node_size,pair[0]&3u,trg[2],&command,&duration) ||
        ip!=pair[0]+command+4u || current!=duration ||
-       !spider_wait_trial_plan(duration,&plan)){if(fps_script_trial_collect)++fps_script_coverage.layout;return;}
+       !(fps_timing_script_trial?spider_wait_trial_plan_for_cap(duration,fps_timing_script_cap,&plan):
+         spider_wait_trial_plan(duration,&plan))){if(fps_script_trial_collect)++fps_script_coverage.layout;return;}
     field=actor+0x230u;
     /* Recheck the live resource and wait field; write exactly one
      * aligned DWORD in the native writable object, before its first
@@ -155,7 +156,8 @@ static void fps_script_trial_adjust(void *obj){
        mbi.RegionSize<4u || field-(uintptr_t)mbi.BaseAddress>mbi.RegionSize-4u){if(fps_script_trial_collect)++fps_script_coverage.recheck;return;}
     /* In control runs, use exactly the same authentication and
      * eligibility checks but never write the native wait. The model
-     * is the hypothetical 30Hz plan, not a measured wait duration. */
+     * is the hypothetical 30Hz plan. Actual adjustments use the cap
+     * model; neither is a measured wait duration. */
     if(!fps_timing_script_trial){
         if(!fps_script_trial_collect)return;
         ++fps_script_coverage.observed;
@@ -177,10 +179,10 @@ static void fps_script_trial_adjust(void *obj){
     if(duration<=4u)++fps_script_coverage.short_adjusted;
     if(fps_script_trial_reports<256u){
         ++fps_script_trial_reports;
-        snprintf(line,sizeof(line),"FPS-SCRIPT-CADENCE: id=%u flip_before=%ld node=%u original=%u adjusted=%u native_span=%u reference_span=%u trial_span=%u epoch=%u name=%s; experimental common terminal wait",
+        snprintf(line,sizeof(line),"FPS-SCRIPT-CADENCE: id=%u flip_before=%ld node=%u original=%u adjusted=%u native_span=%u reference_span=%u trial_span=%u epoch=%u name=%s cap=%u; modeled common terminal wait (phase zero)",
             fps_script_trial_reports,fps_script_trial_flip,node,duration,plan.adjusted,
             plan.native_span,plan.reference_span,plan.trial_span,
-            fps_script_coverage.epoch,fps_script_coverage.name);
+            fps_script_coverage.epoch,fps_script_coverage.name,fps_timing_script_cap);
         fps_timing_log(line);
         if(fps_script_trial_reports==256u)
             fps_timing_log("FPS-SCRIPT-CADENCE: report cap; trial remains enabled");

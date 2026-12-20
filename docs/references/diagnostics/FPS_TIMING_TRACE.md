@@ -43,6 +43,37 @@ With Log=1 and FPSTimingTrace=1, use F7 when the scene should release Spider-Man
 No actual save/load yet. Research in spidey-decomp trig.cpp/trig.h identifies candidate restart index 0x55804C, TRG resource 0x6B4668, node pointer table 0x6B466C, count 0x6B4670; type 8 restart nodes. Front_SaveGameState records a restart-point name, not a full scene snapshot. Trig_ExecuteRestart (candidate 0x4DEA20) repositions player and executes restart commands; never call it directly before verifying lifecycle and original retail code. F3 in foreground Catch Venom with existing trace enabled captures current candidate restart metadata, raw player position (candidate MechList +8), bounded type-8 inventory. F4 compares captured metadata against current native state after a regular retry; neither key restores or changes game state. No new INI options. All reads fail closed, no game calls, no writes, no external memory dump, no object addresses printed. Resource/table/player address equality is not proof of identity. Candidate addresses and node layout require field/retail validation. F7/F8 unchanged; use F3 near apartment before scripted scene, F7/F8 as before, optional F4 after normal retry. If a useful native restart point exists, inspect authenticated reload path before implementing shortcut; full persistent instant saves remain separate goal.
 
 
-## Built-in 30 FPS terminal-wait correction
+## Built-in terminal-wait correction above 20 FPS
 
-Following the paired V52 field validation and the maintainer's successful complete Catch Venom playthrough with Log=0, the previously opt-in correction is automatically enabled for configured FPSLimit=30. The exact native eligibility checks and validated wait model are unchanged. Other configured caps retain native wait behavior. The old ScriptWaitCadenceTrial setting is retired; existing INIs containing it are migrated by the normal backup/repair path, preserving valid settings. No diagnostic logging is required. Native Windows and cross-level non-regression remain to be tested. Historical V52 OFF/ON reports and research instructions describe the earlier experimental build, not a current public toggle.
+Following the paired V52 field validation and the maintainer's successful complete Catch Venom playthrough with Log=0, the previously opt-in correction became automatically enabled at FPSLimit=30. This exact validated model is preserved at 30 FPS. The native eligibility checks are unchanged. The later cap-aware normalization is automatically enabled for validated FPSLimit 21..240 and 0 (uncapped); caps 1..20 retain native wait behavior. The old ScriptWaitCadenceTrial setting is retired; existing INIs containing it are migrated by the normal backup/repair path, preserving valid settings. No diagnostic logging is required. Native Windows and cross-level non-regression remain to be tested. Historical V52 OFF/ON reports and research instructions describe the earlier experimental build, not a current public toggle.
+
+
+### Generalized cap model
+
+The native first body update consumes two ticks regardless of cap (0x460EE0).
+Subsequent class-203 wait updates consume the actual actor tick delta
+(+0x80, clamped to six by the engine), then native terminal dispatch, pulse
+and successor activation contribute the three observed update intervals.
+The earlier correction used a fixed two-tick update interval at 30 FPS:
+reference = 3*(3+ceil(max(D-2,0)/3)), adjusted = reference-4.
+
+For an integer cap C above 20, use the same reference but write
+adjusted = reference+2-floor(180/C). At regular cadence the minimum
+three-update handoff duration is floor(180/C) native ticks; the phase-aware
+model yields the reference or at most three ticks late. For 30 FPS this
+is byte-for-byte the former plan; for 60 FPS the adjustment is reference-1.
+At FPSLimit=0, use the conservative zero-handoff budget (reference+2)
+because there is no configured cadence. The engine still owns actual
+elapsed-tick subtraction and event delivery. Refuse values outside the
+native 16-bit range; no extra writes, per-actor pointer state, or new
+hooks. This is a cap-aware compensation, not a fully variable-FPS
+deadline scheduler: actual stalls or unusually clustered updates can
+change the native handoff time. The nominal log spans are not measured
+event times. No promise of overall playability at higher FPS.
+
+Test coverage: all literal durations at every integer cap 21..240 and
+uncapped, exact equivalence with the validated 30 FPS plan, representative
+phase residues and overflow/refusal bounds, and an independent discrete
+tick simulation. In-game verification still needed: full Catch Venom
+at 60 FPS, 30 FPS regression, optional 120 FPS and Log=0. The independent
+class-402 stationary timing fix is unchanged.

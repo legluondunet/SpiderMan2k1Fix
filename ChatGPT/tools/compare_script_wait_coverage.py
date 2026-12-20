@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare V52 terminal-wait diagnostics, not actual script completion times.
+"""Compare terminal-wait diagnostics, not actual script completion times.
 
 Usage: python compare_script_wait_coverage.py OFF.log ON.log
 Epochs are local to a run: report separately, never match epoch numbers
@@ -23,13 +23,24 @@ def wait_span(duration, step):
     return (3 + (max(0, duration - 2) + step - 1) // step) * step
 
 
-def wait_plan(duration):
+def span_at_cap(duration, cap):
+    # Phase-zero nominal span (uncapped is the zero-handoff lower bound).
+    ticks = max(0, duration - 2)
+    if cap == 0:
+        return ticks
+    updates = (ticks * cap + 59) // 60
+    return (updates + 3) * 60 // cap
+
+
+def wait_plan(duration, cap=30):
+    if cap != 0 and not 21 <= cap <= 240:
+        raise ValueError('unsupported adjusted cap')
     reference = wait_span(duration, 3)
-    adjusted = reference - 4
-    trial = wait_span(adjusted, 2)
-    if not 1 <= duration <= 65535 or not duration <= adjusted <= 65535 or trial - reference not in (0, 1):
+    adjusted = reference + 2 - (180 // cap if cap else 0)
+    trial = span_at_cap(adjusted, cap)
+    if not 1 <= duration <= 65535 or not duration <= adjusted <= 65535 or not 0 <= trial - reference <= 3:
         raise ValueError('duration refused by native model')
-    return dict(adjusted=adjusted, native_span=wait_span(duration, 2),
+    return dict(adjusted=adjusted, native_span=span_at_cap(duration, cap),
                 reference_span=reference, trial_span=trial)
 
 
@@ -75,7 +86,8 @@ def analyze(lines, mode):
                 row['name'] = f['name']
                 if not 1 <= row['original'] <= 65535 or row['node'] < 0:
                     raise ValueError('invalid detail values')
-                plan = wait_plan(row['original'])
+                row['cap'] = int(f.get('cap', '30')) if mode == 'adjust' else 30
+                plan = wait_plan(row['original'], row['cap'])
                 if mode == 'adjust':
                     row.update({k: int(f[k]) for k in ('adjusted', 'native_span', 'reference_span', 'trial_span')})
                     if any(row[k] != v for k, v in plan.items()):
@@ -88,8 +100,11 @@ def analyze(lines, mode):
         errors.append('requires exactly one V52 session')
     if ids != list(range(1, len(ids) + 1)) or len(ids) > 256:
         errors.append('missing, duplicate or out-of-order detail IDs')
-    if len(limits) != 1 or not limits <= ({30} if mode == 'adjust' else {20, 30}):
+    allowed = ({0} | set(range(21, 241))) if mode == 'adjust' else set(range(1, 21)) | {30}
+    if len(limits) != 1 or not limits <= allowed:
         errors.append('requires unambiguous supported FPS limiter target')
+    if mode == 'adjust' and any(r['cap'] not in limits for rows in details.values() for r in rows):
+        errors.append('detail cap disagrees with limiter target')
     if not summaries:
         errors.append('no coverage summaries')
     epochs = []
@@ -112,7 +127,7 @@ def analyze(lines, mode):
             nodes.append(dict(node=node, original=duration, count=len(flips),
                               activation_flips=flips,
                               activation_intervals_flips=[b-a for a,b in zip(flips, flips[1:])]))
-        model = [wait_plan(r['original']) for r in rows]
+        model = [wait_plan(r['original'], r['cap']) for r in rows]
         epochs.append(dict(epoch=epoch, summary=summary, detail_count=len(rows), nodes=nodes,
                            modeled_excess_ticks=sum(r.get('trial_span', 0)-r.get('reference_span', 0) for r in rows) if mode == 'adjust' else None,
                            hypothetical_native_deficit_ticks=sum(p['reference_span']-p['native_span'] for p in model),

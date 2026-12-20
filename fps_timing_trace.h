@@ -11,6 +11,7 @@
 #define FPS_TIMING_LIMIT 512u
 #define FPS_TIMING_INTERVAL 120u
 static int fps_timing_enabled,fps_timing_heading_trial,fps_timing_script_trial;
+static unsigned fps_timing_script_cap;
 static void (*fps_timing_log)(const char *);
 static DWORD fps_timing_thread;
 static unsigned fps_timing_reports;
@@ -28,8 +29,10 @@ static int fps_timing_sig(uintptr_t address,const BYTE *bytes,SIZE_T length) {
 }
 
 #include "savestate_timer_native.h"
+#include "effect_wait_policy.h"
 
-static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_trial,int script_trial,void (*logger)(const char *)) {
+/* Shared signature gate, independent of debug sampling or FPS policy. */
+static int fps_timing_native_supported(void) {
     static const BYTE level_copy[]={
         0x8d,0x0c,0x80,0x6a,0x09,0x68,0x5c,0x28,0x68,0x00,
         0x8b,0x14,0x8d,0x1c,0xa5,0x54,0x00,0x52,0xe8,0x67,0x07,0x09,0x00};
@@ -41,29 +44,36 @@ static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_tri
         0xa1,0xb0,0xcf,0x60,0x00,0x85,0xc0,0x75,0x0d,
         0x8b,0x15,0xa8,0x4c,0x6b,0x00,0x42,0x89,0x15,0xa8,0x4c,0x6b,0x00};
     static const BYTE body_time[]={0x56,0x8b,0xf1,0x66,0x8b,0x46,0x46,0xa8,0x04,0x74,0x27};
-    fps_timing_enabled=0;fps_timing_heading_trial=0;fps_timing_script_trial=0;
-    if((!enabled && !script_trial) || !logger)return;
     if(sizeof(void*)!=4 || (uintptr_t)GetModuleHandleA(NULL)!=0x400000u ||
        !fps_timing_sig(0x455e62u,level_copy,sizeof(level_copy)) ||
        !fps_timing_sig(0x4de770u,level_id,sizeof(level_id)) ||
        !fps_timing_sig(0x4dec2bu,resource_store,sizeof(resource_store)) ||
        !fps_timing_sig(0x4e5d2bu,timer,sizeof(timer)) ||
-       !fps_timing_sig(0x460ed0u,body_time,sizeof(body_time))){
+       !fps_timing_sig(0x460ed0u,body_time,sizeof(body_time)))return 0;
+    return 1;
+}
+
+static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_trial,unsigned fps_cap,void (*logger)(const char *)) {
+    int script_trial=spider_effect_wait_requested(fps_cap);
+    fps_timing_enabled=0;fps_timing_heading_trial=0;fps_timing_script_trial=0;
+    if((!enabled && !script_trial) || !logger)return;
+    if(!fps_timing_native_supported()){
         logger("FPS-TIMING: refused; original native signatures differ");
         return;
     }
     fps_timing_log=logger;fps_timing_enabled=enabled;
     fps_timing_script_trial=script_trial;
+    fps_timing_script_cap=fps_cap;
     fps_timing_heading_trial=enabled && heading_trial && !script_trial;
     if(!enabled){
-        logger("FPS-SCRIPT-CADENCE: built-in 30 FPS correction without timing diagnostics");
+        logger("FPS-SCRIPT-CADENCE: built-in >20 FPS/uncapped correction without timing diagnostics");
         return;
     }
     spider_state_timer_report_startup(timer_requested);
     logger(fps_timing_heading_trial?"FPS-HEADING-TRIAL: enabled for configured 30 FPS; guarded scene-local experiment":
                          "FPS-HEADING-TRIAL: disabled; native heading unchanged");
-    logger(script_trial?"FPS-SCRIPT-CADENCE: built-in 30 FPS terminal-wait normalization; heading workaround OFF":
-                        "FPS-SCRIPT-CADENCE: disabled; native waits unchanged; passive candidate observation when heading trial OFF");
+    logger(script_trial?"FPS-SCRIPT-CADENCE: built-in >20 FPS/uncapped terminal-wait normalization; heading workaround OFF":
+                        "FPS-SCRIPT-CADENCE: disabled; native terminal waits unchanged; passive candidate observation when heading trial OFF");
     logger("FPS-TIMING: level/timer sampling armed; no FPS changes; trace_version=52; F7 expected release / F8 control regained; F3/F4 detached allocation lifecycle and opcode15 observation; no live restore; optional heading trial separately reported");
 }
 
@@ -187,7 +197,7 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
        !fps_timing_read(0x60cfb0u,&now.gate2,sizeof(now.gate2))){
         fps_timing_enabled=0;fps_timing_script_trial=0;fps_script_trial_active=0;
         fps_obj_active=0;fps_venom_active=0;fps_player_active=0;
-        fps_timing_log("FPS-TIMING: read failed; diagnostics and wait correction disabled");
+        fps_timing_log("FPS-TIMING: read failed; diagnostics and scene-script correction disabled");
         return;
     }
     fps_timing_name(now.name,raw);
@@ -258,3 +268,4 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
     }
 }
 #endif
+
