@@ -69,6 +69,7 @@
 #include "pkr_audio_index.h"
 #include "pkr_audio_play_hook.h"
 #include "pkr_audio_loader.h"
+#include "audio_mix_trace.h"
 
 static const BYTE expected_sha256[32] = {
   0x0a,0x11,0xa4,0x9f,0x3f,0x63,0xd4,0xbb,
@@ -6083,6 +6084,8 @@ static DWORD initialize_body(LPVOID unused) {
   /* The supported executable is already SHA-verified and the logger is
    * enabled only with [Debug] Log=1. Read-only inventory, never DllMain. */
   if(debug_log_enabled)SpiderSystemDiagnostics_Log(log_line);
+  /* Temporary issue #202 diagnostic; never modifies native audio gains. */
+  if(debug_log_enabled)mix_trace_install(log_line);
   /* Passive profile setup only: independent DI8 discovery begins later,
    * on the game's real window and Flip thread, never under loader lock.
    * All original gameplay controls are preserved. */
