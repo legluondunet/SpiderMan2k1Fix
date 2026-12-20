@@ -87,6 +87,7 @@ static void fps_timing_name(char dest[9],const char raw[9]) {
 }
 
 #include "fps_object_timing_trace.h"
+#include "fps_bank_glass_wait.h"
 
 /* User-observed milestones, independent of automatic window reports.
  * High bit only; no key injection, key consumption hook or pad changes.
@@ -186,12 +187,14 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
        !fps_timing_read(0x5fae98u,&now.gate1,sizeof(now.gate1)) ||
        !fps_timing_read(0x60cfb0u,&now.gate2,sizeof(now.gate2))){
         fps_timing_enabled=0;fps_timing_script_trial=0;fps_script_trial_active=0;
-        fps_obj_active=0;fps_venom_active=0;fps_player_active=0;
+        fps_obj_active=0;fps_venom_active=0;fps_player_active=0;fps_bank_glass_active=0;
         fps_timing_log("FPS-TIMING: read failed; diagnostics and wait correction disabled");
         return;
     }
     fps_timing_name(now.name,raw);
     now.context=(menu?1u:0u)|(world?2u:0u)|(fmv?4u:0u)|(pause?8u:0u)|(foreground?16u:0u);
+    fps_bank_glass_onflip(flip,now.context==0x12u && now.resource &&
+        !now.gate1 && !now.gate2,now.resource);
     /* Functional-only path: preserve eligibility and the authenticated hook,
      * but skip the unrelated probes, keyboard markers and window reports. */
     if(!fps_timing_enabled || fps_timing_reports>=FPS_TIMING_LIMIT){
@@ -258,3 +261,4 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
     }
 }
 #endif
+
