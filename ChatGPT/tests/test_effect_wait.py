@@ -181,7 +181,8 @@ def test_runtime_scoped_and_functional_without_logging():
     assert "return fps_effect_wait_install(logger);" in source
     assert main.count("SpiderEffectWait_Init((unsigned)fps,log_line);") == 1
     assert main.index("if (fps<0 || fps>240)") < main.index("SpiderEffectWait_Init((unsigned)fps,log_line);") < main.index("SpiderFrameLimiter_Init(&g_frame_limiter,(unsigned)fps);")
-    assert 'GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30,log_line);' in main
+    assert main.index("number>=0 && number<=240") < main.index("SpiderFPSTiming_Init(") < main.index("SpiderEffectWait_Init((unsigned)fps,log_line);")
+    assert "int script_trial=spider_effect_wait_requested(fps_cap);" in timing
     assert "fps_timing_script_trial=script_trial;" in timing
     assert "fps_bank_glass" not in timing
     assert "VirtualProtect" not in stubs

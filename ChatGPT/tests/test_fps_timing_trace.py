@@ -13,7 +13,7 @@ def test_timing_trace_signature_gated_and_passive():
         assert forbidden not in h
     assert "fps_timing_reports>=FPS_TIMING_LIMIT" in h
     assert "fps_timing_thread!=GetCurrentThreadId()" in h
-    assert 'GetPrivateProfileIntA("Debug","FPSTimingTrace",0,escape_ini)==1' in m
+    assert 'GetPrivateProfileIntA("Debug","FPSTimingTrace",0,ini)==1' in m
     assert "if(fps_timing_enabled || fps_timing_script_trial)" in m
     assert m.index("SpiderFPSTiming_OnFlip(count,") < m.index("SpiderFrameLimiter_Wait(&g_frame_limiter);")
     assert "FPSTimingTrace=" not in (ROOT/"ChatGPT/tests/fixtures/SpiderMan2k1Fix.generated-example.ini").read_text()
@@ -183,7 +183,7 @@ def test_v12_explicit_timer_activation_and_ini_validation():
     core=(ROOT/"spiderman2k1fix.c").read_text()
     launcher=(ROOT/"installer/spiderman2k1fix_installer.c").read_text()
     assert '"FPSTimingTrace","SaveStateTimerGate"' in ini
-    assert 'GetPrivateProfileIntA("Debug","SaveStateTimerGate",0,escape_ini)==1' in core
+    assert 'GetPrivateProfileIntA("Debug","SaveStateTimerGate",0,ini)==1' in core
     assert "launcher opt-in=%d" in launcher
     report=native.split("static void spider_state_timer_report_startup(",1)[1]
     assert "if(ini_requested)spider_state_timer_requested=1;" in report
@@ -640,8 +640,8 @@ def test_v43_heading_experiment_is_opt_in_and_scene_local():
     assert "movement[1]==0u && movement[2]==81856u" in model
     assert "fps_heading_last_call+1u==fps_player_calls" in h
     assert "cam+0x23au" in h and "vt==0x53b4bcu" in h
-    assert 'GetPrivateProfileIntA("Debug","CatchVenomHeadingTrial",0,escape_ini)==1' in core
-    assert 'GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30' in core
+    assert 'GetPrivateProfileIntA("Debug","CatchVenomHeadingTrial",0,ini)==1' in core
+    assert 'GetPrivateProfileIntA("Debug","CatchVenomHeadingTrial",0,ini)==1 && fps==30' in core
     assert '"CatchVenomHeadingTrial"' in ini
     assert "CatchVenomHeadingTrial=" not in (ROOT/"ChatGPT/tests/fixtures/SpiderMan2k1Fix.generated-example.ini").read_text()
     for forbidden in ("WriteProcessMemory(", "SpiderFrameLimiter_", "Sleep("):
@@ -739,13 +739,17 @@ def test_v49_common_update_queue_and_render_census():
         assert forbidden not in h
 
 
-def test_builtin_30fps_common_wait_correction_disjoint_from_heading():
+def test_builtin_common_wait_correction_disjoint_from_heading():
     h=(ROOT/"fps_script_wait_trial.h").read_text()
     t=(ROOT/"fps_timing_trace.h").read_text()
     obj=(ROOT/"fps_object_timing_trace.h").read_text()
     m=(ROOT/"spiderman2k1fix.c").read_text()
     assert '"ScriptWaitCadenceTrial"' not in m
-    assert 'GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30,log_line);' in m
+    assert '(unsigned)fps,log_line);' in m
+    assert "int script_trial=spider_effect_wait_requested(fps_cap);" in t
+    assert "fps_timing_script_cap=fps_cap;" in t
+    assert m.index('number>=0 && number<=240') < m.index('SpiderFPSTiming_Init(') < m.index('SpiderFrameLimiter_Init(&g_frame_limiter,(unsigned)fps);')
+    assert "spider_wait_trial_plan_for_cap(duration,fps_timing_script_cap,&plan)" in h
     assert "fps_timing_heading_trial=enabled && heading_trial && !script_trial" in t
     assert "fps_script_trial_onflip(flip,now.context==0x12u" in t
     assert "site==2u && obj && !fps_obj_busy && fps_script_trial_active" in obj
@@ -798,7 +802,7 @@ def test_wait_trial_independent_of_logging_and_report_cap():
     t=(ROOT/"fps_timing_trace.h").read_text()
     h=(ROOT/"fps_script_wait_trial.h").read_text()
     o=(ROOT/"fps_object_timing_trace.h").read_text()
-    assert "debug_log_enabled && GetPrivateProfileIntA(\"Debug\",\"FPSTimingTrace\",0,escape_ini)==1" in m
+    assert "debug_log_enabled && GetPrivateProfileIntA(\"Debug\",\"FPSTimingTrace\",0,ini)==1" in m
     assert "if(fps_timing_enabled || fps_timing_script_trial)" in m
     assert "if((!fps_timing_enabled || fps_timing_reports>=FPS_TIMING_LIMIT) && !fps_timing_script_trial)return;" in t
     functional=t.split("/* Functional-only path:",1)[1].split("now.ms=GetTickCount()",1)[0]

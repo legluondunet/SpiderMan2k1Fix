@@ -6287,13 +6287,6 @@ static DWORD initialize_body(LPVOID unused) {
         SpiderDI8Retry_RequestEscapeBatchTrace(
           GetPrivateProfileIntA("Debug","EscapeBatchTrace",0,escape_ini)==1);
       }
-      /* Built-in terminal-wait correction at the supported 30 FPS target. */
-      SpiderFPSTiming_Init(
-          debug_log_enabled && GetPrivateProfileIntA("Debug","FPSTimingTrace",0,escape_ini)==1,
-          GetPrivateProfileIntA("Debug","SaveStateTimerGate",0,escape_ini)==1,
-          GetPrivateProfileIntA("Debug","CatchVenomHeadingTrial",0,escape_ini)==1 &&
-          GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30,
-          GetPrivateProfileIntA("Display","FPSLimit",30,escape_ini)==30,log_line);
       /* Functional recovery is independent of diagnostic logging. */
       SpiderDI8Retry_RequestEscapeEdgeRecovery(
         GetPrivateProfileIntA("Debug","ExperimentalEscapeEdgeRecovery",1,escape_ini)==1);
@@ -6404,6 +6397,13 @@ static DWORD initialize_body(LPVOID unused) {
           else log_line("INI-CHECK: invalid FPSLimit, using default 30");
         }
       }
+      /* Class-203 normalization uses the same validated FPSLimit as
+       * the limiter and class-402 correction. No diagnostic dependency. */
+      SpiderFPSTiming_Init(
+          debug_log_enabled && GetPrivateProfileIntA("Debug","FPSTimingTrace",0,ini)==1,
+          GetPrivateProfileIntA("Debug","SaveStateTimerGate",0,ini)==1,
+          GetPrivateProfileIntA("Debug","CatchVenomHeadingTrial",0,ini)==1 && fps==30,
+          (unsigned)fps,log_line);
       {
         char aspect[40];
         GetPrivateProfileStringA("Display","AspectRatio","Auto",aspect,sizeof(aspect),ini);
@@ -6468,7 +6468,7 @@ static DWORD initialize_body(LPVOID unused) {
       "COMIC-NATIVE-FIX: ExperimentalComicNativeAspect=1 (only native fullscreen comics, opt-in)" :
       "COMIC-NATIVE-FIX: ExperimentalComicNativeAspect=0 (native comic rendering unchanged)");
     /* Class-402 stationary waits use the native elapsed clock above 20 FPS
-     * (also when uncapped). Not coupled to the class-203 30 FPS trial. */
+     * (also when uncapped). Separate from the class-203 terminal-wait model. */
     SpiderEffectWait_Init((unsigned)fps,log_line);
     g_frame_limiter_ready=SpiderFrameLimiter_Init(&g_frame_limiter,(unsigned)fps);
     if (!g_frame_limiter_ready) log_line("FPS: ERROR: high-resolution timer initialization failed; limiter disabled");

@@ -30,12 +30,53 @@ static int spider_wait_trial_plan(uint32_t duration,SpiderScriptWaitTrial *out){
     *out=v;return 1;
 }
 
+/* For a regular cap, preserve the native first delta of two ticks and
+ * the three native handoff updates, but express their duration in the
+ * 60Hz tick domain. phase is the initial fractional tick in [0, cap).
+ * The zero cap represents the zero-frame-cost lower bound (uncapped),
+ * not a measurement of the actual achieved FPS. */
+static inline uint32_t spider_wait_span_cap(uint32_t duration,uint32_t cap,
+    uint32_t phase){
+    uint32_t ticks=duration>2u?duration-2u:0u;
+    uint32_t updates;
+    if(!cap)return ticks;
+    updates=ticks?(ticks*cap-phase+59u)/60u:0u;
+    return (phase+(updates+3u)*60u)/cap;
+}
+
+/* Same empirically validated 20Hz reference at every accepted faster
+ * cap. At regular cadence, the three handoff updates consume at least
+ * floor(180/cap) ticks, independent of fractional clock phase.
+ * Subtract that minimum rather than rounding up: the adjusted wait
+ * cannot finish early in the regular-cadence model. At 30 the result
+ * is exactly the validated V50/V52 plan. For uncapped execution do
+ * not predict future updates: budget zero handoff ticks, then let
+ * native ordering complete. Variable FPS/stalls may still add or
+ * subtract handoff time; the plan is not a measured deadline. */
+static inline int spider_wait_trial_plan_for_cap(uint32_t duration,
+    unsigned cap,SpiderScriptWaitTrial *out){
+    SpiderScriptWaitTrial v={0};
+    uint32_t handoff;
+    if(!out || !duration || duration>65535u ||
+       (cap!=0u && (cap<=20u || cap>240u)))return 0;
+    if(cap==30u)return spider_wait_trial_plan(duration,out);
+    handoff=cap?180u/cap:0u;
+    v.duration=duration;
+    v.reference_span=spider_wait_span(duration,3u);
+    v.adjusted=v.reference_span+2u-handoff;
+    if(v.adjusted>65535u || v.adjusted<duration)return 0;
+    v.native_span=spider_wait_span_cap(duration,cap,0u);
+    v.trial_span=spider_wait_span_cap(v.adjusted,cap,0u);
+    if(v.trial_span<v.reference_span || v.trial_span-v.reference_span>3u)return 0;
+    *out=v;return 1;
+}
+
 /* Offline refinement: error diffusion ONLY within a verified causal
  * sequence of terminal waits. Carry is the modeled accumulated
  * rounding excess in ticks (0 or 1), not measured clock drift.
  * Never share carry across unrelated actors, fan-out/fan-in,
  * level epochs or ambiguous/reentrant native dispatches.
- * V50 runtime still calls spider_wait_trial_plan(), not this helper.
+ * The runtime does not call this helper; it uses the cap-aware plan.
  * Leave outputs unchanged on refusal. */
 static inline int spider_wait_trial_balanced(uint32_t duration,
     unsigned *carry,SpiderScriptWaitTrial *out){

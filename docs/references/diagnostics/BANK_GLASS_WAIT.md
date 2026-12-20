@@ -64,8 +64,8 @@ The two patches install together during verified limiter setup, using
 the exact validated FPSLimit value, independent of Log and without
 per-update Win32 calls. Caps 1..20 retain the original instructions.
 The uncapped option is included because it can exceed 20 FPS. The
-existing class-203 Venom correction remains separate and restricted
-to 30 FPS. The default FPSLimit stays 30; higher caps are not a claim
+existing class-203 Venom correction remains separate and uses its own
+cap-aware model (the validated 30 FPS formula is preserved). The default FPSLimit stays 30; higher caps are not a claim
 of general game compatibility. These changes do not correct unrelated
 animation or script timing mechanisms.
 
