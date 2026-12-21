@@ -376,6 +376,82 @@ static void fps_interp_compare(FPSInterpCounts *s,const FPSInterpPose *before,co
  * temporarily substituting the audited fields keeps these reads coherent.
  * Native values are restored before the render hook returns. */
 static unsigned fps_interp_visible_armed,fps_interp_visible_disabled,fps_interp_camera_applied;
+/* Opt-in one-binary render benchmark: fixed 30 Hz simulation always stays
+ * active. Alternate balanced 120-opportunity blocks: no transform observer,
+ * shadow observer, visible interpolation, visible, shadow, no observer.
+ * Only change modes between complete render scopes; a gap discards partial
+ * statistics. Do not remove any live restoration/identity guards. */
+enum { FPS_INTERP_BENCH_OFF=0, FPS_INTERP_BENCH_SHADOW=1, FPS_INTERP_BENCH_LIVE=2 };
+typedef struct FPSInterpPerf {
+    uint64_t render,camera,body,restore;
+    unsigned frames,fail;
+} FPSInterpPerf;
+static FPSInterpPerf fps_interp_perf;
+static uint64_t fps_interp_bench_frequency;
+static unsigned fps_interp_bench_enabled,fps_interp_bench_block,fps_interp_bench_in_render;
+static unsigned fps_interp_bench_mode=FPS_INTERP_BENCH_LIVE;
+static const unsigned fps_interp_bench_order[]={0u,1u,2u,2u,1u,0u};
+static const char *fps_interp_bench_name(void){
+    return fps_interp_bench_mode==FPS_INTERP_BENCH_OFF?"off":
+        fps_interp_bench_mode==FPS_INTERP_BENCH_SHADOW?"shadow":"live";
+}
+static uint64_t fps_interp_perf_now(void){
+    LARGE_INTEGER t;
+    if(!QueryPerformanceCounter(&t)){++fps_interp_perf.fail;return 0;}
+    return (uint64_t)t.QuadPart;
+}
+static void fps_interp_perf_add(uint64_t *sum,uint64_t start){
+    uint64_t end=fps_interp_perf_now();
+    if(start && end>=start)*sum+=end-start;else ++fps_interp_perf.fail;
+}
+static double fps_interp_perf_us(uint64_t ticks){
+    return fps_interp_perf.frames && fps_interp_bench_frequency?
+        (double)ticks*1000000.0/((double)fps_interp_bench_frequency*fps_interp_perf.frames):0.0;
+}
+static void fps_interp_bench_init(void){
+    char mode[8];LARGE_INTEGER freq;
+    /* Read once: ordinary gameplay keeps the previous visible pilot. */
+    if(GetEnvironmentVariableA("SPIDERMAN2K1FIX_INTERP_BENCH",mode,sizeof(mode))!=1u || mode[0]!='1')return;
+    if(!fps_interp_visible_armed || !QueryPerformanceFrequency(&freq) || freq.QuadPart<=0){
+        fps_timing_log("FPS-INTERP-BENCH: unavailable (live preflight or QPC failed)");return;
+    }
+    fps_interp_bench_frequency=(uint64_t)freq.QuadPart;
+    fps_interp_bench_enabled=1;fps_interp_bench_mode=fps_interp_bench_order[0];
+    fps_timing_log("FPS-INTERP-BENCH: ACTIVE, 120-frame blocks off/shadow/live/live/shadow/off, fixed 30Hz logic; keep camera and player still");
+}
+static void fps_interp_bench_report(void){
+    char line[512];
+    const FPSLogicWindow *w=&fps_logic_stats;
+    unsigned valid=fps_interp_perf.frames==w->render_calls &&
+        w->render_calls==w->opportunities && !fps_interp_perf.fail &&
+        !fps_interp_visible_disabled && !fps_interp_camera_applied &&
+        !fps_interp_stats.read_fail && !fps_interp_stats.overflow &&
+        (fps_interp_bench_mode==FPS_INTERP_BENCH_OFF || fps_interp_stats.frames==w->render_calls) &&
+        (fps_interp_bench_mode!=FPS_INTERP_BENCH_LIVE || fps_interp_stats.live_camera>0);
+    if(!fps_interp_bench_enabled)return;
+    snprintf(line,sizeof(line),"FPS-INTERP-BENCH-WINDOW: epoch=%u block=%u mode=%s valid=%u frames=%u ticks=%u fps=%.3f render_us_per_frame=%.3f camera_hook_us=%.3f body_hook_us=%.3f camera_restore_us=%.3f body_calls=%u applied_camera=%u applied_bodies=%u qpc_fail=%u",
+        fps_logic_epoch,fps_interp_bench_block,fps_interp_bench_name(),valid,
+        fps_interp_perf.frames,w->ticks,w->ticks?60.0*w->render_calls/w->ticks:0.0,
+        fps_interp_perf_us(fps_interp_perf.render),fps_interp_perf_us(fps_interp_perf.camera),
+        fps_interp_perf_us(fps_interp_perf.body),fps_interp_perf_us(fps_interp_perf.restore),
+        fps_interp_stats.body_calls,fps_interp_stats.live_camera,fps_interp_stats.live_body,fps_interp_perf.fail);
+    fps_timing_log(line);
+    memset(&fps_interp_perf,0,sizeof(fps_interp_perf));
+}
+static void fps_interp_bench_next(void){
+    unsigned next;
+    if(!fps_interp_bench_enabled || fps_interp_camera_applied || fps_interp_active)return;
+    ++fps_interp_bench_block;
+    next=fps_interp_bench_order[fps_interp_bench_block%(sizeof(fps_interp_bench_order)/sizeof(fps_interp_bench_order[0]))];
+    /* Do not reuse stale samples across OFF blocks. Shadow<->live
+     * histories already contain native, restored transforms. */
+    if(next!=fps_interp_bench_mode && (next==FPS_INTERP_BENCH_OFF || fps_interp_bench_mode==FPS_INTERP_BENCH_OFF)){
+        fps_interp_history=0;
+        memset(&fps_interp_camera,0,sizeof(fps_interp_camera));
+        memset(fps_interp_actors,0,sizeof(fps_interp_actors));
+    }
+    fps_interp_bench_mode=next;
+}
 static FPSInterpPose fps_interp_camera_candidate;
 static uint32_t fps_interp_translation_delta[3];
 static int32_t fps_interp_projection_scale[2];
@@ -497,6 +573,7 @@ static void fps_interp_restore_body(void *actor,const FPSInterpPose *native,cons
 
 static void fps_interp_reset(void){
     fps_interp_active=0;
+    if(fps_interp_bench_enabled)memset(&fps_interp_perf,0,sizeof(fps_interp_perf));
     if(fps_interp_camera_applied)fps_interp_disable("FPS-INTERP-LIVE: epoch reset inside render; disabling trial");
     if(!fps_interp_history)return;
     fps_interp_history=0;memset(&fps_interp_camera,0,sizeof(fps_interp_camera));
@@ -512,6 +589,10 @@ static void fps_interp_end(void){
 }
 static void __cdecl fps_interp_camera_hook(void *camera,void *viewport,void *page){
     FPSFixedSample s={0};
+    uint64_t probe=0;
+    int profile=fps_interp_bench_in_render && GetCurrentThreadId()==fps_timing_thread;
+    if(fps_interp_bench_mode==FPS_INTERP_BENCH_OFF){fps_interp_camera_original(camera,viewport,page);return;}
+    if(profile)probe=fps_interp_perf_now();
     if(GetCurrentThreadId()==fps_timing_thread && fps_fixed_rendering && fps_fixed_valid && fps_logic_in_render && fps_logic_watch()){
         if(!fps_interp_active && (uintptr_t)camera==0x56f1b0u && (uintptr_t)viewport==0x54d490u &&
            fps_fixed_sample(&s) && fps_fixed_same(&s,&fps_fixed_prev) && s.logic.frame==fps_fixed_prev.logic.frame){
@@ -519,7 +600,7 @@ static void __cdecl fps_interp_camera_hook(void *camera,void *viewport,void *pag
                 fps_interp_active=1;fps_interp_history=1;fps_interp_frame=s.logic.frame;fps_interp_phase=fps_fixed_clock.credit;
                 ++fps_interp_stats.frames;
                 fps_interp_sample(&fps_interp_camera,&fps_interp_stats.camera,s.camera,s.logic.frame,fps_interp_phase,1u,&fps_interp_camera_before);
-                if(fps_interp_visible_armed && !fps_interp_visible_disabled){
+                if(fps_interp_bench_mode==FPS_INTERP_BENCH_LIVE && fps_interp_visible_armed && !fps_interp_visible_disabled){
                     FPSInterpPose camera_draw,player_native,player_draw;
                     if(fps_interp_peek(&fps_interp_camera,s.camera,s.logic.frame,fps_interp_phase,1u,&fps_interp_camera_before,&camera_draw) &&
                        fps_interp_read_body(s.player,&player_native) && player_native.vtable==0x53c464u &&
@@ -532,14 +613,21 @@ static void __cdecl fps_interp_camera_hook(void *camera,void *viewport,void *pag
             }else ++fps_interp_stats.read_fail;
         }else ++fps_interp_stats.context_refused;
     }
+    if(profile)fps_interp_perf_add(&fps_interp_perf.camera,probe);
     fps_interp_camera_original(camera,viewport,page);
+    if(profile)probe=fps_interp_perf_now();
     if(fps_interp_camera_applied && GetCurrentThreadId()==fps_timing_thread)fps_interp_after_setup();
+    if(profile)fps_interp_perf_add(&fps_interp_perf.camera,probe);
 }
 static void __cdecl fps_interp_body_hook(void *actor,int flags){
     FPSInterpHistory *h;
     FPSInterpPose before,after,draw;
     FPSInterpCounts *s=NULL;
     int applied=0;
+    uint64_t probe=0;
+    int profile=fps_interp_bench_in_render && GetCurrentThreadId()==fps_timing_thread;
+    if(fps_interp_bench_mode==FPS_INTERP_BENCH_OFF){fps_interp_body_original(actor,flags);return;}
+    if(profile)probe=fps_interp_perf_now();
     if(fps_interp_active && GetCurrentThreadId()==fps_timing_thread && actor){
         ++fps_interp_stats.body_calls;
         if((uintptr_t)actor==fps_fixed_prev.player){++fps_interp_stats.player_calls;s=&fps_interp_stats.player;}
@@ -558,13 +646,16 @@ static void __cdecl fps_interp_body_hook(void *actor,int flags){
             }else ++fps_interp_stats.overflow;
         }
     }
+    if(profile)fps_interp_perf_add(&fps_interp_perf.body,probe);
     fps_interp_body_original(actor,flags);
+    if(profile)probe=fps_interp_perf_now();
     if(applied)fps_interp_restore_body(actor,&before,&draw,s);
     else if(s){
         if(fps_interp_active && fps_interp_read_body((uintptr_t)actor,&after) && before.vtable==after.vtable && before.model==after.model)
             fps_interp_compare(s,&before,&after);
         else ++fps_interp_stats.read_fail;
     }
+    if(profile)fps_interp_perf_add(&fps_interp_perf.body,probe);
 }
 static void fps_interp_report_one(const char *scope,const FPSInterpCounts *w){
     char line[768];
@@ -656,6 +747,7 @@ done:
             fps_interp_visible_armed=derive_ok&&translate_ok&&relative_ok;
         }
         fps_timing_log(fps_interp_visible_armed?"FPS-INTERP-LIVE: derived camera/relative-body paths verified; visible pilot armed":"FPS-INTERP-LIVE: extra preflight refused; shadow only");
+        fps_interp_bench_init();
     }
     fps_timing_log(ok?"FPS-INTERP: authenticated camera/body snapshots installed; guarded render-only scopes":"FPS-INTERP: probe preflight/install refused; fixed logic unchanged");
     return ok;
@@ -674,7 +766,8 @@ static void fps_fixed_report(void){
         w->queue_calls,w->queue_missing,w->queue_multiple,w->queue_before,w->queue_after,
         w->queue_read_fail,w->update_frame_bad,w->cam_run,w->cam_skip,w->cam_refused,
         w->missed_steps,fps_fixed_clock.credit);
-    fps_timing_log(line);if(fps_anim_installed)fps_anim_report();fps_interp_report();++fps_logic_windows;
+    fps_timing_log(line);if(fps_anim_installed)fps_anim_report();
+    fps_interp_bench_report();fps_interp_report();fps_interp_bench_next();++fps_logic_windows;
 }
 /* Returns 1 iff the opportunity was handled by the fixed-logic trial.
  * The first opportunity or any discontinuity executes the complete
@@ -814,6 +907,8 @@ static void __cdecl fps_logic_queue_hook(void){
 }
 static void __cdecl fps_logic_render_hook(void){
     int watch=fps_logic_pending_render && fps_logic_watch() && !fps_logic_in_render;
+    int profile=watch && fps_fixed_valid && fps_interp_bench_enabled;
+    uint64_t start=0,restore=0;
     if(watch){
         ++fps_logic_stats.render_calls;fps_logic_pending_render=0;
         fps_logic_in_render=1;
@@ -821,10 +916,17 @@ static void __cdecl fps_logic_render_hook(void){
     /* Always draw each frame. Gate ONLY the known camera actor list
      * dispatch within render, never the entire render routine. */
     if(GetCurrentThreadId()==fps_timing_thread)fps_fixed_rendering=1;
+    if(profile){fps_interp_bench_in_render=1;start=fps_interp_perf_now();}
     fps_logic_render_original();
     if(GetCurrentThreadId()==fps_timing_thread){
+        if(profile)restore=fps_interp_perf_now();
         fps_interp_end();
+        if(profile)fps_interp_perf_add(&fps_interp_perf.restore,restore);
         fps_fixed_rendering=0;fps_fixed_skip_camera=0;
+    }
+    if(profile){
+        fps_interp_perf_add(&fps_interp_perf.render,start);
+        ++fps_interp_perf.frames;fps_interp_bench_in_render=0;
     }
     if(watch)fps_logic_in_render=0;
 }
