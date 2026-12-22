@@ -55,6 +55,7 @@
 #include "sdl3_gameplay_plan_probe.h"
 #include "sdl3_gameplay_live.h"
 #include "sdl3_universal_gameplay.h"
+#include "gamepad_hint_native.h"
 #include "pause_any_key.h"
 #include "pause_surface.h"
 #include "focus_media_pause.h"
@@ -6292,6 +6293,7 @@ static DWORD initialize_body(LPVOID unused) {
   if(debug_log_enabled)SpiderSystemDiagnostics_Log(log_line);
   /* Native controller text entry is functional with logging disabled. */
   native_text_trace_install(log_line);
+  spider_gamepad_hint_install(log_line);
   /* Passive profile setup only: independent DI8 discovery begins later,
    * on the game's real window and Flip thread, never under loader lock.
    * All original gameplay controls are preserved. */

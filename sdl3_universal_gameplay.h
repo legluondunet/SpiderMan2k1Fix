@@ -1,6 +1,7 @@
 #ifndef SPIDERMAN2K1FIX_SDL3_UNIVERSAL_GAMEPLAY_H
 #define SPIDERMAN2K1FIX_SDL3_UNIVERSAL_GAMEPLAY_H
 #include <windows.h>
+#include <stdint.h>
 void SpiderSDL3Universal_Init(const char *ini,void (*logger)(const char *));
 /* Requested opt-in: legacy DS4/Xbox keyboard bridges must not double
  * inject while this alternate generic SDL3 input architecture is active. */
@@ -8,6 +9,8 @@ int SpiderSDL3Universal_Enabled(void);
 /* True while the game-owned native joystick pointer is safely suspended,
  * so native reconnection cannot race against its temporary NULL slot. */
 int SpiderSDL3Universal_SuppressesNative(void);
+/* Display-only: authenticated active gamepad owner, not a passive pad. */
+int SpiderSDL3Universal_HintLabels(unsigned labels[4],uint16_t *vendor);
 /* Before UI/focus pause, releases held synthetic keys on any lost focus. */
 void SpiderSDL3Universal_BeforeUI(HWND hwnd);
 /* The X11 host observer can see Firefox/other Linux windows while Wine
