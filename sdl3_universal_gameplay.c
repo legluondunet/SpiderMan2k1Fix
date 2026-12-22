@@ -502,6 +502,14 @@ void SpiderSDL3Universal_Init(const char *ini,void (*logger)(const char *)) {
 }
 int SpiderSDL3Universal_Enabled(void) {return requested;}
 int SpiderSDL3Universal_SuppressesNative(void) {return requested && suspended;}
+int SpiderSDL3Universal_HintLabels(unsigned labels[4],uint16_t *vendor) {
+  uint32_t instance=0;
+  if(!labels || !vendor || !requested || !active || !suspended ||
+     native_host_focus_blocked || !game_thread || game_thread!=GetCurrentThreadId() ||
+     !selected_id)return 0;
+  return SpiderSDL3Probe_SelectedGuideLabels(labels,vendor,&instance) &&
+         instance==selected_id;
+}
 void SpiderSDL3Universal_BeforeModal(HWND game_hwnd) {
   if(!requested || !game_thread ||
      game_thread!=GetCurrentThreadId())return;
