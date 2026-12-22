@@ -27,6 +27,7 @@
 #include "native_pause_43_policy.h"
 #include "native_pause_source_policy.h"
 #include "frame_limiter.h"
+#include "fps_pacing_trace.h"
 #include "display_plan.h"
 #include "menu_scale.h"
 #include "comic_native.h"
@@ -140,6 +141,10 @@ static BOOL CALLBACK game_log_prepare_session(
 static void log_line(const char *s) {
   FILE *f;
   if(!debug_log_enabled)return;
+  /* Optional comparison of high-volume diagnostic disk I/O. Preserve warnings,
+   * counters and other traces; no draw or interpolation decision changes. */
+  if(spider_pacing.quiet && (!strncmp(s,"WORLD-DEPTH: DRAW ",18) ||
+                            !strncmp(s,"FPS-WORLD-POSE:",15)))return;
   if(!InitOnceExecuteOnce(&game_log_session_once,
                           game_log_prepare_session,NULL,NULL))return;
   f=fopen(game_log_session_path,"a");
@@ -5527,8 +5532,21 @@ static void pause_at_flip_if_background(void) {
   SpiderAltLatch_OnPauseReturn(hwnd);
   InterlockedExchange(&pause_in_progress,0);
 }
+/* Eligibility mirrors the foreground 3D profile, with native pause guards. */
+static int pacing_gameplay(LONG count) {
+  return InterlockedCompareExchange(&menu_upscale_active,0,0)==0 &&
+      InterlockedCompareExchange(&fov_game_height,0,0)>0 &&
+      !(*(const volatile DWORD *)(uintptr_t)0x006151F8u) &&
+      !(*(const volatile DWORD *)(uintptr_t)0x00682950u) &&
+      !native_pause43_visible_near_flip(count) &&
+      !native_pause_source_visible_near_flip(count) &&
+      !InterlockedCompareExchange(&pause_latched,0,0) &&
+      !InterlockedCompareExchange(&pause_in_progress,0,0) &&
+      game_hwnd && GetForegroundWindow()==game_hwnd;
+}
 static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD flags) {
   HRESULT hr; LONG count=InterlockedIncrement(&flip_count);
+  SpiderPacingFrame pacing=spider_pacing_begin(count,spider_pacing.enabled && pacing_gameplay(count));
   if(render_perf_enabled)
     render_perf_on_flip(count,
       InterlockedCompareExchange(&menu_upscale_active,0,0)==0 &&
@@ -5663,7 +5681,9 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
        native_pause43_visible_near_flip(count) ||
        native_pause_source_visible_near_flip(count)),
       game_hwnd && GetForegroundWindow()==game_hwnd);
+  spider_pacing_mark(&pacing,&pacing.wait_in);
   if (g_frame_limiter_ready) SpiderFrameLimiter_Wait(&g_frame_limiter);
+  spider_pacing_mark(&pacing,&pacing.wait_out);
   /* Deliberately NO 1px pixel cover-up. The yellow seam remains visible if
    * rasterization is incorrect. Keep only genuine unused 4:3 letterbox/pillarbox
    * margins black. These fills do not touch the game presentation rectangle. */
@@ -5737,12 +5757,14 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
           SpiderF9Toast_CompositeFrame(borderless_back,game_hwnd,desktop_w,desktop_h);
         if(composite)present_source=composite;
       }
+      spider_pacing_mark(&pacing,&pacing.submit);
       hr=original_blt(self,&rc,present_source,NULL,DDBLT_WAIT,NULL);
       if(FAILED(hr) && present_source!=borderless_back) {
         /* A lost/unsupported staging surface must not blank gameplay. */
         SpiderF9Toast_ResetPresentation();
         hr=original_blt(self,&rc,borderless_back,NULL,DDBLT_WAIT,NULL);
       }
+      spider_pacing_mark(&pacing,&pacing.complete);
       if(FAILED(hr)) {
         LONG failures=InterlockedIncrement(&borderless_present_failed);
         if(failures<=12) {
@@ -5832,6 +5854,7 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
   if(debug_log_enabled && count<=24) {
     char line[100]; snprintf(line,sizeof(line),"DDRAW: Surface7::Flip result=0x%08lX",(unsigned long)hr); log_line(line);
   }
+  spider_pacing_finish(&pacing,pacing.entry && pacing_gameplay(count),SUCCEEDED(hr));
   return hr;
 }
 static void instrument_surface(IDirectDrawSurface7 *surface) {
@@ -6471,6 +6494,7 @@ static DWORD initialize_body(LPVOID unused) {
      * (also when uncapped). Separate from the class-203 terminal-wait model. */
     SpiderEffectWait_Init((unsigned)fps,log_line);
     g_frame_limiter_ready=SpiderFrameLimiter_Init(&g_frame_limiter,(unsigned)fps);
+    spider_pacing_init(debug_log_enabled,(unsigned)fps,log_line);
     if (!g_frame_limiter_ready) log_line("FPS: ERROR: high-resolution timer initialization failed; limiter disabled");
     else {
       snprintf(line,sizeof(line),"FPS: DirectDraw Flip limiter target=%d FPS (0=disabled)",fps);
