@@ -1,6 +1,7 @@
 #ifndef SPIDER_FPS_LOGIC_LOOP_TRACE_H
 #define SPIDER_FPS_LOGIC_LOOP_TRACE_H
 #include <math.h>
+#include "fps_aim_reticle_interp.h"
 /* Diagnostic boundaries plus a branch-only 60 FPS simulation trial.
  * The trial requires existing opt-in FPSTimingTrace and a 60 FPS cap.
  * Native timing counters are never overwritten; temporary render transforms are restored.
@@ -610,6 +611,69 @@ static int fps_interp_relative_candidate(const FPSInterpHistory *h,const FPSInte
     }
     *draw=result;return 1;
 }
+
+/* Native aiming point is in 20.12 world units at player+0xDC0. The aim
+ * renderer shifts it by 12 at its single projection call, subtracts camera
+ * position and uses the scaled camera basis. Interpolate ONLY that private
+ * stack vector, never the player's actual targeting state. */
+static FPSAimHistory fps_aim_history;
+static unsigned fps_aim_installed,fps_aim_logged[2];
+typedef int32_t *(__cdecl *FPSAimShiftCall)(int32_t *,const int32_t *,const int32_t *);
+static FPSAimShiftCall const fps_aim_shift_original=(FPSAimShiftCall)(uintptr_t)0x4e7840u;
+static void fps_aim_snapshot(uint32_t player,uint32_t frame){
+    int32_t point[3];BYTE active;
+    if(!fps_aim_installed)return;
+    if(!player || !fps_timing_read((uintptr_t)player+0xde4u,&active,1) || !active ||
+       !fps_timing_read((uintptr_t)player+0xdc0u,point,sizeof(point))){
+        fps_aim_sample(&fps_aim_history,0,frame,NULL);return;
+    }
+    fps_aim_sample(&fps_aim_history,player,frame,point);
+}
+static int32_t *__cdecl fps_aim_shift_hook(int32_t *out,const int32_t *point,const int32_t *shift){
+    int32_t *result=fps_aim_shift_original(out,point,shift);
+    int32_t draw[3];double inv[9];char line[256];
+    const FPSInterpPose *a=&fps_interp_camera.previous,*b=&fps_interp_camera_before,*c=&fps_interp_camera_candidate;
+    if(GetCurrentThreadId()!=fps_timing_thread || !fps_interp_active || !fps_interp_camera_applied ||
+       fps_interp_visible_disabled || !fps_interp_pair_ready || fps_interp_phase>1u ||
+       !fps_aim_history.valid || !fps_aim_history.adjacent ||
+       fps_aim_history.owner!=fps_fixed_prev.player || fps_aim_history.frame!=fps_interp_frame ||
+       !fps_interp_camera.adjacent || fps_interp_camera.frame!=fps_interp_frame ||
+       (uintptr_t)point!=(uintptr_t)fps_fixed_prev.player+0xdc0u || !out || !shift || *shift!=12 ||
+       result!=out || memcmp(out,fps_aim_history.current,sizeof(draw)) ||
+       !fps_interp_camera_inv_transpose(c->basis,inv) ||
+       !fps_aim_render_point(&fps_aim_history,fps_interp_phase,a->pos,a->basis,b->pos,b->basis,c->pos,inv,draw))
+        return result;
+    if(fps_aim_logged[fps_interp_phase]<8u){
+        ++fps_aim_logged[fps_interp_phase];
+        snprintf(line,sizeof(line),"FPS-AIM: synchronized frame=%lu phase=%u native=%ld,%ld,%ld draw=%ld,%ld,%ld (visual only)",
+            (unsigned long)fps_interp_frame,fps_interp_phase,(long)out[0],(long)out[1],(long)out[2],
+            (long)draw[0],(long)draw[1],(long)draw[2]);fps_timing_log(line);
+    }
+    memcpy(out,draw,sizeof(draw));return result;
+}
+static void fps_aim_install(void){
+    static const BYTE ctx[]={0x8d,0x96,0xc0,0x0d,0x00,0x00,0x51,0x8d,0x44,0x24,0x30,0x52,0x50,0xc7,0x44,0x24,0x14,0x0c,0x00,0x00,0x00,0xe8,0xac,0x2e,0x02,0x00,0x83,0xc4,0x0c,0x8d,0x4c,0x24};
+    static const BYTE entry[]={0x8b,0x44,0x24,0x0c,0x56,0x57,0x8b,0x08,0x8b,0x44,0x24,0x10,0x8b,0x10,0x8b,0x70,0x04,0x8b,0x78,0x08,0x8b,0x44,0x24,0x0c,0xd3,0xfa,0xd3,0xfe,0xd3,0xff,0x8b,0xc8};
+    static const BYTE draw_entry[]={0x83,0xec,0x3c,0x56,0x8b,0xf1,0x8a,0x86,0xe4,0x0d,0x00,0x00,0x84,0xc0,0x0f,0x84,0xc1,0x00,0x00,0x00,0xa1,0xb4,0xf1,0x56,0x00,0x8b,0x0d,0xb8,0xf1,0x56,0x00,0x8b};
+    const uintptr_t site=0x4c498fu;
+    SYSTEM_INFO si;DWORD old,ignored;uintptr_t page;BYTE patch[5];uint32_t rel;char mode[8];
+    if(GetEnvironmentVariableA("SPIDERMAN2K1FIX_AIM_INTERP",mode,sizeof(mode))==3u&&!strcmp(mode,"off")){
+        fps_timing_log("FPS-AIM: opt-out; native aim projection retained");return;
+    }
+    GetSystemInfo(&si);
+    if(si.dwPageSize<5u || !fps_timing_sig(0x4c497au,ctx,sizeof(ctx)) ||
+       !fps_timing_sig(0x4e7840u,entry,sizeof(entry)) || !fps_timing_sig(0x4c4940u,draw_entry,sizeof(draw_entry)))goto done;
+    page=site-site%si.dwPageSize;if(site-page>si.dwPageSize-5u)goto done;
+    rel=(uint32_t)((uintptr_t)fps_aim_shift_hook-(site+5u));patch[0]=0xe8;memcpy(patch+1,&rel,4);
+    if(!VirtualProtect((void*)page,si.dwPageSize,PAGE_EXECUTE_READWRITE,&old))goto done;
+    memcpy((void*)site,patch,5);
+    fps_aim_installed=FlushInstructionCache(GetCurrentProcess(),(void*)site,5)!=0;
+    if(!fps_aim_installed){memcpy((void*)site,ctx+21,5);FlushInstructionCache(GetCurrentProcess(),(void*)site,5);}
+    if(!VirtualProtect((void*)page,si.dwPageSize,old,&ignored))fps_timing_log("FPS-AIM: page protection restore warning");
+done:
+    fps_timing_log(fps_aim_installed?"FPS-AIM: ACTIVE native reticle projection uses synchronized visual target history":"FPS-AIM: preflight/install refused; native aim projection retained");
+}
+
 static const FPSInterpHistory *fps_interp_lookup(uint32_t key){
     unsigned i;for(i=0;i<FPS_INTERP_SLOTS;++i)if(fps_interp_actors[i].valid && fps_interp_actors[i].key==key)return &fps_interp_actors[i];
     return NULL;
@@ -1164,6 +1228,7 @@ static void fps_interp_select_mode(void){
     fps_timing_log(line);
 }
 static void fps_interp_reset(void){
+    fps_aim_sample(&fps_aim_history,0,0,NULL);
     fps_interp_active=0;fps_interp_pair_ready=0;fps_interp_pair_held=0;fps_interp_world_ready=0;
     fps_interp_affine_ok=fps_interp_affine_fallback=fps_interp_affine_body_fallback=0;
     if(fps_interp_history)fps_bone_reset();
@@ -1195,6 +1260,8 @@ static void __cdecl fps_interp_camera_hook(void *camera,void *viewport,void *pag
                 fps_interp_active=1;fps_interp_history=1;fps_interp_frame=s.logic.frame;fps_interp_phase=fps_fixed_clock.credit;
                 ++fps_interp_stats.frames;
                 fps_interp_sample(&fps_interp_camera,&fps_interp_stats.camera,s.camera,s.logic.frame,fps_interp_phase,1u,&fps_interp_camera_before);
+                if(fps_interp_bench_mode==FPS_INTERP_BENCH_LIVE)fps_aim_snapshot(s.player,s.logic.frame);
+                else fps_aim_sample(&fps_aim_history,0,0,NULL);
                 if(fps_interp_bench_mode==FPS_INTERP_BENCH_LIVE && fps_interp_visible_armed && !fps_interp_visible_disabled){
                     FPSInterpPose camera_draw,player_native,player_draw;
                     if(fps_interp_peek(&fps_interp_camera,s.camera,s.logic.frame,fps_interp_phase,1u,&fps_interp_camera_before,&camera_draw) &&
@@ -1391,6 +1458,7 @@ done:
         }
         fps_timing_log(fps_interp_visible_armed?"FPS-INTERP-LIVE: derived camera/relative-body paths verified; visible pilot armed":"FPS-INTERP-LIVE: extra preflight refused; shadow only");
         fps_interp_select_mode();
+        if(fps_interp_visible_armed && fps_interp_bench_mode!=FPS_INTERP_BENCH_OFF)fps_aim_install();
     }
     fps_timing_log(ok?"FPS-INTERP: authenticated camera/body snapshots installed; guarded render-only scopes":"FPS-INTERP: probe preflight/install refused; fixed logic unchanged");
     return ok;
