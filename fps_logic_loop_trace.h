@@ -208,6 +208,7 @@ typedef struct FPSInterpWindow {
     unsigned frames,body_calls,player_calls,read_fail,overflow,context_refused;
     unsigned live_camera,live_camera_restored,live_body,live_body_restored,live_player,live_refused,live_body_refused,live_mismatch;
     unsigned relative_applied,relative_player,relative_changed,relative_player_changed,relative_refused,relative_hold;
+    unsigned world_verified,world_prepare_refused,world_restored,world_end_refused;
     FPSInterpCounts camera,player,actors;
 } FPSInterpWindow;
 static FPSInterpHistory fps_interp_camera,fps_interp_actors[FPS_INTERP_SLOTS];
@@ -462,6 +463,8 @@ static uint32_t fps_interp_translation_delta[3];
 static int32_t fps_interp_projection_scale[2];
 static int16_t fps_interp_native_transposed[9],fps_interp_native_scaled_basis[9];
 static unsigned fps_interp_live_announced;
+static unsigned fps_interp_world_mode,fps_interp_world_ready,fps_interp_world_trace_count;
+static float fps_interp_world_draw[3][16],fps_interp_world_native[3][16],fps_interp_world_projection[16];
 static void fps_interp_disable(const char *reason){
     if(!fps_interp_visible_disabled){fps_interp_visible_disabled=1;fps_timing_log(reason);}
 }
@@ -576,6 +579,89 @@ static void fps_interp_native_camera_matrices(const int16_t source[9],const int3
         scaled[i*3u+j]=i<2u?fps_interp_native_scaled(v,scale[i]):v;
     }
 }
+/* The world renderer additionally publishes three float matrices. The
+ * preceding trial restored the fixed-point camera but left these matrices
+ * at the displayed (delayed) pose until the next render setup. Reconstruct
+ * them with the original pure math routines, using private buffers, and
+ * verify the displayed reconstruction byte-for-byte before any writes. */
+typedef void (__cdecl *FPSWorldConvert)(const void *,float *);
+typedef void (__attribute__((thiscall)) *FPSWorldInvert)(float *);
+typedef void (__cdecl *FPSWorldMultiply)(float *,const float *,const float *);
+static const uintptr_t fps_interp_world_addresses[3]={0x56e738u,0x56e778u,0x56e6f8u};
+static int fps_interp_world_preflight(void){
+    static const BYTE c[]={0x83,0xec,0x08,0x8b,0x44,0x24,0x10,0x53,0x55,0x56,0x57,0x8b,0x7c,0x24,0x1c,0x8d,0x50,0x2c,0x83,0xc0,0x38,0x8d,0x5f,0x1c,0x89,0x44,0x24,0x10,0x83,0xc7,0x10,0xc7};
+    static const BYTE inv[]={0x83,0xec,0x64,0x53,0x56,0x8b,0xf1,0x57,0x8b,0x46,0x08,0x8b,0x4e,0x04,0x8b,0x16,0x50,0x51,0x52,0x8d,0x4c,0x24,0x4c,0xe8,0x74,0x03,0x00,0x00,0x50,0x8d,0x4c,0x24};
+    static const BYTE mul[]={0x81,0xec,0x80,0x00,0x00,0x00,0x8b,0x84,0x24,0x88,0x00,0x00,0x00,0x8b,0x8c,0x24,0x8c,0x00,0x00,0x00,0x53,0x56,0xd9,0x40,0x38,0xd8,0x49,0x2c,0xd9,0x40,0x34,0xd8};
+    static const BYTE site0[]={0x68,0x38,0xe7,0x56,0x00,0x03,0xc8,0x55,0x89,0x4f,0x4c,0x8b,0x0d,0x38,0x07,0x66,0x00,0x03,0xd1,0x89,0x57,0x50,0xe8,0x75,0xf0,0xf8,0xff};
+    static const BYTE site1[]={0xb9,0x78,0xe7,0x56,0x00,0xe8,0xf1,0xed,0xf8,0xff};
+    static const BYTE site2[]={0x68,0x70,0xe5,0x56,0x00,0x8d,0x84,0x24,0xa8,0x00,0x00,0x00,0x68,0x78,0xe7,0x56,0x00,0x50,0xe8,0xe3,0x32,0x00,0x00,0x83};
+    return fps_timing_sig(0x402400u,c,sizeof(c)) && fps_timing_sig(0x4021d0u,inv,sizeof(inv)) &&
+        fps_timing_sig(0x476a00u,mul,sizeof(mul)) && fps_timing_sig(0x473370u,site0,sizeof(site0)) &&
+        fps_timing_sig(0x4733d5u,site1,sizeof(site1)) && fps_timing_sig(0x473706u,site2,sizeof(site2));
+}
+static void fps_interp_world_build(const void *source,float out[3][16]){
+    FPSWorldConvert convert=(FPSWorldConvert)(uintptr_t)0x402400u;
+    FPSWorldInvert invert=(FPSWorldInvert)(uintptr_t)0x4021d0u;
+    FPSWorldMultiply multiply=(FPSWorldMultiply)(uintptr_t)0x476a00u;
+    convert(source,out[0]);memcpy(out[1],out[0],sizeof(out[1]));
+    invert(out[1]);multiply(out[2],out[1],fps_interp_world_projection);
+}
+static void fps_interp_world_prepare(void){
+    uint32_t source[8],native[8];float observed[16];unsigned i;
+    fps_interp_world_ready=0;
+    if(!fps_interp_world_mode)return;
+    if(!fps_timing_read(0x56f1e4u,source,sizeof(source)) ||
+       !fps_timing_read(0x56e570u,fps_interp_world_projection,sizeof(fps_interp_world_projection)))goto refused;
+    fps_interp_world_build(source,fps_interp_world_draw);
+    for(i=0;i<3u;++i){
+        if(!fps_timing_read(fps_interp_world_addresses[i],observed,sizeof(observed)) ||
+           memcmp(observed,fps_interp_world_draw[i],sizeof(observed)))goto refused;
+    }
+    memcpy(native,source,sizeof(native));memcpy(native,fps_interp_camera_before.basis,sizeof(fps_interp_camera_before.basis));
+    for(i=0;i<3u;++i)native[5u+i]-=fps_interp_translation_delta[i];
+    fps_interp_world_build(native,fps_interp_world_native);
+    fps_interp_world_ready=1;++fps_interp_stats.world_verified;
+    return;
+refused:
+    ++fps_interp_stats.world_prepare_refused;
+}
+static void fps_interp_world_restore(void){
+    float observed[16];unsigned i;
+    if(!fps_interp_world_ready)return;
+    fps_interp_world_ready=0;
+    /* Do not roll back a later native write or a changed projection. */
+    if(!fps_timing_read(0x56e570u,observed,sizeof(observed)) ||
+       memcmp(observed,fps_interp_world_projection,sizeof(observed)))goto refused;
+    for(i=0;i<3u;++i){
+        if(!fps_timing_read(fps_interp_world_addresses[i],observed,sizeof(observed)) ||
+           memcmp(observed,fps_interp_world_draw[i],sizeof(observed)))goto refused;
+    }
+    for(i=0;i<3u;++i)memcpy((void*)fps_interp_world_addresses[i],fps_interp_world_native[i],sizeof(observed));
+    ++fps_interp_stats.world_restored;return;
+refused:
+    ++fps_interp_stats.world_end_refused;
+}
+/* Bounded trajectory audit: the native and visible source matrices and
+ * actual world-view matrix, plus its translation, on each drawn frame.
+ * No intervention in simulation timing. */
+static void fps_interp_world_trace(void){
+    int32_t base[3],camera_actor_pos[3]={0,0,0};float view[16];char line[768];
+    const FPSInterpPose *a=&fps_interp_camera_before,*b=fps_interp_camera_applied?&fps_interp_camera_candidate:a;
+    if(!fps_interp_world_mode || !fps_interp_active || fps_interp_world_trace_count>=3600u)return;
+    if(!fps_timing_read(0x56f1f8u,base,sizeof(base)) ||
+       !fps_timing_read(0x56e778u,view,sizeof(view)))return;
+    if(fps_fixed_prev.camera)fps_timing_read((uintptr_t)fps_fixed_prev.camera+8u,camera_actor_pos,sizeof(camera_actor_pos));
+    ++fps_interp_world_trace_count;
+    snprintf(line,sizeof(line),"FPS-WORLD-POSE: epoch=%u frame=%lu phase=%u applied=%u verified=%u tick=%lu actor=%ld,%ld,%ld native=%ld,%ld,%ld draw=%ld,%ld,%ld base=%ld,%ld,%ld nrot=%d,%d,%d,%d,%d,%d,%d,%d,%d drot=%d,%d,%d,%d,%d,%d,%d,%d,%d view=%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g",
+        fps_logic_epoch,(unsigned long)fps_interp_frame,fps_interp_phase,fps_interp_camera_applied,fps_interp_world_ready,(unsigned long)fps_fixed_prev.logic.tick,
+        (long)camera_actor_pos[0],(long)camera_actor_pos[1],(long)camera_actor_pos[2],
+        (long)a->pos[0],(long)a->pos[1],(long)a->pos[2],(long)b->pos[0],(long)b->pos[1],(long)b->pos[2],
+        (long)base[0],(long)base[1],(long)base[2],
+        a->basis[0],a->basis[1],a->basis[2],a->basis[3],a->basis[4],a->basis[5],a->basis[6],a->basis[7],a->basis[8],
+        b->basis[0],b->basis[1],b->basis[2],b->basis[3],b->basis[4],b->basis[5],b->basis[6],b->basis[7],b->basis[8],
+        view[0],view[1],view[2],view[4],view[5],view[6],view[8],view[9],view[10],view[12],view[13],view[14]);
+    fps_timing_log(line);
+}
 static void fps_interp_after_setup(void){
     const BYTE *p=(const BYTE*)(uintptr_t)0x56f1b0u;
     int16_t transposed[9],scaled[9];
@@ -587,7 +673,7 @@ static void fps_interp_after_setup(void){
     fps_interp_native_camera_matrices(fps_interp_camera_before.basis,fps_interp_projection_scale,fps_interp_native_transposed,fps_interp_native_scaled_basis);
     if(memcmp(p+0x54,transposed,sizeof(transposed))||memcmp(p+0x74,scaled,sizeof(scaled))){
         ++fps_interp_stats.live_mismatch;fps_interp_disable("FPS-INTERP-LIVE: native derived matrix differed from authenticated formula; disabling trial");
-    }
+    }else if(!fps_interp_visible_disabled)fps_interp_world_prepare();
 }
 static void fps_interp_restore_camera(void){
     BYTE *const p=(BYTE*)(uintptr_t)0x56f1b0u;
@@ -609,7 +695,11 @@ static void fps_interp_restore_camera(void){
     memcpy(p+0x48,translation,sizeof(translation));memcpy(p+0x54,fps_interp_native_transposed,sizeof(fps_interp_native_transposed));memcpy(p+0x74,fps_interp_native_scaled_basis,sizeof(fps_interp_native_scaled_basis));
     if(!fps_interp_read_camera(&actual)||!fps_interp_same_transform(&actual,&fps_interp_camera_before)){
         ++fps_interp_stats.live_mismatch;fps_interp_disable("FPS-INTERP-LIVE: camera restore verification failed; disabling trial");
-    }else ++fps_interp_stats.live_camera_restored;
+    }else{
+        ++fps_interp_stats.live_camera_restored;
+        if(!fps_interp_visible_disabled)fps_interp_world_restore();
+    }
+    fps_interp_world_ready=0;
 }
 static void fps_interp_apply_body(void *actor,const FPSInterpPose *p){
     BYTE *b=(BYTE*)actor;memcpy(b+8,p->pos,sizeof(p->pos));memcpy(b+0x164,p->basis,sizeof(p->basis));
@@ -838,8 +928,15 @@ static void fps_interp_select_mode(void){
     if(!strcmp(mode,"off"))fps_interp_bench_mode=FPS_INTERP_BENCH_OFF;
     else if(!strcmp(mode,"camera"))fps_interp_test_mode=FPS_INTERP_TEST_CAMERA;
     else if(!strcmp(mode,"body"))fps_interp_test_mode=FPS_INTERP_TEST_BODY;
-    else if(!strcmp(mode,"bones") || !strcmp(mode,"relative")){
-        if(fps_interp_visible_armed && fps_bone_install())fps_interp_test_mode=!strcmp(mode,"relative")?FPS_INTERP_TEST_RELATIVE:FPS_INTERP_TEST_BONES;
+    else if(!strcmp(mode,"bones") || !strcmp(mode,"relative") || !strcmp(mode,"relativeworld")){
+        if(!strcmp(mode,"relativeworld") && (!fps_interp_visible_armed || !fps_interp_world_preflight())){
+            fps_timing_log("FPS-WORLD: preflight refused; native render transforms retained");
+            fps_interp_bench_mode=FPS_INTERP_BENCH_OFF;return;
+        }
+        if(fps_interp_visible_armed && fps_bone_install()){
+            fps_interp_test_mode=strcmp(mode,"bones")?FPS_INTERP_TEST_RELATIVE:FPS_INTERP_TEST_BONES;
+            fps_interp_world_mode=!strcmp(mode,"relativeworld");
+        }
         else {fps_timing_log("FPS-BONE: preflight refused; original live transform trial retained");return;}
     }else if(strcmp(mode,"live")){
         fps_timing_log("FPS-INTERP-MODE: unknown mode; original live transform trial retained");return;
@@ -848,7 +945,7 @@ static void fps_interp_select_mode(void){
     fps_timing_log(line);
 }
 static void fps_interp_reset(void){
-    fps_interp_active=0;fps_interp_pair_ready=0;fps_interp_pair_held=0;
+    fps_interp_active=0;fps_interp_pair_ready=0;fps_interp_pair_held=0;fps_interp_world_ready=0;
     if(fps_interp_history)fps_bone_reset();
     if(fps_interp_bench_enabled)memset(&fps_interp_perf,0,sizeof(fps_interp_perf));
     if(fps_interp_camera_applied)fps_interp_disable("FPS-INTERP-LIVE: epoch reset inside render; disabling trial");
@@ -906,6 +1003,7 @@ static void __cdecl fps_interp_camera_hook(void *camera,void *viewport,void *pag
     fps_interp_camera_original(camera,viewport,page);
     if(profile)probe=fps_interp_perf_now();
     if(fps_interp_camera_applied && GetCurrentThreadId()==fps_timing_thread)fps_interp_after_setup();
+    if(GetCurrentThreadId()==fps_timing_thread)fps_interp_world_trace();
     if(profile)fps_interp_perf_add(&fps_interp_perf.camera,probe);
 }
 static void __cdecl fps_interp_body_hook(void *actor,int flags){
@@ -985,6 +1083,12 @@ static void fps_interp_report(void){
         snprintf(line,sizeof(line),"FPS-INTERP-RELATIVE-WINDOW: epoch=%u applied=%u player=%u changed=%u player_changed=%u refused=%u held=%u",
             fps_logic_epoch,fps_interp_stats.relative_applied,fps_interp_stats.relative_player,
             fps_interp_stats.relative_changed,fps_interp_stats.relative_player_changed,fps_interp_stats.relative_refused,fps_interp_stats.relative_hold);
+        fps_timing_log(line);
+    }
+    if(fps_interp_world_mode){
+        snprintf(line,sizeof(line),"FPS-WORLD-WINDOW: epoch=%u verified=%u prepare_refused=%u restored=%u end_refused=%u trace_count=%u",
+            fps_logic_epoch,fps_interp_stats.world_verified,fps_interp_stats.world_prepare_refused,
+            fps_interp_stats.world_restored,fps_interp_stats.world_end_refused,fps_interp_world_trace_count);
         fps_timing_log(line);
     }
     fps_interp_report_one("camera",&fps_interp_stats.camera);
