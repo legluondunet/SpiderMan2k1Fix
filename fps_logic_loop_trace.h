@@ -464,9 +464,24 @@ static int32_t fps_interp_projection_scale[2];
 static int16_t fps_interp_native_transposed[9],fps_interp_native_scaled_basis[9];
 static unsigned fps_interp_live_announced;
 static unsigned fps_interp_world_mode,fps_interp_world_ready,fps_interp_world_trace_count;
+static unsigned fps_interp_affine_camera;
+static unsigned fps_interp_affine_ok,fps_interp_affine_fallback,fps_interp_affine_body_fallback;
 static float fps_interp_world_draw[3][16],fps_interp_world_native[3][16],fps_interp_world_projection[16];
 static void fps_interp_disable(const char *reason){
     if(!fps_interp_visible_disabled){fps_interp_visible_disabled=1;fps_timing_log(reason);}
+}
+/* Native camera matrices are not exactly orthonormal. Normalizing only
+ * the in-between image drops their scale/shear and creates a 30 Hz
+ * alternating distortion in the entire world. Keep the native affine
+ * components at the midpoint, with the original rigid guard/fallback
+ * for large turns. This is camera-only, opt-in. */
+static int fps_interp_affine_mid(const int16_t a[9],const int16_t b[9],int16_t out[9]){
+    unsigned i;
+    for(i=0;i<9u;++i){
+        int32_t sum=(int32_t)a[i]+b[i];
+        out[i]=(int16_t)((sum+(sum<0?-1:1))/2);
+    }
+    return fps_interp_basis_valid(out);
 }
 static int fps_interp_build_candidate(const FPSInterpPose *a,const FPSInterpPose *b,unsigned phase,unsigned units,FPSInterpPose *out){
     int16_t mid[9];unsigned i;
@@ -481,6 +496,12 @@ static int fps_interp_build_candidate(const FPSInterpPose *a,const FPSInterpPose
      * the shortest route in both halves, including potential camera cuts. */
     if(!memcmp(a->basis,b->basis,sizeof(a->basis)))return 1;
     if(!fps_interp_mid_basis(a->basis,b->basis,mid))return 0;
+    if(phase && units==1u && fps_interp_affine_camera){
+        int16_t affine[9];
+        if(fps_interp_affine_mid(a->basis,b->basis,affine)){
+            memcpy(mid,affine,sizeof(mid));++fps_interp_affine_ok;
+        }else ++fps_interp_affine_fallback;
+    }
     memcpy(out->basis,phase?mid:a->basis,sizeof(out->basis));
     return 1;
 }
@@ -510,6 +531,34 @@ static int fps_interp_relative_basis(const int16_t c[9],const int16_t b[9],int16
     }
     return fps_interp_basis_valid(out);
 }
+/* The animated-body path uses C^T for the camera-relative transform.
+ * C is no longer assumed orthogonal in affine mode. Reconstruct with
+ * (C^T)^-1 (cofactor matrix / determinant), not C itself. */
+static int fps_interp_camera_inv_transpose(const int16_t c[9],double out[9]){
+    double m[9],det;
+    unsigned i,j;
+    if(!fps_interp_basis_valid(c))return 0;
+    for(i=0;i<9u;++i)m[i]=c[i]/4096.0;
+    for(i=0;i<3u;++i)for(j=0;j<3u;++j){
+        unsigned i1=(i+1u)%3u,i2=(i+2u)%3u,j1=(j+1u)%3u,j2=(j+2u)%3u;
+        out[i*3u+j]=m[i1*3u+j1]*m[i2*3u+j2]-m[i1*3u+j2]*m[i2*3u+j1];
+    }
+    det=m[0]*out[0]+m[1]*out[1]+m[2]*out[2];
+    if(!(det>0.8 && det<1.2))return 0;
+    for(i=0;i<9u;++i)out[i]/=det;
+    return 1;
+}
+static int fps_interp_reconstruct_affine_basis(const double inv[9],const int16_t rel[9],int16_t out[9]){
+    int16_t temp[9];unsigned i,j,k;
+    for(i=0;i<3u;++i)for(j=0;j<3u;++j){
+        double v=0;
+        for(k=0;k<3u;++k)v+=inv[i*3u+k]*rel[k*3u+j];
+        if(!(v>-32767.0 && v<32767.0))return 0;
+        temp[i*3u+j]=(int16_t)(v+(v<0?-0.5:0.5));
+    }
+    if(!fps_interp_basis_valid(temp))return 0;
+    memcpy(out,temp,sizeof(temp));return 1;
+}
 static const FPSInterpPose *fps_interp_previous_pose(const FPSInterpHistory *h,uint32_t frame){
     if(!h || !h->valid)return NULL;
     if(frame-h->frame==1u)return &h->current;
@@ -521,9 +570,11 @@ static int fps_interp_relative_candidate(const FPSInterpHistory *h,const FPSInte
     const FPSInterpPose *old=fps_interp_previous_pose(h,fps_interp_frame);
     const FPSInterpPose *c0=&fps_interp_camera.previous,*c1=&fps_interp_camera_before;
     FPSInterpPose result=*draw;int16_t a[9],b[9],m[9];
-    double r[3]={0,0,0};unsigned i,k;
+    double r[3]={0,0,0},inv[9];unsigned i,k;
+    int affine=fps_interp_affine_camera;
     if(!fps_interp_phase)return 1; /* exact previous world pose */
     if(!old || !fps_interp_camera.adjacent || fps_interp_camera.frame!=fps_interp_frame)return 0;
+    if(affine && !fps_interp_camera_inv_transpose(cam_draw->basis,inv))return 0;
     for(i=0;i<3u;++i){
         for(k=0;k<3u;++k){
             double d0=(double)old->pos[k]-(double)c0->pos[k]*4096.0;
@@ -533,7 +584,7 @@ static int fps_interp_relative_candidate(const FPSInterpHistory *h,const FPSInte
     }
     for(i=0;i<3u;++i){
         double v=(double)cam_draw->pos[i]*4096.0;
-        for(k=0;k<3u;++k)v+=(double)cam_draw->basis[i*3u+k]*r[k]/4096.0;
+        for(k=0;k<3u;++k)v+=(affine?inv[i*3u+k]:(double)cam_draw->basis[i*3u+k]/4096.0)*r[k];
         /* Bound differences from authenticated ordinary world midpoint.
          * Distant geometry, nonrigid matrices and cuts retain that midpoint. */
         if(!(v>=-2147483647.0 && v<=2147483646.0) ||
@@ -545,7 +596,17 @@ static int fps_interp_relative_candidate(const FPSInterpHistory *h,const FPSInte
            !fps_interp_relative_basis(c1->basis,body->basis,b,1))return 0;
         if(!memcmp(a,b,sizeof(a)))memcpy(m,a,sizeof(m));
         else if(!fps_interp_mid_basis(a,b,m))return 0;
-        if(!fps_interp_relative_basis(cam_draw->basis,m,result.basis,0))return 0;
+        if(affine){
+            int16_t native_mid[9];
+            /* Do not discard the remaining affine components in camera
+             * space either. Guard reconstruction independently; a rejected
+             * basis leaves the existing rigid relative path available. */
+            if(!fps_interp_affine_mid(a,b,native_mid) ||
+               !fps_interp_reconstruct_affine_basis(inv,native_mid,result.basis)){
+                ++fps_interp_affine_body_fallback;
+                if(!fps_interp_relative_basis(cam_draw->basis,m,result.basis,0))return 0;
+            }
+        }else if(!fps_interp_relative_basis(cam_draw->basis,m,result.basis,0))return 0;
     }
     *draw=result;return 1;
 }
@@ -928,14 +989,15 @@ static void fps_interp_select_mode(void){
     if(!strcmp(mode,"off"))fps_interp_bench_mode=FPS_INTERP_BENCH_OFF;
     else if(!strcmp(mode,"camera"))fps_interp_test_mode=FPS_INTERP_TEST_CAMERA;
     else if(!strcmp(mode,"body"))fps_interp_test_mode=FPS_INTERP_TEST_BODY;
-    else if(!strcmp(mode,"bones") || !strcmp(mode,"relative") || !strcmp(mode,"relativeworld")){
-        if(!strcmp(mode,"relativeworld") && (!fps_interp_visible_armed || !fps_interp_world_preflight())){
+    else if(!strcmp(mode,"bones") || !strcmp(mode,"relative") || !strcmp(mode,"relativeworld") || !strcmp(mode,"relativeaffine")){
+        if((!strcmp(mode,"relativeworld") || !strcmp(mode,"relativeaffine")) && (!fps_interp_visible_armed || !fps_interp_world_preflight())){
             fps_timing_log("FPS-WORLD: preflight refused; native render transforms retained");
             fps_interp_bench_mode=FPS_INTERP_BENCH_OFF;return;
         }
         if(fps_interp_visible_armed && fps_bone_install()){
             fps_interp_test_mode=strcmp(mode,"bones")?FPS_INTERP_TEST_RELATIVE:FPS_INTERP_TEST_BONES;
-            fps_interp_world_mode=!strcmp(mode,"relativeworld");
+            fps_interp_affine_camera=!strcmp(mode,"relativeaffine");
+            fps_interp_world_mode=!strcmp(mode,"relativeworld") || fps_interp_affine_camera;
         }
         else {fps_timing_log("FPS-BONE: preflight refused; original live transform trial retained");return;}
     }else if(strcmp(mode,"live")){
@@ -946,6 +1008,7 @@ static void fps_interp_select_mode(void){
 }
 static void fps_interp_reset(void){
     fps_interp_active=0;fps_interp_pair_ready=0;fps_interp_pair_held=0;fps_interp_world_ready=0;
+    fps_interp_affine_ok=fps_interp_affine_fallback=fps_interp_affine_body_fallback=0;
     if(fps_interp_history)fps_bone_reset();
     if(fps_interp_bench_enabled)memset(&fps_interp_perf,0,sizeof(fps_interp_perf));
     if(fps_interp_camera_applied)fps_interp_disable("FPS-INTERP-LIVE: epoch reset inside render; disabling trial");
@@ -1090,6 +1153,12 @@ static void fps_interp_report(void){
             fps_logic_epoch,fps_interp_stats.world_verified,fps_interp_stats.world_prepare_refused,
             fps_interp_stats.world_restored,fps_interp_stats.world_end_refused,fps_interp_world_trace_count);
         fps_timing_log(line);
+    }
+    if(fps_interp_affine_camera){
+        snprintf(line,sizeof(line),"FPS-AFFINE-WINDOW: epoch=%u camera_mid=%u camera_rigid_fallback=%u body_basis_fallback=%u",
+            fps_logic_epoch,fps_interp_affine_ok,fps_interp_affine_fallback,fps_interp_affine_body_fallback);
+        fps_timing_log(line);
+        fps_interp_affine_ok=fps_interp_affine_fallback=fps_interp_affine_body_fallback=0;
     }
     fps_interp_report_one("camera",&fps_interp_stats.camera);
     fps_interp_report_one("player",&fps_interp_stats.player);
