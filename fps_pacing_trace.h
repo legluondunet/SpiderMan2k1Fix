@@ -9,10 +9,16 @@
 #include <string.h>
 #define PACING_WINDOW 120u
 #define PACING_BINS 6u
+/* Spans are measured between Flip return and next Flip entry. If a span
+ * straddles the Flip hook, only its intersection with that interval counts. */
+enum SpiderPacingStage { PACING_LOGIC, PACING_RENDER_BUILD, PACING_NATIVE_WAIT, PACING_STAGES };
+typedef struct SpiderPacingSpan { LONGLONG start,ticks; unsigned calls; } SpiderPacingSpan;
 
 typedef struct SpiderPacingFrame {
     LONG flip;
     LONGLONG entry,wait_in,wait_out,submit,complete,end;
+    LONGLONG stage[PACING_STAGES];
+    unsigned native_wait_calls;
 } SpiderPacingFrame;
 enum SpiderPacingPhase {
     PACING_ENTRY, PACING_SUBMIT, PACING_COMPLETE, PACING_BETWEEN,
@@ -23,6 +29,11 @@ typedef struct SpiderPacingWindow {
     unsigned submit_hist[PACING_BINS],complete_hist[PACING_BINS];
     unsigned n,no_wait,work_over;
     LONG first_flip,worst_flip;
+    double stage_sum[PACING_STAGES],stage_max[PACING_STAGES],stage_worst[PACING_STAGES];
+    double other_sum,other_max,other_worst;
+    double slow_stage_sum[PACING_STAGES],slow_other_sum;
+    unsigned stage_n,slow_n,stage_overlap,native_wait_calls,slow_with_wait;
+    int worst_stage_valid;
 } SpiderPacingWindow;
 static struct {
     LONGLONG frequency;
@@ -30,6 +41,8 @@ static struct {
     int enabled,quiet;
     SpiderPacingFrame previous;
     SpiderPacingWindow window;
+    SpiderPacingSpan spans[PACING_STAGES];
+    int native_wait_hook;
     void (*logger)(const char *);
 } spider_pacing;
 
@@ -49,9 +62,46 @@ static LONGLONG spider_pacing_clock(void) {
     LARGE_INTEGER t;
     return QueryPerformanceCounter(&t) && t.QuadPart>0?t.QuadPart:0;
 }
+/* A span may be active when the native renderer itself presents. Keep
+ * that scope active but restart accumulation at the end of the Flip. */
+static void spider_pacing_span_reset(LONGLONG end) {
+    unsigned i;
+    for(i=0;i<PACING_STAGES;++i){
+        SpiderPacingSpan *p=&spider_pacing.spans[i];
+        p->ticks=0;p->calls=0;
+        if(p->start)p->start=end;
+    }
+}
+static int spider_pacing_span_begin(unsigned stage) {
+    SpiderPacingSpan *p;
+    if(!spider_pacing.enabled || stage>=PACING_STAGES ||
+       spider_pacing.thread!=(LONG)GetCurrentThreadId())return 0;
+    p=&spider_pacing.spans[stage];
+    if(p->start)return 0; /* nested reentry remains attributed to the outer scope */
+    p->start=spider_pacing_clock();
+    if(!p->start)return 0;
+    ++p->calls;return 1;
+}
+static void spider_pacing_span_end(unsigned stage,int armed) {
+    SpiderPacingSpan *p;LONGLONG end;
+    if(!armed || stage>=PACING_STAGES)return;
+    p=&spider_pacing.spans[stage];end=spider_pacing_clock();
+    if(p->start && end>=p->start)p->ticks+=end-p->start;
+    p->start=0;
+}
+static void spider_pacing_span_snapshot(SpiderPacingFrame *f) {
+    unsigned i;
+    for(i=0;i<PACING_STAGES;++i){
+        SpiderPacingSpan *p=&spider_pacing.spans[i];
+        f->stage[i]=p->ticks;
+        if(p->start && f->entry>=p->start)f->stage[i]+=f->entry-p->start;
+    }
+    f->native_wait_calls=spider_pacing.spans[PACING_NATIVE_WAIT].calls;
+}
 static void spider_pacing_reset(void) {
     memset(&spider_pacing.previous,0,sizeof(spider_pacing.previous));
     memset(&spider_pacing.window,0,sizeof(spider_pacing.window));
+    spider_pacing_span_reset(spider_pacing_clock());
 }
 static SpiderPacingFrame spider_pacing_begin(LONG flip,int eligible) {
     SpiderPacingFrame f={0}; LONG tid,owner;
@@ -61,7 +111,9 @@ static SpiderPacingFrame spider_pacing_begin(LONG flip,int eligible) {
     if(!owner && eligible)owner=InterlockedCompareExchange(&spider_pacing.thread,tid,0);
     if(owner && owner!=tid)return f;
     if(!eligible){if(owner==tid)spider_pacing_reset();return f;}
-    f.flip=flip;f.entry=spider_pacing_clock();return f;
+    f.flip=flip;f.entry=spider_pacing_clock();
+    if(f.entry)spider_pacing_span_snapshot(&f);
+    return f;
 }
 static void spider_pacing_mark(const SpiderPacingFrame *f,LONGLONG *mark) {
     if(f->entry)*mark=spider_pacing_clock();
@@ -92,6 +144,19 @@ static void spider_pacing_report(LONG flip) {
         w->max[PACING_BETWEEN],w->max[PACING_HOOK],w->max[PACING_WAIT],w->max[PACING_PRE_BLIT],w->max[PACING_BLIT],w->max[PACING_POST],
         w->no_wait,w->work_over,(long)w->worst_flip,w->worst[PACING_SUBMIT],w->worst[PACING_BETWEEN],w->worst[PACING_HOOK],w->worst[PACING_WAIT],w->worst[PACING_PRE_BLIT],w->worst[PACING_BLIT],w->worst[PACING_POST]);
     spider_pacing.logger(line);
+    if(w->stage_n){
+        snprintf(line,sizeof(line),"FPS-PACING-STAGES: flip=%ld..%ld intervals=%u valid=%u overlap=%u native_wait_hook=%d native_wait_calls=%u slow_intervals=%u slow_with_wait=%u "
+            "logic_avg_ms=%.3f render_build_avg_ms=%.3f native_wait_avg_ms=%.3f other_avg_ms=%.3f "
+            "logic_max_ms=%.3f render_build_max_ms=%.3f native_wait_max_ms=%.3f other_max_ms=%.3f "
+            "slow_logic_avg_ms=%.3f slow_render_build_avg_ms=%.3f slow_native_wait_avg_ms=%.3f slow_other_avg_ms=%.3f "
+            "worst_flip=%ld worst_stage_valid=%d worst_logic_ms=%.3f worst_render_build_ms=%.3f worst_native_wait_ms=%.3f worst_other_ms=%.3f",
+            (long)w->first_flip,(long)flip,w->n,w->stage_n,w->stage_overlap,spider_pacing.native_wait_hook,w->native_wait_calls,w->slow_n,w->slow_with_wait,
+            w->stage_sum[0]/w->stage_n,w->stage_sum[1]/w->stage_n,w->stage_sum[2]/w->stage_n,w->other_sum/w->stage_n,
+            w->stage_max[0],w->stage_max[1],w->stage_max[2],w->other_max,
+            w->slow_n?w->slow_stage_sum[0]/w->slow_n:0.,w->slow_n?w->slow_stage_sum[1]/w->slow_n:0.,w->slow_n?w->slow_stage_sum[2]/w->slow_n:0.,w->slow_n?w->slow_other_sum/w->slow_n:0.,
+            (long)w->worst_flip,w->worst_stage_valid,w->stage_worst[0],w->stage_worst[1],w->stage_worst[2],w->other_worst);
+        spider_pacing.logger(line);
+    }
 }
 /* Collect only consecutive, foreground, successful primary presentations.
  * Drop partial windows on a context change, missing sample or clock failure.
@@ -101,8 +166,8 @@ static void spider_pacing_report(LONG flip) {
 static void spider_pacing_collect(const SpiderPacingFrame *f,int valid) {
     SpiderPacingFrame *p=&spider_pacing.previous;
     SpiderPacingWindow *w=&spider_pacing.window;
-    double d[PACING_PHASES],scale=1000.0/(double)spider_pacing.frequency;
-    unsigned i;
+    double d[PACING_PHASES],stage[PACING_STAGES],other,scale=1000.0/(double)spider_pacing.frequency;
+    unsigned i;int worst,stage_valid;
     if(!valid || !spider_pacing_valid(f)){spider_pacing_reset();return;}
     if(!p->entry || f->flip<=p->flip || f->flip-p->flip!=1 || f->entry<p->end){
         spider_pacing_reset();*p=*f;return;
@@ -117,9 +182,28 @@ static void spider_pacing_collect(const SpiderPacingFrame *f,int valid) {
     d[PACING_BLIT]=(f->complete-f->submit)*scale;
     d[PACING_POST]=(f->end-f->complete)*scale;
     if(!w->n)w->first_flip=p->flip;
-    if(!w->n || d[PACING_SUBMIT]>w->worst[PACING_SUBMIT]){
-        w->worst_flip=f->flip;memcpy(w->worst,d,sizeof(d));
+    worst=!w->n || d[PACING_SUBMIT]>w->worst[PACING_SUBMIT];
+    if(worst){w->worst_flip=f->flip;memcpy(w->worst,d,sizeof(d));}
+    other=d[PACING_BETWEEN];
+    for(i=0;i<PACING_STAGES;++i){stage[i]=f->stage[i]*scale;other-=stage[i];}
+    /* Disjoint native call scopes are expected. Negative residual means
+     * overlap or an incomplete boundary; never attribute that sample. */
+    stage_valid=other>=-0.01;
+    if(other<0.0)other=0.0;
+    if(worst){
+        w->worst_stage_valid=stage_valid;
+        memcpy(w->stage_worst,stage,sizeof(stage));w->other_worst=other;
     }
+    if(stage_valid){
+        ++w->stage_n;w->native_wait_calls+=f->native_wait_calls;
+        w->other_sum+=other;if(other>w->other_max)w->other_max=other;
+        for(i=0;i<PACING_STAGES;++i){w->stage_sum[i]+=stage[i];if(stage[i]>w->stage_max[i])w->stage_max[i]=stage[i];}
+        if(d[PACING_SUBMIT]>=25.0){
+            ++w->slow_n;w->slow_with_wait+=stage[PACING_NATIVE_WAIT]>0.05;
+            w->slow_other_sum+=other;
+            for(i=0;i<PACING_STAGES;++i)w->slow_stage_sum[i]+=stage[i];
+        }
+    }else ++w->stage_overlap;
     for(i=0;i<PACING_PHASES;++i){w->sum[i]+=d[i];if(d[i]>w->max[i])w->max[i]=d[i];}
     ++w->submit_hist[spider_pacing_bin(d[PACING_SUBMIT])];
     ++w->complete_hist[spider_pacing_bin(d[PACING_COMPLETE])];
@@ -134,5 +218,6 @@ static void spider_pacing_finish(SpiderPacingFrame *f,int eligible,int success) 
         return;
     }
     f->end=spider_pacing_clock();spider_pacing_collect(f,eligible && success);
+    spider_pacing_span_reset(f->end);
 }
 #endif

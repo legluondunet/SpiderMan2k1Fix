@@ -2,8 +2,8 @@
 #include <stdio.h>
 #include "../../fps_pacing_trace.h"
 static unsigned reports;
-static char last[1200];
-static void logger(const char *s){if(strncmp(s,"FPS-PACING-WINDOW:",18)==0){++reports;snprintf(last,sizeof(last),"%s",s);}}
+static char last[1200],stages[1200];
+static void logger(const char *s){if(strncmp(s,"FPS-PACING-WINDOW:",18)==0){++reports;snprintf(last,sizeof(last),"%s",s);}else if(strncmp(s,"FPS-PACING-STAGES:",18)==0){snprintf(stages,sizeof(stages),"%s",s);}}
 static void frame(LONG flip,LONGLONG entry,int eligible,int success){
     SpiderPacingFrame f;
     mock_now=entry;f=spider_pacing_begin(flip,eligible);
@@ -31,5 +31,27 @@ int main(void){
     assert(spider_pacing_bin(12.49)==0&&spider_pacing_bin(12.5)==1&&spider_pacing_bin(15.5)==2&&spider_pacing_bin(17.8)==3&&spider_pacing_bin(25)==4&&spider_pacing_bin(33)==5);
     assert(!spider_pacing_valid(&(SpiderPacingFrame){.entry=10,.wait_in=9}));
     memset(&spider_pacing,0,sizeof(spider_pacing));mock_mode="full";spider_pacing_init(1,60,logger);assert(spider_pacing.enabled&&!spider_pacing.quiet);
+    /* Split a render scope across a Flip; do not charge the time spent
+     * inside that Flip to the next between-hooks interval. */
+    memset(&spider_pacing,0,sizeof(spider_pacing));mock_mode="1";
+    spider_pacing_init(1,60,logger);
+    frame(1,100000,1,1);
+    mock_now=112000;assert(spider_pacing_span_begin(PACING_LOGIC));
+    mock_now=114000;spider_pacing_span_end(PACING_LOGIC,1);
+    mock_now=115000;assert(spider_pacing_span_begin(PACING_NATIVE_WAIT));
+    mock_now=124000;spider_pacing_span_end(PACING_NATIVE_WAIT,1);
+    mock_now=126000;assert(spider_pacing_span_begin(PACING_RENDER_BUILD));
+    frame(2,130000,1,1);
+    assert(spider_pacing.window.stage_n==1);
+    assert(spider_pacing.window.stage_sum[PACING_LOGIC]==2.0);
+    assert(spider_pacing.window.stage_sum[PACING_NATIVE_WAIT]==9.0);
+    assert(spider_pacing.window.stage_sum[PACING_RENDER_BUILD]==4.0);
+    assert(spider_pacing.window.slow_n==1 && spider_pacing.window.slow_with_wait==1);
+    mock_now=144000;spider_pacing_span_end(PACING_RENDER_BUILD,1);
+    frame(3,146667,1,1);
+    assert(spider_pacing.window.stage_n==2);
+    assert(spider_pacing.window.stage_sum[PACING_RENDER_BUILD]==7.0);
+    assert(spider_pacing.window.stage_overlap==0);
+    assert(strstr(stages,"native_wait_hook=0"));
     puts("PASS pacing trace: 120 good intervals, stall, gap, failed presentation, pause, foreign thread, mode gates");return 0;
 }

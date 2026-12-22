@@ -23,3 +23,15 @@ Portable mocked regression:
 cc -std=c11 -O2 -Wall -Wextra -Werror -I ChatGPT/tests/pacing_mock ChatGPT/tests/test_fps_pacing.c -o /tmp/test_fps_pacing
 /tmp/test_fps_pacing
 ```
+
+## Build 502 field comparison
+
+Full: 5,760 intervals, 58.583 submission FPS, 77 intervals >=33 ms, max 34.908 ms; quiet: 5,640 intervals, 58.739 FPS, 78 intervals >=33 ms, max 37.282 ms. Log bytes 2,381,967 -> 480,008. The worst intervals were mostly between Flip hooks (32–36 ms), with negligible limiter wait and primary Blt. High-volume log I/O is not the main cause of these stalls under the tested conditions.
+
+## Build 503: decompose between-hook time
+
+Disassembly of the supplied SHA-verified retail image confirms a conditional gameplay-loop wait: if the native counter at 0x6B4CA0 has not advanced since the loop started, 0x455B59 calls 0x4E5D60 with one tick. The callee polls until the counter advances. This is separate from the fix's QPC limiter. The exact 19-byte call context and 32-byte entry match the supplied executable. Added a guarded pass-through observer on just that CALL, not on all native wait callers. **No bypass or timer change.**
+
+Existing update and render-build hook boundaries now measure spans only when pacing tracing is enabled. `FPS-PACING-STAGES` partitions the between-hooks time into native update/diagnostic wrapper, render-build/restore wrapper, conditional native wait, and residual other work (e.g. actual downstream draw submission, scheduling, and diagnostics). Scopes crossing a Flip contribute only their intersection with the measured between-hooks interval; overlapping/invalid samples are not attributed. Slow samples use submission gaps >=25 ms. Compare worst-stage values and slow-stage averages; `native_wait_hook=1` confirms the wait observer armed. This is CPU wall time, not measured GPU execution. All presentation, simulation, and interpolation behavior remains unchanged.
+
+For build 503, use quiet mode and the same 60 FPS/relativenpc bank test without capture. Reuse the same INI. Report the full log.
