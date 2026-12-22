@@ -11,6 +11,8 @@
 #define FPS_TIMING_LIMIT 512u
 #define FPS_TIMING_INTERVAL 120u
 static int fps_timing_enabled,fps_timing_heading_trial,fps_timing_script_trial;
+/* Functional policy is independent of diagnostic logging and its report cap. */
+static int fps_timing_fixed60;
 static unsigned fps_timing_script_cap;
 static void (*fps_timing_log)(const char *);
 static DWORD fps_timing_thread;
@@ -55,8 +57,8 @@ static int fps_timing_native_supported(void) {
 
 static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_trial,unsigned fps_cap,void (*logger)(const char *)) {
     int script_trial=spider_effect_wait_requested(fps_cap);
-    fps_timing_enabled=0;fps_timing_heading_trial=0;fps_timing_script_trial=0;
-    if((!enabled && !script_trial) || !logger)return;
+    fps_timing_enabled=0;fps_timing_heading_trial=0;fps_timing_script_trial=0;fps_timing_fixed60=0;
+    if((!enabled && !script_trial && fps_cap!=60u) || !logger)return;
     if(!fps_timing_native_supported()){
         logger("FPS-TIMING: refused; original native signatures differ");
         return;
@@ -64,6 +66,8 @@ static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_tri
     fps_timing_log=logger;fps_timing_enabled=enabled;
     fps_timing_script_trial=script_trial;
     fps_timing_script_cap=fps_cap;
+    fps_timing_fixed60=fps_cap==60u;
+    if(fps_timing_fixed60)logger("FPS-FIXED-LOGIC: built-in 60 FPS policy armed independently of diagnostics");
     fps_timing_heading_trial=enabled && heading_trial && !script_trial;
     if(!enabled){
         logger("FPS-SCRIPT-CADENCE: built-in >20 FPS/uncapped correction without timing diagnostics");
@@ -187,7 +191,7 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
     SpiderFPSTimingSample now={0};
     char raw[9],line[512];
     int changed;
-    if((!fps_timing_enabled || fps_timing_reports>=FPS_TIMING_LIMIT) && !fps_timing_script_trial)return;
+    if((!fps_timing_enabled || fps_timing_reports>=FPS_TIMING_LIMIT) && !fps_timing_script_trial && !fps_timing_fixed60)return;
     if(!fps_timing_thread)fps_timing_thread=GetCurrentThreadId();
     if(fps_timing_thread!=GetCurrentThreadId())return;
     if(!fps_timing_read(0x68285cu,raw,sizeof(raw)) ||
@@ -195,9 +199,9 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
        !fps_timing_read(0x6b4ca0u,now.timer,sizeof(now.timer)) ||
        !fps_timing_read(0x5fae98u,&now.gate1,sizeof(now.gate1)) ||
        !fps_timing_read(0x60cfb0u,&now.gate2,sizeof(now.gate2))){
-        fps_timing_enabled=0;fps_timing_script_trial=0;fps_script_trial_active=0;
+        fps_timing_enabled=0;fps_timing_script_trial=0;fps_timing_fixed60=0;fps_logic_eligible=0;fps_script_trial_active=0;
         fps_obj_active=0;fps_venom_active=0;fps_player_active=0;
-        fps_timing_log("FPS-TIMING: read failed; diagnostics and scene-script correction disabled");
+        fps_timing_log("FPS-TIMING: read failed; diagnostics and guarded timing corrections disabled");
         return;
     }
     fps_timing_name(now.name,raw);
@@ -208,6 +212,7 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
         fps_script_trial_onflip(flip,now.context==0x12u && now.resource &&
             !now.gate1 && !now.gate2,now.name,now.resource);
         if(fps_script_trial_active && !fps_obj_install())fps_script_trial_active=0;
+        if(fps_timing_fixed60)fps_logic_onflip(now.context==0x12u && now.resource && !now.gate1 && !now.gate2);
         return;
     }
     now.ms=GetTickCount();now.flip=flip;
@@ -264,7 +269,7 @@ static void SpiderFPSTiming_OnFlip(long flip,int menu,int world,int fmv,int paus
         fps_script_trial_collect=0;
         fps_timing_enabled=0;
         if(!fps_timing_script_trial)fps_script_trial_active=0;
-        fps_timing_log("FPS-TIMING: diagnostic report cap reached; wait correction policy unchanged");
+        fps_timing_log("FPS-TIMING: diagnostic report cap reached; guarded functional timing policy unchanged");
     }
 }
 #endif
