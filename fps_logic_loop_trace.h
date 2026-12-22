@@ -464,7 +464,7 @@ static int32_t fps_interp_projection_scale[2];
 static int16_t fps_interp_native_transposed[9],fps_interp_native_scaled_basis[9];
 static unsigned fps_interp_live_announced;
 static unsigned fps_interp_world_mode,fps_interp_world_ready,fps_interp_world_trace_count;
-static unsigned fps_interp_affine_camera,fps_bone_continuous_mode;
+static unsigned fps_interp_affine_camera,fps_bone_continuous_mode,fps_bone_pose_mode;
 static unsigned fps_interp_affine_ok,fps_interp_affine_fallback,fps_interp_affine_body_fallback;
 static float fps_interp_world_draw[3][16],fps_interp_world_native[3][16],fps_interp_world_projection[16];
 static void fps_interp_disable(const char *reason){
@@ -804,6 +804,7 @@ typedef struct FPSBoneStats {
     unsigned decoded,cached,player_calls,player_unsupported,ref_identity,ref_remap,ref_table,ref_count,ref_format,ref_read,player_changed;
     unsigned player_seed,player_clip_bridge,player_gap,player_invalid,player_root_refused;
     unsigned player_joint_hold,player_joint_nonrigid,player_joint_ambiguous,player_translation_refused,player_clip_reset,player_cache_reset;
+    unsigned player_translation_pairs,player_translation_large,player_translation_hold,player_translation_max;
 } FPSBoneStats;
 typedef struct FPSBoneScope {
     void *actor;
@@ -866,7 +867,7 @@ bad_count: ++fps_bone_stats.ref_count;return 0;
  * together. Do not mix a partial skeletal pose with interpolated roots.
  * Equal matrices remain bit-exact (including native quantization). */
 static int fps_bone_midpoint(const FPSBoneMatrix *a,const FPSBoneMatrix *b,FPSBoneMatrix *m,unsigned n,unsigned player){
-    unsigned i,j;
+    unsigned i,j,large_pair=0;
     for(i=0;i<n;++i){
         m[i]=b[i];
         if(memcmp(a[i].basis,b[i].basis,sizeof(a[i].basis))){
@@ -884,12 +885,39 @@ static int fps_bone_midpoint(const FPSBoneMatrix *a,const FPSBoneMatrix *b,FPSBo
                 }
             }
         }
-        for(j=0;j<3u;++j){
+        if(fps_bone_pose_mode){
+            unsigned hold=0;
+            /* The native converter 0x4024a0 reads the last three words
+             * as signed translations, not Q12 matrix coefficients. For
+             * the same validated skeleton on adjacent frames, a convex
+             * midpoint of two signed shorts is always representable.
+             * The old 512 limit conflated model units with camera units.
+             * A delta spanning more than half the signed range can
+             * indicate a wrap: keep this joint's earlier translation
+             * together rather than corrupting the entire pose. */
+            for(j=0;j<3u;++j){
+                int d=(int)b[i].pos[j]-a[i].pos[j];
+                unsigned mag=(unsigned)(d<0?-d:d);
+                if(mag>512u){
+                    large_pair=1;
+                    if(player)++fps_bone_stats.player_translation_large;
+                }
+                if(player && mag>fps_bone_stats.player_translation_max)
+                    fps_bone_stats.player_translation_max=mag;
+                if(mag>32767u)hold=1;
+                m[i].pos[j]=(int16_t)((int)a[i].pos[j]+d/2);
+            }
+            if(hold){
+                memcpy(m[i].pos,a[i].pos,sizeof(m[i].pos));
+                if(player)++fps_bone_stats.player_translation_hold;
+            }
+        }else for(j=0;j<3u;++j){
             int d=(int)b[i].pos[j]-a[i].pos[j];
             if(d>512 || d< -512){if(player)++fps_bone_stats.player_translation_refused;return 0;}
             m[i].pos[j]=(int16_t)((int)a[i].pos[j]+d/2);
         }
     }
+    if(player && large_pair)++fps_bone_stats.player_translation_pairs;
     return 1;
 }
 static void fps_bone_seed(FPSBoneHistory *h,const FPSBoneIdentity *id,uint32_t frame,const FPSBoneMatrix *pose){
@@ -1000,6 +1028,11 @@ static void fps_bone_report(void){
             w->player_joint_nonrigid,w->player_joint_ambiguous,w->player_translation_refused);
         fps_timing_log(line);
     }
+    if(fps_bone_pose_mode){
+        snprintf(line,sizeof(line),"FPS-BONE-TRANSLATION: epoch=%u large_pairs=%u large_axes=%u held_joints=%u max_native_delta=%u",
+            fps_logic_epoch,w->player_translation_pairs,w->player_translation_large,w->player_translation_hold,w->player_translation_max);
+        fps_timing_log(line);
+    }
     memset(&fps_bone_stats,0,sizeof(fps_bone_stats));
 }
 static int fps_bone_install(void){
@@ -1033,14 +1066,15 @@ static void fps_interp_select_mode(void){
     if(!strcmp(mode,"off"))fps_interp_bench_mode=FPS_INTERP_BENCH_OFF;
     else if(!strcmp(mode,"camera"))fps_interp_test_mode=FPS_INTERP_TEST_CAMERA;
     else if(!strcmp(mode,"body"))fps_interp_test_mode=FPS_INTERP_TEST_BODY;
-    else if(!strcmp(mode,"bones") || !strcmp(mode,"relative") || !strcmp(mode,"relativeworld") || !strcmp(mode,"relativeaffine") || !strcmp(mode,"relativeanim")){
-        if((!strcmp(mode,"relativeworld") || !strcmp(mode,"relativeaffine") || !strcmp(mode,"relativeanim")) && (!fps_interp_visible_armed || !fps_interp_world_preflight())){
+    else if(!strcmp(mode,"bones") || !strcmp(mode,"relative") || !strcmp(mode,"relativeworld") || !strcmp(mode,"relativeaffine") || !strcmp(mode,"relativeanim") || !strcmp(mode,"relativepose")){
+        if((!strcmp(mode,"relativeworld") || !strcmp(mode,"relativeaffine") || !strcmp(mode,"relativeanim") || !strcmp(mode,"relativepose")) && (!fps_interp_visible_armed || !fps_interp_world_preflight())){
             fps_timing_log("FPS-WORLD: preflight refused; native render transforms retained");
             fps_interp_bench_mode=FPS_INTERP_BENCH_OFF;return;
         }
         if(fps_interp_visible_armed && fps_bone_install()){
             fps_interp_test_mode=strcmp(mode,"bones")?FPS_INTERP_TEST_RELATIVE:FPS_INTERP_TEST_BONES;
-            fps_bone_continuous_mode=!strcmp(mode,"relativeanim");
+            fps_bone_pose_mode=!strcmp(mode,"relativepose");
+            fps_bone_continuous_mode=!strcmp(mode,"relativeanim") || fps_bone_pose_mode;
             fps_interp_affine_camera=!strcmp(mode,"relativeaffine") || fps_bone_continuous_mode;
             fps_interp_world_mode=!strcmp(mode,"relativeworld") || fps_interp_affine_camera;
         }
