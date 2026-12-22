@@ -5544,6 +5544,12 @@ static int pacing_gameplay(LONG count) {
       !InterlockedCompareExchange(&pause_in_progress,0,0) &&
       game_hwnd && GetForegroundWindow()==game_hwnd;
 }
+/* Live gate for the redundant native gameplay wait replacement trial. */
+static int pacing_limiter_gameplay_ready(void) {
+  LONG count=InterlockedCompareExchange(&flip_count,0,0);
+  return g_frame_limiter_ready && g_frame_limiter.active && g_frame_limiter.max_fps==60u &&
+      spider_pacing.previous.flip==count && pacing_gameplay(count);
+}
 static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD flags) {
   HRESULT hr; LONG count=InterlockedIncrement(&flip_count);
   SpiderPacingFrame pacing=spider_pacing_begin(count,spider_pacing.enabled && pacing_gameplay(count));
@@ -6495,6 +6501,7 @@ static DWORD initialize_body(LPVOID unused) {
     SpiderEffectWait_Init((unsigned)fps,log_line);
     g_frame_limiter_ready=SpiderFrameLimiter_Init(&g_frame_limiter,(unsigned)fps);
     spider_pacing_init(debug_log_enabled,(unsigned)fps,log_line);
+    spider_pacing.limiter_gameplay_ready=pacing_limiter_gameplay_ready;
     if (!g_frame_limiter_ready) log_line("FPS: ERROR: high-resolution timer initialization failed; limiter disabled");
     else {
       snprintf(line,sizeof(line),"FPS: DirectDraw Flip limiter target=%d FPS (0=disabled)",fps);

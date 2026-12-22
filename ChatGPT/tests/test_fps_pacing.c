@@ -2,6 +2,8 @@
 #include <stdio.h>
 #include "../../fps_pacing_trace.h"
 static unsigned reports;
+static int mock_ready=1;
+static int limiter_ready(void){return mock_ready;}
 static char last[1200],stages[1200];
 static void logger(const char *s){if(strncmp(s,"FPS-PACING-WINDOW:",18)==0){++reports;snprintf(last,sizeof(last),"%s",s);}else if(strncmp(s,"FPS-PACING-STAGES:",18)==0){snprintf(stages,sizeof(stages),"%s",s);}}
 static void frame(LONG flip,LONGLONG entry,int eligible,int success){
@@ -53,5 +55,32 @@ int main(void){
     assert(spider_pacing.window.stage_sum[PACING_RENDER_BUILD]==7.0);
     assert(spider_pacing.window.stage_overlap==0);
     assert(strstr(stages,"native_wait_hook=0"));
+    memset(&spider_pacing,0,sizeof(spider_pacing));mock_trial="";
+    spider_pacing_init(1,60,logger);assert(!spider_pacing.native_wait_trial);
+    spider_pacing.limiter_gameplay_ready=limiter_ready;spider_pacing.native_wait_hook=1;
+    frame(1,100000,1,1);
+    mock_now=112000;assert(spider_pacing_span_begin(PACING_NATIVE_WAIT));
+    assert(!spider_pacing_try_bypass_wait(1,1,1));
+    spider_pacing_span_end(PACING_NATIVE_WAIT,1);
+    memset(&spider_pacing,0,sizeof(spider_pacing));mock_trial="1";
+    spider_pacing_init(1,60,logger);assert(spider_pacing.native_wait_trial);
+    spider_pacing.limiter_gameplay_ready=limiter_ready;spider_pacing.native_wait_hook=1;
+    assert(!spider_pacing_try_bypass_wait(1,1,1)); /* no previous Flip */
+    frame(1,100000,1,1);mock_now=112000;
+    assert(spider_pacing_span_begin(PACING_NATIVE_WAIT));
+    assert(!spider_pacing_try_bypass_wait(2,1,1));
+    assert(!spider_pacing_try_bypass_wait(1,0,1));
+    assert(!spider_pacing_try_bypass_wait(1,1,0));
+    mock_ready=0;assert(!spider_pacing_try_bypass_wait(1,1,1));mock_ready=1;
+    mock_now=400000;assert(!spider_pacing_try_bypass_wait(1,1,1));mock_now=112000;
+    spider_pacing.native_wait_hook=0;assert(!spider_pacing_try_bypass_wait(1,1,1));spider_pacing.native_wait_hook=1;
+    spider_pacing.limiter_gameplay_ready=NULL;assert(!spider_pacing_try_bypass_wait(1,1,1));spider_pacing.limiter_gameplay_ready=limiter_ready;
+    assert(!spider_pacing.native_wait_bypassed);
+    assert(spider_pacing_try_bypass_wait(1,1,1));
+    assert(spider_pacing.native_wait_bypassed==1);
+    spider_pacing_span_end(PACING_NATIVE_WAIT,1);
+    frame(2,116667,1,1);
+    assert(spider_pacing.window.native_wait_bypassed==1 && !spider_pacing.native_wait_bypassed);
+    puts("PASS guarded native wait trial");
     puts("PASS pacing trace: 120 good intervals, stall, gap, failed presentation, pause, foreign thread, mode gates");return 0;
 }

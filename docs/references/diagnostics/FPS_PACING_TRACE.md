@@ -35,3 +35,16 @@ Disassembly of the supplied SHA-verified retail image confirms a conditional gam
 Existing update and render-build hook boundaries now measure spans only when pacing tracing is enabled. `FPS-PACING-STAGES` partitions the between-hooks time into native update/diagnostic wrapper, render-build/restore wrapper, conditional native wait, and residual other work (e.g. actual downstream draw submission, scheduling, and diagnostics). Scopes crossing a Flip contribute only their intersection with the measured between-hooks interval; overlapping/invalid samples are not attributed. Slow samples use submission gaps >=25 ms. Compare worst-stage values and slow-stage averages; `native_wait_hook=1` confirms the wait observer armed. This is CPU wall time, not measured GPU execution. All presentation, simulation, and interpolation behavior remains unchanged.
 
 For build 503, use quiet mode and the same 60 FPS/relativenpc bank test without capture. Reuse the same INI. Report the full log.
+
+
+## Build 504: opt-in native gameplay wait replacement
+
+Build 503: 5,760 measured submission intervals, 123 >=25 ms (92 >=33 ms), and all 123 slow intervals coincided with the native wait. On these slow intervals the mean native wait was 24.03 ms versus 2.81 ms overall; render-build mean was 7.19 ms versus 7.13 ms overall. This supports a targeted trial, not a change to the original timer or fixed-step simulation.
+
+With `SPIDERMAN2K1FIX_NATIVE_WAIT_TRIAL=1` and pacing tracing enabled, bypass the single verified gameplay-loop wait call only on the owning thread in stable fixed-logic 60 FPS gameplay with a live foreground limiter and a recent successful Flip. The original function is still invoked for all ineligible calls and other native callers are untouched. The trial is off by default. `native_wait_trial` reports opt-in; `native_wait_bypassed` counts skipped native waits per window, while `native_wait_calls` counts all observed calls. The simulated cadence and render interpolation code are otherwise unchanged.
+
+Repeat the same bank gameplay for about one minute without capture, using FPSLimit=60, Log=1 and FPSTimingTrace=1:
+```bash
+WINEDEBUG=-all SPIDERMAN2K1FIX_INTERP_MODE=relativenpc SPIDERMAN2K1FIX_PACING_TRACE=1 SPIDERMAN2K1FIX_NATIVE_WAIT_TRIAL=1 wine SpiderMan2k1Fix.exe
+```
+Compare submission interval histograms and native wait counts, check gameplay speed, player/NPC animation and decor stability. Also check pause/menu transitions. Do not enable by default until the in-game test is validated.

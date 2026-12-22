@@ -2,7 +2,9 @@
 #define SPIDER_FPS_PACING_TRACE_H
 /* Passive, opt-in 60 FPS presentation profile. QPC CPU/API boundaries only;
  * neither a successful primary Blt nor its return proves physical scanout.
- * No waiting, render-state changes, timing writes or per-frame file writes. */
+ * No render-state changes, timing writes or per-frame file writes. The
+ * independently opted-in native wait trial is guarded by live gameplay,
+ * an active 60 FPS limiter and the established fixed-logic pilot. */
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -18,7 +20,7 @@ typedef struct SpiderPacingFrame {
     LONG flip;
     LONGLONG entry,wait_in,wait_out,submit,complete,end;
     LONGLONG stage[PACING_STAGES];
-    unsigned native_wait_calls;
+    unsigned native_wait_calls,native_wait_bypassed;
 } SpiderPacingFrame;
 enum SpiderPacingPhase {
     PACING_ENTRY, PACING_SUBMIT, PACING_COMPLETE, PACING_BETWEEN,
@@ -32,7 +34,7 @@ typedef struct SpiderPacingWindow {
     double stage_sum[PACING_STAGES],stage_max[PACING_STAGES],stage_worst[PACING_STAGES];
     double other_sum,other_max,other_worst;
     double slow_stage_sum[PACING_STAGES],slow_other_sum;
-    unsigned stage_n,slow_n,stage_overlap,native_wait_calls,slow_with_wait;
+    unsigned stage_n,slow_n,stage_overlap,native_wait_calls,native_wait_bypassed,slow_with_wait;
     int worst_stage_valid;
 } SpiderPacingWindow;
 static struct {
@@ -42,7 +44,9 @@ static struct {
     SpiderPacingFrame previous;
     SpiderPacingWindow window;
     SpiderPacingSpan spans[PACING_STAGES];
-    int native_wait_hook;
+    int native_wait_hook,native_wait_trial;
+    unsigned native_wait_bypassed;
+    int (*limiter_gameplay_ready)(void);
     void (*logger)(const char *);
 } spider_pacing;
 
@@ -57,6 +61,9 @@ static void spider_pacing_init(int logging,unsigned cap,void (*logger)(const cha
     logger(spider_pacing.quiet?
         "FPS-PACING: ARMED quiet; suppress only per-draw WORLD-DEPTH: DRAW and FPS-WORLD-POSE log writes; CPU/API timestamps, not scanout":
         "FPS-PACING: ARMED full; existing log writes unchanged; CPU/API timestamps, not scanout");
+    len=GetEnvironmentVariableA("SPIDERMAN2K1FIX_NATIVE_WAIT_TRIAL",mode,sizeof(mode));
+    spider_pacing.native_wait_trial=len==1u && mode[0]=='1';
+    if(spider_pacing.native_wait_trial)logger("FPS-PACING: native gameplay wait replacement TRIAL requested; guarded by active limiter and fixed logic");
 }
 static LONGLONG spider_pacing_clock(void) {
     LARGE_INTEGER t;
@@ -66,6 +73,7 @@ static LONGLONG spider_pacing_clock(void) {
  * that scope active but restart accumulation at the end of the Flip. */
 static void spider_pacing_span_reset(LONGLONG end) {
     unsigned i;
+    spider_pacing.native_wait_bypassed=0;
     for(i=0;i<PACING_STAGES;++i){
         SpiderPacingSpan *p=&spider_pacing.spans[i];
         p->ticks=0;p->calls=0;
@@ -97,6 +105,19 @@ static void spider_pacing_span_snapshot(SpiderPacingFrame *f) {
         if(p->start && f->entry>=p->start)f->stage[i]+=f->entry-p->start;
     }
     f->native_wait_calls=spider_pacing.spans[PACING_NATIVE_WAIT].calls;
+    f->native_wait_bypassed=spider_pacing.native_wait_bypassed;
+}
+/* Never replace a native wait without a recent successful foreground
+ * presentation, a functioning 60 FPS limiter, one-tick argument and an
+ * authenticated stable simulation context supplied by the callsite. */
+static int spider_pacing_try_bypass_wait(unsigned ticks,int profile,int stable) {
+    LONGLONG now;
+    if(!spider_pacing.native_wait_trial || !spider_pacing.native_wait_hook ||
+       !profile || !stable || ticks!=1u || !spider_pacing.previous.end ||
+       !spider_pacing.limiter_gameplay_ready || !spider_pacing.limiter_gameplay_ready())return 0;
+    now=spider_pacing_clock();
+    if(now<spider_pacing.previous.end || now-spider_pacing.previous.end>spider_pacing.frequency/4)return 0;
+    ++spider_pacing.native_wait_bypassed;return 1;
 }
 static void spider_pacing_reset(void) {
     memset(&spider_pacing.previous,0,sizeof(spider_pacing.previous));
@@ -145,12 +166,12 @@ static void spider_pacing_report(LONG flip) {
         w->no_wait,w->work_over,(long)w->worst_flip,w->worst[PACING_SUBMIT],w->worst[PACING_BETWEEN],w->worst[PACING_HOOK],w->worst[PACING_WAIT],w->worst[PACING_PRE_BLIT],w->worst[PACING_BLIT],w->worst[PACING_POST]);
     spider_pacing.logger(line);
     if(w->stage_n){
-        snprintf(line,sizeof(line),"FPS-PACING-STAGES: flip=%ld..%ld intervals=%u valid=%u overlap=%u native_wait_hook=%d native_wait_calls=%u slow_intervals=%u slow_with_wait=%u "
+        snprintf(line,sizeof(line),"FPS-PACING-STAGES: flip=%ld..%ld intervals=%u valid=%u overlap=%u native_wait_hook=%d native_wait_calls=%u native_wait_trial=%d native_wait_bypassed=%u slow_intervals=%u slow_with_wait=%u "
             "logic_avg_ms=%.3f render_build_avg_ms=%.3f native_wait_avg_ms=%.3f other_avg_ms=%.3f "
             "logic_max_ms=%.3f render_build_max_ms=%.3f native_wait_max_ms=%.3f other_max_ms=%.3f "
             "slow_logic_avg_ms=%.3f slow_render_build_avg_ms=%.3f slow_native_wait_avg_ms=%.3f slow_other_avg_ms=%.3f "
             "worst_flip=%ld worst_stage_valid=%d worst_logic_ms=%.3f worst_render_build_ms=%.3f worst_native_wait_ms=%.3f worst_other_ms=%.3f",
-            (long)w->first_flip,(long)flip,w->n,w->stage_n,w->stage_overlap,spider_pacing.native_wait_hook,w->native_wait_calls,w->slow_n,w->slow_with_wait,
+            (long)w->first_flip,(long)flip,w->n,w->stage_n,w->stage_overlap,spider_pacing.native_wait_hook,w->native_wait_calls,spider_pacing.native_wait_trial,w->native_wait_bypassed,w->slow_n,w->slow_with_wait,
             w->stage_sum[0]/w->stage_n,w->stage_sum[1]/w->stage_n,w->stage_sum[2]/w->stage_n,w->other_sum/w->stage_n,
             w->stage_max[0],w->stage_max[1],w->stage_max[2],w->other_max,
             w->slow_n?w->slow_stage_sum[0]/w->slow_n:0.,w->slow_n?w->slow_stage_sum[1]/w->slow_n:0.,w->slow_n?w->slow_stage_sum[2]/w->slow_n:0.,w->slow_n?w->slow_other_sum/w->slow_n:0.,
@@ -196,6 +217,7 @@ static void spider_pacing_collect(const SpiderPacingFrame *f,int valid) {
     }
     if(stage_valid){
         ++w->stage_n;w->native_wait_calls+=f->native_wait_calls;
+        w->native_wait_bypassed+=f->native_wait_bypassed;
         w->other_sum+=other;if(other>w->other_max)w->other_max=other;
         for(i=0;i<PACING_STAGES;++i){w->stage_sum[i]+=stage[i];if(stage[i]>w->stage_max[i])w->stage_max[i]=stage[i];}
         if(d[PACING_SUBMIT]>=25.0){

@@ -1589,10 +1589,21 @@ static void __cdecl fps_logic_render_hook(void){
 #ifdef SPIDER_FPS_PACING_TRACE_H
 /* Native minimum-tick wait: only observe the gameplay-loop CALL after
  * the tick comparison at 0x455b4e. Other callers (startup, menus, etc.)
- * remain untouched. Preserve the argument and execute the original once. */
+ * remain untouched. Observation is the default. In the explicit trial,
+ * let the verified QPC limiter own presentation cadence only for a stable
+ * fixed-logic gameplay opportunity; preserve every other original wait. */
 static void __cdecl fps_pacing_native_wait_hook(unsigned ticks){
-    int profile=spider_pacing_span_begin(PACING_NATIVE_WAIT);
-    ((void (__cdecl *)(unsigned))(uintptr_t)0x4e5d60u)(ticks);
+    int profile=spider_pacing_span_begin(PACING_NATIVE_WAIT),stable=0;
+    if(spider_pacing.native_wait_trial && profile && ticks==1u &&
+       fps_timing_enabled && fps_timing_script_cap==60u && fps_logic_eligible &&
+       fps_fixed_camera_installed && fps_fixed_valid && GetCurrentThreadId()==fps_timing_thread &&
+       !fps_fixed_rendering && !fps_logic_in_render && !fps_interp_camera_applied && !fps_interp_active){
+        FPSFixedSample s={0};
+        stable=fps_fixed_sample(&s) && fps_fixed_same(&s,&fps_fixed_prev) &&
+            s.logic.frame==fps_fixed_prev.logic.frame && s.logic.tick-fps_fixed_prev.logic.tick<=6u;
+    }
+    if(!spider_pacing_try_bypass_wait(ticks,profile,stable))
+        ((void (__cdecl *)(unsigned))(uintptr_t)0x4e5d60u)(ticks);
     spider_pacing_span_end(PACING_NATIVE_WAIT,profile);
 }
 static void fps_pacing_native_wait_install(void){
@@ -1614,7 +1625,10 @@ static void fps_pacing_native_wait_install(void){
     if(!spider_pacing.native_wait_hook){memcpy((void*)site,ctx+11,sizeof(patch));FlushInstructionCache(GetCurrentProcess(),(void*)site,sizeof(patch));}
     if(!VirtualProtect((void*)page,si.dwPageSize,protection,&ignored))fps_timing_log("FPS-PACING: native wait page protection restore warning");
  done:
-    fps_timing_log(spider_pacing.native_wait_hook?"FPS-PACING: authenticated native gameplay tick wait observer installed; original wait retained":"FPS-PACING: native wait preflight/install refused; original wait retained");
+    fps_timing_log(spider_pacing.native_wait_hook?(spider_pacing.native_wait_trial?
+        "FPS-PACING: authenticated native gameplay tick wait trial installed; original wait remains fallback":
+        "FPS-PACING: authenticated native gameplay tick wait observer installed; original wait retained"):
+        "FPS-PACING: native wait preflight/install refused; original wait retained");
 }
 #endif
 static void __cdecl fps_fixed_camera_hook(void *list,int flags){
