@@ -17,8 +17,9 @@ static void frame(LONG flip,LONGLONG entry,int eligible,int success){
 }
 int main(void){
     unsigned i;
-    spider_pacing_init(0,60,logger);assert(!spider_pacing.enabled);
-    spider_pacing_init(1,30,logger);assert(!spider_pacing.enabled);
+    spider_pacing_init(0,60,logger);assert(!spider_pacing.enabled && spider_pacing.native_wait_enabled);
+    memset(&spider_pacing,0,sizeof(spider_pacing));
+    spider_pacing_init(1,30,logger);assert(!spider_pacing.enabled && !spider_pacing.native_wait_enabled);
     spider_pacing_init(1,60,logger);assert(spider_pacing.enabled && spider_pacing.quiet);
     for(i=0;i<121;++i)frame((LONG)i+1,100000+(LONGLONG)i*16667,1,1);
     assert(reports==1 && strstr(last,"intervals=120") && strstr(last,"submit_hist=0,0,120,0,0,0"));
@@ -55,15 +56,15 @@ int main(void){
     assert(spider_pacing.window.stage_sum[PACING_RENDER_BUILD]==7.0);
     assert(spider_pacing.window.stage_overlap==0);
     assert(strstr(stages,"native_wait_hook=0"));
-    memset(&spider_pacing,0,sizeof(spider_pacing));mock_trial="";
-    spider_pacing_init(1,60,logger);assert(!spider_pacing.native_wait_trial);
+    memset(&spider_pacing,0,sizeof(spider_pacing));mock_trial="0";
+    spider_pacing_init(1,60,logger);assert(!spider_pacing.native_wait_enabled);
     spider_pacing.limiter_gameplay_ready=limiter_ready;spider_pacing.native_wait_hook=1;
     frame(1,100000,1,1);
     mock_now=112000;assert(spider_pacing_span_begin(PACING_NATIVE_WAIT));
     assert(!spider_pacing_try_bypass_wait(1,1,1));
     spider_pacing_span_end(PACING_NATIVE_WAIT,1);
-    memset(&spider_pacing,0,sizeof(spider_pacing));mock_trial="1";
-    spider_pacing_init(1,60,logger);assert(spider_pacing.native_wait_trial);
+    memset(&spider_pacing,0,sizeof(spider_pacing));mock_trial="";
+    spider_pacing_init(1,60,logger);assert(spider_pacing.native_wait_enabled);
     spider_pacing.limiter_gameplay_ready=limiter_ready;spider_pacing.native_wait_hook=1;
     assert(!spider_pacing_try_bypass_wait(1,1,1)); /* no previous Flip */
     frame(1,100000,1,1);mock_now=112000;
@@ -81,6 +82,27 @@ int main(void){
     spider_pacing_span_end(PACING_NATIVE_WAIT,1);
     frame(2,116667,1,1);
     assert(spider_pacing.window.native_wait_bypassed==1 && !spider_pacing.native_wait_bypassed);
-    puts("PASS guarded native wait trial");
+    /* No trace, no INI diagnostic: the same runtime guard still applies,
+     * but no buckets, intermediate marks or native-wait stats are collected. */
+    memset(&spider_pacing,0,sizeof(spider_pacing));mock_trial="0";mock_mode="";
+    spider_pacing_init(0,60,logger);
+    assert(spider_pacing.native_wait_enabled && !spider_pacing.enabled);
+    spider_pacing.limiter_gameplay_ready=limiter_ready;spider_pacing.native_wait_hook=1;
+    frame(1,100000,1,1);
+    assert(spider_pacing.previous.flip==1 && spider_pacing.previous.end==111000);
+    assert(!spider_pacing.previous.submit && !spider_pacing.window.n);
+    mock_now=112000;assert(!spider_pacing_span_begin(PACING_NATIVE_WAIT));
+    assert(spider_pacing_try_bypass_wait(1,0,1));
+    assert(!spider_pacing.native_wait_bypassed);
+    mock_thread=2;assert(!spider_pacing_try_bypass_wait(1,0,1));mock_thread=1;
+    assert(!spider_pacing_try_bypass_wait(2,0,1));
+    assert(!spider_pacing_try_bypass_wait(1,0,0));
+    mock_now=400000;assert(!spider_pacing_try_bypass_wait(1,0,1));
+    frame(2,116667,1,0);assert(!spider_pacing.previous.end);
+    frame(3,133334,1,1);frame(4,150001,0,1);assert(!spider_pacing.previous.end);
+    memset(&spider_pacing,0,sizeof(spider_pacing));mock_trial="";mock_mode="";
+    spider_pacing_init(1,60,logger);
+    assert(!spider_pacing.enabled && spider_pacing.native_wait_enabled);
+    puts("PASS guarded native wait, default-on without telemetry");
     puts("PASS pacing trace: 120 good intervals, stall, gap, failed presentation, pause, foreign thread, mode gates");return 0;
 }

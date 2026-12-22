@@ -708,7 +708,7 @@ refused:
 static void fps_interp_world_trace(void){
     int32_t base[3],camera_actor_pos[3]={0,0,0};float view[16];char line[768];
     const FPSInterpPose *a=&fps_interp_camera_before,*b=fps_interp_camera_applied?&fps_interp_camera_candidate:a;
-    if(!fps_interp_world_mode || !fps_interp_active || fps_interp_world_trace_count>=3600u)return;
+    if(!fps_timing_enabled || !fps_interp_world_mode || !fps_interp_active || fps_interp_world_trace_count>=3600u)return;
     if(!fps_timing_read(0x56f1f8u,base,sizeof(base)) ||
        !fps_timing_read(0x56e778u,view,sizeof(view)))return;
     if(fps_fixed_prev.camera)fps_timing_read((uintptr_t)fps_fixed_prev.camera+8u,camera_actor_pos,sizeof(camera_actor_pos));
@@ -1132,7 +1132,11 @@ static int fps_bone_install(void){
 static void fps_interp_select_mode(void){
     char mode[16],line[160];DWORD len;
     len=GetEnvironmentVariableA("SPIDERMAN2K1FIX_INTERP_MODE",mode,sizeof(mode));
-    if(!len || len>=sizeof(mode)){fps_interp_bench_init();return;}
+    if(!len || len>=sizeof(mode)){
+        if(fps_timing_enabled)fps_interp_bench_init();
+        if(fps_interp_bench_enabled)return;
+        strcpy(mode,"relativenpc"); /* validated default at 60 FPS */
+    }
     if(!strcmp(mode,"off"))fps_interp_bench_mode=FPS_INTERP_BENCH_OFF;
     else if(!strcmp(mode,"camera"))fps_interp_test_mode=FPS_INTERP_TEST_CAMERA;
     else if(!strcmp(mode,"body"))fps_interp_test_mode=FPS_INTERP_TEST_BODY;
@@ -1183,7 +1187,8 @@ static void __cdecl fps_interp_camera_hook(void *camera,void *viewport,void *pag
     int profile=fps_interp_bench_in_render && GetCurrentThreadId()==fps_timing_thread;
     if(fps_interp_bench_mode==FPS_INTERP_BENCH_OFF){fps_interp_camera_original(camera,viewport,page);return;}
     if(profile)probe=fps_interp_perf_now();
-    if(GetCurrentThreadId()==fps_timing_thread && fps_fixed_rendering && fps_fixed_valid && fps_logic_in_render && fps_logic_watch()){
+    if(GetCurrentThreadId()==fps_timing_thread && fps_fixed_rendering && fps_fixed_valid && fps_logic_in_render &&
+       fps_timing_fixed60 && fps_logic_eligible){
         if(!fps_interp_active && (uintptr_t)camera==0x56f1b0u && (uintptr_t)viewport==0x54d490u &&
            fps_fixed_sample(&s) && fps_fixed_same(&s,&fps_fixed_prev) && s.logic.frame==fps_fixed_prev.logic.frame){
             if(fps_interp_read_camera(&fps_interp_camera_before)){
@@ -1416,9 +1421,9 @@ static int fps_fixed_update(void){
     int stable,run=1,watch;
     fps_fixed_skip_camera=0;
     if(!fps_fixed_camera_installed || fps_timing_script_cap!=60u ||
-       !fps_timing_enabled || !fps_logic_eligible || !fps_fixed_sample(&a)){
-        if(fps_fixed_valid && !fps_timing_enabled)
-            fps_timing_log("FPS-FIXED-LOGIC: timing diagnostics ended; native cadence restored");
+       !fps_timing_fixed60 || !fps_logic_eligible || !fps_fixed_sample(&a)){
+        if(fps_fixed_valid && !fps_timing_fixed60)
+            fps_timing_log("FPS-FIXED-LOGIC: functional timing gate closed; native cadence restored");
         fps_fixed_reset();return 0;
     }
     delta=a.logic.tick-fps_fixed_prev.logic.tick;
@@ -1430,7 +1435,7 @@ static int fps_fixed_update(void){
     }
     if(!fps_fixed_announced){
         fps_fixed_announced=1;
-        fps_timing_log("FPS-FIXED-LOGIC: branch-only trial ACTIVE; 30Hz simulation, 60 FPS presentation; render pilot separately reported");
+        fps_timing_log("FPS-FIXED-LOGIC: built-in ACTIVE; 30Hz simulation, 60 FPS presentation; guarded interpolation");
     }
     if(stable && fps_logic_watch() && fps_logic_stats.opportunities==FPS_LOGIC_WINDOW){
         fps_fixed_report();memset(&fps_logic_stats,0,sizeof(fps_logic_stats));
@@ -1450,13 +1455,15 @@ static int fps_fixed_update(void){
         fps_timing_script_cap=cap;
     }
     if(!fps_fixed_sample(&b) || !fps_fixed_same(&a,&b) || !fps_logic_eligible ||
-       !fps_timing_enabled || b.logic.frame-a.logic.frame!=(unsigned)run){
+       !fps_timing_fixed60 || b.logic.frame-a.logic.frame!=(unsigned)run){
         fps_fixed_reset();return 1;
     }
     /* Store the PRE-update tick but the POST-update frame count. A change
      * from outside this call is a discontinuity; never skip across it. */
     fps_fixed_prev=b;fps_fixed_prev.logic.tick=a.logic.tick;
     fps_fixed_skip_camera=!run;
+    /* Interpolation needs the render opportunity even without telemetry. */
+    fps_logic_pending_render=stable;
     if(watch){
         ++fps_logic_stats.opportunities;
         fps_logic_stats.ticks+=delta;++fps_logic_stats.delta_hist[delta];
@@ -1467,7 +1474,6 @@ static int fps_fixed_update(void){
             if(!q)++fps_logic_stats.queue_missing;
             else if(q>1u)++fps_logic_stats.queue_multiple;
         }else ++fps_logic_stats.skipped;
-        fps_logic_pending_render=1;
     }else if(!stable){
         /* Baseline is not part of a measured window (including any queue
          * and animation probes executed during its original update). */
@@ -1554,12 +1560,12 @@ static void __cdecl fps_logic_queue_hook(void){
 }
 static void fps_logic_render_impl(void){
     int watch=fps_logic_pending_render && fps_logic_watch() && !fps_logic_in_render;
+    int scope=watch || (fps_timing_fixed60 && fps_logic_eligible && fps_fixed_valid &&
+        fps_logic_pending_render && !fps_logic_in_render && GetCurrentThreadId()==fps_timing_thread);
     int profile=watch && fps_fixed_valid && fps_interp_bench_enabled;
     uint64_t start=0,restore=0;
-    if(watch){
-        ++fps_logic_stats.render_calls;fps_logic_pending_render=0;
-        fps_logic_in_render=1;
-    }
+    if(watch)++fps_logic_stats.render_calls;
+    if(scope){fps_logic_pending_render=0;fps_logic_in_render=1;}
     /* Always draw each frame. Gate ONLY the known camera actor list
      * dispatch within render, never the entire render routine. */
     if(GetCurrentThreadId()==fps_timing_thread)fps_fixed_rendering=1;
@@ -1575,7 +1581,7 @@ static void fps_logic_render_impl(void){
         fps_interp_perf_add(&fps_interp_perf.render,start);
         ++fps_interp_perf.frames;fps_interp_bench_in_render=0;
     }
-    if(watch)fps_logic_in_render=0;
+    if(scope)fps_logic_in_render=0;
 }
 static void __cdecl fps_logic_render_hook(void){
 #ifdef SPIDER_FPS_PACING_TRACE_H
@@ -1589,13 +1595,12 @@ static void __cdecl fps_logic_render_hook(void){
 #ifdef SPIDER_FPS_PACING_TRACE_H
 /* Native minimum-tick wait: only observe the gameplay-loop CALL after
  * the tick comparison at 0x455b4e. Other callers (startup, menus, etc.)
- * remain untouched. Observation is the default. In the explicit trial,
- * let the verified QPC limiter own presentation cadence only for a stable
+ * remain untouched. Let the verified QPC limiter own presentation cadence only for a stable
  * fixed-logic gameplay opportunity; preserve every other original wait. */
 static void __cdecl fps_pacing_native_wait_hook(unsigned ticks){
     int profile=spider_pacing_span_begin(PACING_NATIVE_WAIT),stable=0;
-    if(spider_pacing.native_wait_trial && profile && ticks==1u &&
-       fps_timing_enabled && fps_timing_script_cap==60u && fps_logic_eligible &&
+    if(spider_pacing.native_wait_enabled && (!spider_pacing.enabled || profile) && ticks==1u &&
+       fps_timing_fixed60 && fps_timing_script_cap==60u && fps_logic_eligible &&
        fps_fixed_camera_installed && fps_fixed_valid && GetCurrentThreadId()==fps_timing_thread &&
        !fps_fixed_rendering && !fps_logic_in_render && !fps_interp_camera_applied && !fps_interp_active){
         FPSFixedSample s={0};
@@ -1612,7 +1617,7 @@ static void fps_pacing_native_wait_install(void){
     static const BYTE entry[]={0xa1,0xa0,0x4c,0x6b,0x00,0x8b,0x4c,0x24,0x04,0x03,0xc1,0x8b,0x0d,0xa0,0x4c,0x6b,0x00,0x3b,0xc8,0x73,0x0a,0x8b,0x0d,0xa0,0x4c,0x6b,0x00,0x3b,0xc8,0x72,0xf6,0xc3};
     static const uintptr_t site=0x455b59u;
     BYTE patch[5]={0xe8,0,0,0,0};uint32_t rel;DWORD protection,ignored;SYSTEM_INFO si;uintptr_t page;
-    if(attempted || !spider_pacing.enabled)return;
+    if(attempted || (!spider_pacing.enabled && !spider_pacing.native_wait_enabled))return;
     attempted=1;
     if(!fps_timing_sig(0x455b4eu,ctx,sizeof(ctx)) || !fps_timing_sig(0x4e5d60u,entry,sizeof(entry)))goto done;
     GetSystemInfo(&si);if(si.dwPageSize<sizeof(patch))goto done;
@@ -1625,8 +1630,8 @@ static void fps_pacing_native_wait_install(void){
     if(!spider_pacing.native_wait_hook){memcpy((void*)site,ctx+11,sizeof(patch));FlushInstructionCache(GetCurrentProcess(),(void*)site,sizeof(patch));}
     if(!VirtualProtect((void*)page,si.dwPageSize,protection,&ignored))fps_timing_log("FPS-PACING: native wait page protection restore warning");
  done:
-    fps_timing_log(spider_pacing.native_wait_hook?(spider_pacing.native_wait_trial?
-        "FPS-PACING: authenticated native gameplay tick wait trial installed; original wait remains fallback":
+    fps_timing_log(spider_pacing.native_wait_hook?(spider_pacing.native_wait_enabled?
+        "FPS-PACING: authenticated native gameplay tick wait replacement installed; original wait remains fallback":
         "FPS-PACING: authenticated native gameplay tick wait observer installed; original wait retained"):
         "FPS-PACING: native wait preflight/install refused; original wait retained");
 }
@@ -1638,7 +1643,7 @@ static void __cdecl fps_fixed_camera_hook(void *list,int flags){
     if(own && fps_fixed_skip_camera){
         /* Recheck every skip at the actual callsite. An intervening
          * transition or changed root forces the complete native call. */
-        if((uintptr_t)list==0x56f3b8u && !flags && fps_timing_enabled &&
+        if((uintptr_t)list==0x56f3b8u && !flags && fps_timing_fixed60 &&
            fps_logic_eligible && fps_fixed_sample(&s) && fps_fixed_same(&s,&fps_fixed_prev)){
             if(watch)++fps_logic_stats.cam_skip;
             return;
@@ -1796,17 +1801,16 @@ done:
     return ok;
 }
 static void fps_logic_onflip(int eligible){
-    /* Keep an armed trial running past the usual census window budget;
-     * only its logging stops. The overall diagnostic enable/context
-     * gates still protect the experimental simulation path. */
+    /* Fixed 60 FPS gameplay remains functional after diagnostics stop.
+     * Passive observers at other caps retain the census budget. */
     fps_logic_eligible=eligible &&
-        (fps_logic_windows<FPS_LOGIC_MAX_WINDOWS || fps_fixed_camera_installed) &&
+        (fps_timing_fixed60 || (fps_timing_enabled && fps_logic_windows<FPS_LOGIC_MAX_WINDOWS)) &&
         fps_logic_install();
     /* Its CALL words occur in the body observer's wider signatures.
      * Install that observer first, including passive 20 FPS runs. */
     if(fps_logic_eligible && fps_obj_install()){
         int anim_ok=fps_anim_install();
-        if(anim_ok && fps_timing_script_cap==60u && fps_timing_enabled)
+        if(anim_ok && fps_timing_script_cap==60u && fps_timing_fixed60)
             if(fps_fixed_install_camera()){
                 fps_interp_install();
 #ifdef SPIDER_FPS_PACING_TRACE_H

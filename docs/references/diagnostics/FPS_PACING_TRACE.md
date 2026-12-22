@@ -48,3 +48,36 @@ Repeat the same bank gameplay for about one minute without capture, using FPSLim
 WINEDEBUG=-all SPIDERMAN2K1FIX_INTERP_MODE=relativenpc SPIDERMAN2K1FIX_PACING_TRACE=1 SPIDERMAN2K1FIX_NATIVE_WAIT_TRIAL=1 wine SpiderMan2k1Fix.exe
 ```
 Compare submission interval histograms and native wait counts, check gameplay speed, player/NPC animation and decor stability. Also check pause/menu transitions. Do not enable by default until the in-game test is validated.
+
+
+## Build 505: validated 60 FPS path is independent of diagnostics
+
+Build 504 was field-validated: 7,800 measured intervals, 59.990 CPU submission FPS,
+7,796 intervals in the 15.5–17.8 ms bucket, zero >=25 ms, maximum 21.917 ms.
+All 4,312 observed native one-tick waits were replaced. 3,901 simulation updates
+over 7,800 opportunities; no missed steps, queue failures or render restore mismatches.
+User validated gameplay.
+
+At FPSLimit=60 the same authenticated fixed-step and relative NPC interpolation
+path is now armed without FPSTimingTrace, with `relativenpc` the default and the
+native wait replacement enabled automatically. Diagnostic report limits no longer
+turn off the functional simulation or renderer. In non-traced mode the native wait
+gate keeps only the last successful foreground Flip timestamp and thread; it does
+not collect per-stage timestamps, histograms or window reports. All previous
+eligibility, original-call fallbacks and 30/20 FPS policies remain in force.
+For diagnostic A/B comparisons only, Log=1 and
+`SPIDERMAN2K1FIX_NATIVE_WAIT_TRIAL=0` retain the original one-tick wait.
+Pacing stage reports now call the policy field `native_wait_enabled`.
+
+Regression test normal play with FPSLimit=60, Log=0, FPSTimingTrace=0, no
+environment mode overrides:
+```bash
+WINEDEBUG=-all wine SpiderMan2k1Fix.exe
+```
+For a journal without enabling the legacy timing diagnostics, use Log=1,
+FPSTimingTrace=0 and:
+```bash
+WINEDEBUG=-all SPIDERMAN2K1FIX_PACING_TRACE=1 wine SpiderMan2k1Fix.exe
+```
+Repeat at 30 FPS with no overrides; verify original cadence, pause/menu and
+transitions. Field validation of this default-on build is still required.

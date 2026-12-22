@@ -5552,7 +5552,7 @@ static int pacing_limiter_gameplay_ready(void) {
 }
 static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD flags) {
   HRESULT hr; LONG count=InterlockedIncrement(&flip_count);
-  SpiderPacingFrame pacing=spider_pacing_begin(count,spider_pacing.enabled && pacing_gameplay(count));
+  SpiderPacingFrame pacing=spider_pacing_begin(count,(spider_pacing.enabled || spider_pacing.native_wait_enabled) && pacing_gameplay(count));
   if(render_perf_enabled)
     render_perf_on_flip(count,
       InterlockedCompareExchange(&menu_upscale_active,0,0)==0 &&
@@ -5678,7 +5678,7 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
   if(InterlockedCompareExchange(&f9_trace_enabled,0,0)==1)
     f9_readback_window();
   report_null_fclose_recovery();
-  if(fps_timing_enabled || fps_timing_script_trial)
+  if(fps_timing_enabled || fps_timing_script_trial || fps_timing_fixed60)
     SpiderFPSTiming_OnFlip(count,
       InterlockedCompareExchange(&menu_upscale_active,0,0)==1,
       InterlockedCompareExchange(&fov_game_height,0,0)>0,

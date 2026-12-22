@@ -1,10 +1,8 @@
 #ifndef SPIDER_FPS_PACING_TRACE_H
 #define SPIDER_FPS_PACING_TRACE_H
-/* Passive, opt-in 60 FPS presentation profile. QPC CPU/API boundaries only;
- * neither a successful primary Blt nor its return proves physical scanout.
- * No render-state changes, timing writes or per-frame file writes. The
- * independently opted-in native wait trial is guarded by live gameplay,
- * an active 60 FPS limiter and the established fixed-logic pilot. */
+/* Guarded 60 FPS native gameplay wait replacement; independent of logging.
+ * Optional presentation profile measures QPC CPU/API boundaries only;
+ * neither a successful primary Blt nor its return proves physical scanout. */
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -44,7 +42,7 @@ static struct {
     SpiderPacingFrame previous;
     SpiderPacingWindow window;
     SpiderPacingSpan spans[PACING_STAGES];
-    int native_wait_hook,native_wait_trial;
+    int native_wait_hook,native_wait_enabled;
     unsigned native_wait_bypassed;
     int (*limiter_gameplay_ready)(void);
     void (*logger)(const char *);
@@ -52,18 +50,27 @@ static struct {
 
 static void spider_pacing_init(int logging,unsigned cap,void (*logger)(const char *)) {
     char mode[8]; DWORD len; LARGE_INTEGER f;
-    if(!logging || cap!=60u || !logger)return;
-    len=GetEnvironmentVariableA("SPIDERMAN2K1FIX_PACING_TRACE",mode,sizeof(mode));
-    if(!(len==1u && mode[0]=='1') && !(len==4u && !strcmp(mode,"full")))return;
-    if(!QueryPerformanceFrequency(&f) || f.QuadPart<=0){logger("FPS-PACING: QPC unavailable");return;}
+    if(cap!=60u || !logger)return;
+    if(!QueryPerformanceFrequency(&f) || f.QuadPart<=0){logger("FPS-PACING: QPC unavailable; original native wait retained");return;}
     spider_pacing.frequency=f.QuadPart;spider_pacing.logger=logger;
-    spider_pacing.quiet=len==1u;spider_pacing.enabled=1;
-    logger(spider_pacing.quiet?
-        "FPS-PACING: ARMED quiet; suppress only per-draw WORLD-DEPTH: DRAW and FPS-WORLD-POSE log writes; CPU/API timestamps, not scanout":
-        "FPS-PACING: ARMED full; existing log writes unchanged; CPU/API timestamps, not scanout");
-    len=GetEnvironmentVariableA("SPIDERMAN2K1FIX_NATIVE_WAIT_TRIAL",mode,sizeof(mode));
-    spider_pacing.native_wait_trial=len==1u && mode[0]=='1';
-    if(spider_pacing.native_wait_trial)logger("FPS-PACING: native gameplay wait replacement TRIAL requested; guarded by active limiter and fixed logic");
+    /* The validated policy is default-on at 60 FPS. Keep the previously
+     * used variable as a diagnostic-only A/B opt-out (0), not a runtime
+     * dependency. No trace/INI setting is needed for normal play. */
+    spider_pacing.native_wait_enabled=1;
+    if(logging){
+        len=GetEnvironmentVariableA("SPIDERMAN2K1FIX_NATIVE_WAIT_TRIAL",mode,sizeof(mode));
+        if(len==1u && mode[0]=='0')spider_pacing.native_wait_enabled=0;
+        len=GetEnvironmentVariableA("SPIDERMAN2K1FIX_PACING_TRACE",mode,sizeof(mode));
+        if((len==1u && mode[0]=='1') || (len==4u && !strcmp(mode,"full"))){
+            spider_pacing.quiet=len==1u;spider_pacing.enabled=1;
+            logger(spider_pacing.quiet?
+                "FPS-PACING: ARMED quiet; suppress only per-draw WORLD-DEPTH: DRAW and FPS-WORLD-POSE log writes; CPU/API timestamps, not scanout":
+                "FPS-PACING: ARMED full; existing log writes unchanged; CPU/API timestamps, not scanout");
+        }
+    }
+    logger(spider_pacing.native_wait_enabled?
+        "FPS-PACING: built-in 60 FPS native gameplay wait replacement; guarded by active limiter and fixed logic":
+        "FPS-PACING: diagnostic opt-out; original native wait retained");
 }
 static LONGLONG spider_pacing_clock(void) {
     LARGE_INTEGER t;
@@ -112,12 +119,14 @@ static void spider_pacing_span_snapshot(SpiderPacingFrame *f) {
  * authenticated stable simulation context supplied by the callsite. */
 static int spider_pacing_try_bypass_wait(unsigned ticks,int profile,int stable) {
     LONGLONG now;
-    if(!spider_pacing.native_wait_trial || !spider_pacing.native_wait_hook ||
-       !profile || !stable || ticks!=1u || !spider_pacing.previous.end ||
+    if(!spider_pacing.native_wait_enabled || !spider_pacing.native_wait_hook ||
+       (spider_pacing.enabled && !profile) || !stable || ticks!=1u ||
+       spider_pacing.thread!=(LONG)GetCurrentThreadId() || !spider_pacing.previous.end ||
        !spider_pacing.limiter_gameplay_ready || !spider_pacing.limiter_gameplay_ready())return 0;
     now=spider_pacing_clock();
     if(now<spider_pacing.previous.end || now-spider_pacing.previous.end>spider_pacing.frequency/4)return 0;
-    ++spider_pacing.native_wait_bypassed;return 1;
+    if(spider_pacing.enabled)++spider_pacing.native_wait_bypassed;
+    return 1;
 }
 static void spider_pacing_reset(void) {
     memset(&spider_pacing.previous,0,sizeof(spider_pacing.previous));
@@ -126,18 +135,18 @@ static void spider_pacing_reset(void) {
 }
 static SpiderPacingFrame spider_pacing_begin(LONG flip,int eligible) {
     SpiderPacingFrame f={0}; LONG tid,owner;
-    if(!spider_pacing.enabled)return f;
+    if(!spider_pacing.enabled && !spider_pacing.native_wait_enabled)return f;
     tid=(LONG)GetCurrentThreadId();
     owner=InterlockedCompareExchange(&spider_pacing.thread,0,0);
     if(!owner && eligible)owner=InterlockedCompareExchange(&spider_pacing.thread,tid,0);
     if(owner && owner!=tid)return f;
     if(!eligible){if(owner==tid)spider_pacing_reset();return f;}
     f.flip=flip;f.entry=spider_pacing_clock();
-    if(f.entry)spider_pacing_span_snapshot(&f);
+    if(f.entry && spider_pacing.enabled)spider_pacing_span_snapshot(&f);
     return f;
 }
 static void spider_pacing_mark(const SpiderPacingFrame *f,LONGLONG *mark) {
-    if(f->entry)*mark=spider_pacing_clock();
+    if(f->entry && spider_pacing.enabled)*mark=spider_pacing_clock();
 }
 static unsigned spider_pacing_bin(double ms) {
     return ms<12.5?0u:ms<15.5?1u:ms<17.8?2u:ms<25.0?3u:ms<33.0?4u:5u;
@@ -166,12 +175,12 @@ static void spider_pacing_report(LONG flip) {
         w->no_wait,w->work_over,(long)w->worst_flip,w->worst[PACING_SUBMIT],w->worst[PACING_BETWEEN],w->worst[PACING_HOOK],w->worst[PACING_WAIT],w->worst[PACING_PRE_BLIT],w->worst[PACING_BLIT],w->worst[PACING_POST]);
     spider_pacing.logger(line);
     if(w->stage_n){
-        snprintf(line,sizeof(line),"FPS-PACING-STAGES: flip=%ld..%ld intervals=%u valid=%u overlap=%u native_wait_hook=%d native_wait_calls=%u native_wait_trial=%d native_wait_bypassed=%u slow_intervals=%u slow_with_wait=%u "
+        snprintf(line,sizeof(line),"FPS-PACING-STAGES: flip=%ld..%ld intervals=%u valid=%u overlap=%u native_wait_hook=%d native_wait_calls=%u native_wait_enabled=%d native_wait_bypassed=%u slow_intervals=%u slow_with_wait=%u "
             "logic_avg_ms=%.3f render_build_avg_ms=%.3f native_wait_avg_ms=%.3f other_avg_ms=%.3f "
             "logic_max_ms=%.3f render_build_max_ms=%.3f native_wait_max_ms=%.3f other_max_ms=%.3f "
             "slow_logic_avg_ms=%.3f slow_render_build_avg_ms=%.3f slow_native_wait_avg_ms=%.3f slow_other_avg_ms=%.3f "
             "worst_flip=%ld worst_stage_valid=%d worst_logic_ms=%.3f worst_render_build_ms=%.3f worst_native_wait_ms=%.3f worst_other_ms=%.3f",
-            (long)w->first_flip,(long)flip,w->n,w->stage_n,w->stage_overlap,spider_pacing.native_wait_hook,w->native_wait_calls,spider_pacing.native_wait_trial,w->native_wait_bypassed,w->slow_n,w->slow_with_wait,
+            (long)w->first_flip,(long)flip,w->n,w->stage_n,w->stage_overlap,spider_pacing.native_wait_hook,w->native_wait_calls,spider_pacing.native_wait_enabled,w->native_wait_bypassed,w->slow_n,w->slow_with_wait,
             w->stage_sum[0]/w->stage_n,w->stage_sum[1]/w->stage_n,w->stage_sum[2]/w->stage_n,w->other_sum/w->stage_n,
             w->stage_max[0],w->stage_max[1],w->stage_max[2],w->other_max,
             w->slow_n?w->slow_stage_sum[0]/w->slow_n:0.,w->slow_n?w->slow_stage_sum[1]/w->slow_n:0.,w->slow_n?w->slow_stage_sum[2]/w->slow_n:0.,w->slow_n?w->slow_other_sum/w->slow_n:0.,
@@ -235,11 +244,17 @@ static void spider_pacing_collect(const SpiderPacingFrame *f,int valid) {
     if(++w->n==PACING_WINDOW){spider_pacing_report(f->flip);memset(w,0,sizeof(*w));}
 }
 static void spider_pacing_finish(SpiderPacingFrame *f,int eligible,int success) {
-    if(!f->entry){
-        if(spider_pacing.enabled && spider_pacing.thread==(LONG)GetCurrentThreadId())spider_pacing_reset();
+    if(spider_pacing.thread!=(LONG)GetCurrentThreadId())return;
+    if(!f->entry){spider_pacing_reset();return;}
+    f->end=spider_pacing_clock();
+    if(!spider_pacing.enabled){
+        /* Only the last successful Flip is needed in normal play; do not
+         * collect histograms, stages or intermediate timestamps. */
+        if(eligible && success && f->end>=f->entry)spider_pacing.previous=*f;
+        else memset(&spider_pacing.previous,0,sizeof(spider_pacing.previous));
         return;
     }
-    f->end=spider_pacing_clock();spider_pacing_collect(f,eligible && success);
+    spider_pacing_collect(f,eligible && success);
     spider_pacing_span_reset(f->end);
 }
 #endif
