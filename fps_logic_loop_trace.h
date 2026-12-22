@@ -574,7 +574,7 @@ static void fps_interp_restore_body(void *actor,const FPSInterpPose *native,cons
 }
 
 /* Private render-pose history, not a game animation/timer patch.
- * The authenticated decoder returns count consecutive 24-byte matrices
+ * Both authenticated native pose paths return consecutive 24-byte matrices
  * (nine Q12 rotation words followed by three translation words).
  * The renderer temporarily swaps two pairs for the player, then restores
  * them. Supply a writable private copy only for the duration of this call. */
@@ -582,7 +582,7 @@ static void fps_interp_restore_body(void *actor,const FPSInterpPose *native,cons
 typedef struct FPSBoneMatrix { int16_t basis[9],pos[3]; } FPSBoneMatrix;
 typedef char FPSBoneMatrixSizeCheck[sizeof(FPSBoneMatrix)==24?1:-1];
 typedef struct FPSBoneIdentity {
-    uint32_t actor,vtable,model,resource,asset,mesh,count,format,clip;
+    uint32_t actor,vtable,model,resource,asset,mesh,count,format,clip,cached,cache_ptr,render_count,mesh_count,decode_count;
 } FPSBoneIdentity;
 typedef struct FPSBoneHistory {
     FPSBoneIdentity id;
@@ -592,6 +592,7 @@ typedef struct FPSBoneHistory {
 } FPSBoneHistory;
 typedef struct FPSBoneStats {
     unsigned calls,unsupported,seed,pairs,repeat,gap,drift,invalid,applied,phase0,phase1,player,changed,root_refused;
+    unsigned decoded,cached,player_calls,player_unsupported,ref_identity,ref_remap,ref_table,ref_count,ref_format,ref_read,player_changed;
 } FPSBoneStats;
 typedef struct FPSBoneScope {
     void *actor;
@@ -605,36 +606,50 @@ static unsigned fps_bone_installed;
 typedef void *(__cdecl *FPSBoneCall)(void *);
 static FPSBoneCall const fps_bone_original=(FPSBoneCall)(uintptr_t)0x433d60u;
 
-static int fps_bone_read_identity(void *actor,const FPSInterpHistory *slot,FPSBoneIdentity *id){
-    BYTE data[0x12cu],resource[0x3au];uint16_t clip,count;uint32_t mesh_count;
+/* Match the renderer's actual resource offset (ESI at the selection site).
+ * The native cached allocator at 0x453c7f uses render_count * 24.
+ * The decoder at 0x433db5 reads its own count from resource[+0x18]->+8;
+ * that is not necessarily the renderer's loop count (+0x38). Never size a
+ * decoder copy from the loop count. Reject remaps rather than guess capacity. */
+static int fps_bone_read_identity(void *actor,const FPSInterpHistory *slot,
+    unsigned cached,uint32_t render_offset,void *native,FPSBoneIdentity *id){
+    BYTE data[0x12cu],resource[0x3au];uint16_t clip,render_count;uint32_t mesh_count,header=0,decode_count=0;
     uintptr_t table;
     memset(id,0,sizeof(*id));
-    if(!fps_timing_read((uintptr_t)actor,data,sizeof(data)))return 0;
+    if(!fps_timing_read((uintptr_t)actor,data,sizeof(data)))goto bad_identity;
     id->actor=(uint32_t)(uintptr_t)actor;memcpy(&id->vtable,data,4);
-    if(id->actor!=slot->key || id->vtable!=slot->current.vtable)return 0;
-    id->model=slot->current.model;id->resource=data[0x1f];
-    if(id->vtable==0x53c464u){
-        uint32_t special=0,remap=0;BYTE selector=0;
-        /* Renderer may substitute another resource slot for the player.
-         * Do not return an array sized for a different geometry. */
-        if(!fps_timing_read(0x6b78f8u,&special,4) ||
-           !fps_timing_read((uintptr_t)actor+0x5e9u,&selector,1))return 0;
-        if(!special && selector &&
-           (!fps_timing_read(0x54ae18u,&remap,4) || remap!=id->resource))return 0;
-    }
+    if(id->actor!=slot->key || id->vtable!=slot->current.vtable)goto bad_identity;
+    id->model=slot->current.model;id->resource=data[0x1f];id->cached=cached;
+    /* ESI is the exact resource-table byte displacement already selected by
+     * the original renderer, including its player-specific remapping. */
+    if(render_offset!=68u*id->resource){++fps_bone_stats.ref_remap;return 0;}
     memcpy(&clip,data+0x12a,2);id->clip=clip;
-    table=0x6b2440u+68u*id->resource;
-    if(!fps_timing_read(table,resource,sizeof(resource)))return 0;
-    memcpy(&id->mesh,resource+0x14,4);memcpy(&id->asset,resource+0x1c,4);
-    memcpy(&count,resource+0x38,2);id->count=count;
-    /* Require the exact same bone count used by the renderer AND decoder.
-     * Player-specific native swaps touch bones 5,6,10,11. */
-    if(id->mesh<8u || id->asset<8u || !count || count>FPS_BONE_MAX ||
-       (id->vtable==0x53c464u && count<12u) ||
-       !fps_timing_read(id->mesh-4u,&mesh_count,4) || mesh_count!=count ||
-       !fps_timing_read(id->asset-8u,&id->format,4) ||
-       (id->format!=0x2au && id->format!=0x2cu))return 0;
+    table=0x6b2440u+render_offset;
+    if(!fps_timing_read(table,resource,sizeof(resource)))goto bad_table;
+    memcpy(&id->mesh,resource+0x14,4);memcpy(&header,resource+0x18,4);
+    memcpy(&id->asset,resource+0x1c,4);
+    memcpy(&render_count,resource+0x38,2);
+    if(id->mesh<8u || !fps_timing_read(id->mesh-4u,&mesh_count,4))goto bad_table;
+    id->render_count=render_count;id->mesh_count=mesh_count;
+    if(!render_count || render_count>FPS_BONE_MAX || mesh_count<render_count)goto bad_count;
+    if(cached){
+        /* Exact native allocated size, no speculative asset reads. */
+        id->count=render_count;id->cache_ptr=(uint32_t)(uintptr_t)native;
+    }else{
+        if(header<8u || id->asset<8u ||
+           !fps_timing_read((uintptr_t)header+8u,&decode_count,4) ||
+           !fps_timing_read(id->asset-8u,&id->format,4))goto bad_table;
+        id->decode_count=decode_count;
+        if(id->format!=0x2au && id->format!=0x2cu){++fps_bone_stats.ref_format;return 0;}
+        if(!decode_count || decode_count>FPS_BONE_MAX ||
+           decode_count<mesh_count || (id->format==0x2cu && decode_count!=mesh_count))goto bad_count;
+        id->count=decode_count;
+    }
+    if((uintptr_t)actor==fps_fixed_prev.player && id->count<12u)goto bad_count;
     return 1;
+bad_identity: ++fps_bone_stats.ref_identity;return 0;
+bad_table: ++fps_bone_stats.ref_table;return 0;
+bad_count: ++fps_bone_stats.ref_count;return 0;
 }
 /* Prepare the midpoint once per adjacent pair, and validate both phases
  * together. Do not mix a partial skeletal pose with interpolated roots.
@@ -679,16 +694,25 @@ static int fps_bone_sample(FPSBoneHistory *h,const FPSBoneIdentity *id,uint32_t 
     if(!h->blend_valid){++fps_bone_stats.invalid;return 0;}
     return 1;
 }
-static void *__cdecl fps_bone_hook(void *actor){
-    void *native=fps_bone_original(actor);
-    FPSBoneIdentity id;FPSBoneHistory *h;FPSBoneMatrix pose[FPS_BONE_MAX];size_t bytes;
+static void *__cdecl fps_bone_hook(void *actor,unsigned flags,uint32_t render_offset){
+    unsigned cached=(flags&4u)!=0,player;
+    void *native;
+    FPSBoneIdentity id={0};FPSBoneHistory *h;FPSBoneMatrix pose[FPS_BONE_MAX];size_t bytes;
     const FPSBoneMatrix *draw;
+    /* Reproduce exactly the original two-way selection, even outside the
+     * active interpolation scope. No native decoder call on cached path. */
+    if(cached)memcpy(&native,(BYTE*)actor+0x184u,sizeof(native));
+    else native=fps_bone_original(actor);
     if(!fps_bone_scope.slot || fps_bone_scope.actor!=actor || GetCurrentThreadId()!=fps_timing_thread)return native;
     ++fps_bone_stats.calls;
+    if(cached)++fps_bone_stats.cached;else ++fps_bone_stats.decoded;
+    player=(uintptr_t)actor==fps_fixed_prev.player;
+    if(player)++fps_bone_stats.player_calls;
     h=&fps_bone_histories[fps_bone_scope.slot-fps_interp_actors];
-    if(!native || !fps_bone_read_identity(actor,fps_bone_scope.slot,&id) ||
-       !fps_timing_read((uintptr_t)native,pose,id.count*sizeof(*pose))){
-        ++fps_bone_stats.unsupported;h->valid=0;return native;
+    if(!native){++fps_bone_stats.ref_read;goto refused;}
+    if(!fps_bone_read_identity(actor,fps_bone_scope.slot,cached,render_offset,native,&id))goto refused;
+    if(!fps_timing_read((uintptr_t)native,pose,id.count*sizeof(*pose))){
+        ++fps_bone_stats.ref_read;goto refused;
     }
     if(!fps_bone_sample(h,&id,fps_interp_frame,pose))return native;
     if(!fps_bone_scope.applied){++fps_bone_stats.root_refused;return native;}
@@ -697,9 +721,18 @@ static void *__cdecl fps_bone_hook(void *actor){
     memcpy(h->draw,draw,bytes); /* native renderer may temporarily swap entries */
     ++fps_bone_stats.applied;
     if(fps_interp_phase)++fps_bone_stats.phase1;else ++fps_bone_stats.phase0;
-    if(id.vtable==0x53c464u)++fps_bone_stats.player;
-    if(memcmp(draw,pose,bytes))++fps_bone_stats.changed;
+    if(player)++fps_bone_stats.player;
+    if(memcmp(draw,pose,bytes)){++fps_bone_stats.changed;if(player)++fps_bone_stats.player_changed;}
     return h->draw;
+refused:
+    ++fps_bone_stats.unsupported;
+    if(player && ++fps_bone_stats.player_unsupported==1u){
+        char line[256];
+        snprintf(line,sizeof(line),"FPS-BONE-PLAYER-REFUSED: cached=%u resource=%u renderer_offset=%u format=%u render_count=%u mesh_count=%u decode_count=%u native_present=%u",
+            cached,id.resource,render_offset,id.format,id.render_count,id.mesh_count,id.decode_count,native!=NULL);
+        fps_timing_log(line);
+    }
+    h->valid=0;return native;
 }
 static void fps_bone_reset(void){
     if(!fps_bone_installed)return;
@@ -707,25 +740,35 @@ static void fps_bone_reset(void){
     memset(&fps_bone_stats,0,sizeof(fps_bone_stats));
 }
 static void fps_bone_report(void){
-    char line[384];const FPSBoneStats *w=&fps_bone_stats;
+    char line[768];const FPSBoneStats *w=&fps_bone_stats;
     if(!fps_bone_installed)return;
     snprintf(line,sizeof(line),"FPS-BONE-WINDOW: epoch=%u calls=%u unsupported=%u seed=%u pairs=%u repeat=%u gap=%u drift=%u invalid=%u applied=%u phase0=%u phase1=%u player=%u changed=%u root_refused=%u",
         fps_logic_epoch,w->calls,w->unsupported,w->seed,w->pairs,w->repeat,w->gap,w->drift,w->invalid,w->applied,w->phase0,w->phase1,w->player,w->changed,w->root_refused);
+    fps_timing_log(line);
+    snprintf(line,sizeof(line),"FPS-BONE-PATHS: decoded=%u cached=%u player_calls=%u player_unsupported=%u player_changed=%u ref_identity=%u ref_remap=%u ref_table=%u ref_count=%u ref_format=%u ref_read=%u",
+        w->decoded,w->cached,w->player_calls,w->player_unsupported,w->player_changed,w->ref_identity,w->ref_remap,w->ref_table,w->ref_count,w->ref_format,w->ref_read);
     fps_timing_log(line);memset(&fps_bone_stats,0,sizeof(fps_bone_stats));
 }
 static int fps_bone_install(void){
     static const BYTE ctx[]={0x74,0x0c,0x8b,0x9d,0x84,0x01,0x00,0x00,0x89,0x5c,0x24,0x18,0xeb,0x0f,0x55,0xe8,0xef,0xec,0xfb,0xff,0x83,0xc4,0x04,0x89,0x44,0x24,0x18,0x8b,0xd8};
     static const BYTE entry[]={0x83,0xec,0x1c,0x53,0x55,0x56,0x57,0x8b,0x7c,0x24,0x30,0x68,0x54,0x9e,0x54,0x00,0x85,0xff,0x0f,0x95,0xc0,0x50,0xe8,0x35,0xd8,0xfc,0xff,0x33,0xc0,0x68,0x38,0x9e};
-    const uintptr_t site=0x47506cu;
-    SYSTEM_INFO si;DWORD protect,ignored;uintptr_t page;BYTE patch[5];uint32_t rel;
+    /* Keep the native render-count store at 0x475059. Replace both branches
+     * at their common selection site: push esi (resource offset), ebx
+     * (flags), ebp (actor), call cdecl, unwind, store pointer, mov ebx,eax.
+     * ESI/EBP/EDI are callee-saved. The following original instructions
+     * overwrite EAX/ECX/EDX and do not consume incoming EFLAGS. */
+    static const BYTE bytes[]={0x56,0x53,0x55,0xe8,0,0,0,0,0x83,0xc4,0x0c,0x89,0x44,0x24,0x18,0x8b,0xd8};
+    const uintptr_t site=0x47505du;
+    SYSTEM_INFO si;DWORD protect,ignored;uintptr_t page;BYTE patch[sizeof(ctx)];uint32_t rel;
     int ok;
-    if(!fps_timing_sig(0x47505du,ctx,sizeof(ctx)) || !fps_timing_sig(0x433d60u,entry,sizeof(entry)))return 0;
-    GetSystemInfo(&si);if(si.dwPageSize<5u)return 0;
-    page=site-site%si.dwPageSize;if(site-page>si.dwPageSize-5u)return 0;
-    rel=(uint32_t)((uintptr_t)fps_bone_hook-(site+5u));patch[0]=0xe8;memcpy(patch+1,&rel,4);
+    if(!fps_timing_sig(site,ctx,sizeof(ctx)) || !fps_timing_sig(0x433d60u,entry,sizeof(entry)))return 0;
+    GetSystemInfo(&si);if(si.dwPageSize<sizeof(patch))return 0;
+    page=site-site%si.dwPageSize;if(site-page>si.dwPageSize-sizeof(patch))return 0;
+    rel=(uint32_t)((uintptr_t)fps_bone_hook-(site+8u));
+    memset(patch,0x90,sizeof(patch));memcpy(patch,bytes,sizeof(bytes));memcpy(patch+4,&rel,4);
     if(!VirtualProtect((void*)page,si.dwPageSize,PAGE_EXECUTE_READWRITE,&protect))return 0;
-    memcpy((void*)site,patch,5);ok=FlushInstructionCache(GetCurrentProcess(),(void*)site,5)!=0;
-    if(!ok){memcpy((void*)site,ctx+15,5);FlushInstructionCache(GetCurrentProcess(),(void*)site,5);}
+    memcpy((void*)site,patch,sizeof(patch));ok=FlushInstructionCache(GetCurrentProcess(),(void*)site,sizeof(patch))!=0;
+    if(!ok){memcpy((void*)site,ctx,sizeof(ctx));FlushInstructionCache(GetCurrentProcess(),(void*)site,sizeof(ctx));}
     if(!VirtualProtect((void*)page,si.dwPageSize,protect,&ignored))fps_timing_log("FPS-BONE: page protection restore warning");
     fps_bone_installed=ok;return ok;
 }
