@@ -464,7 +464,7 @@ static int32_t fps_interp_projection_scale[2];
 static int16_t fps_interp_native_transposed[9],fps_interp_native_scaled_basis[9];
 static unsigned fps_interp_live_announced;
 static unsigned fps_interp_world_mode,fps_interp_world_ready,fps_interp_world_trace_count;
-static unsigned fps_interp_affine_camera,fps_bone_continuous_mode,fps_bone_pose_mode;
+static unsigned fps_interp_affine_camera,fps_bone_continuous_mode,fps_bone_pose_mode,fps_bone_npc_mode;
 static unsigned fps_interp_affine_ok,fps_interp_affine_fallback,fps_interp_affine_body_fallback;
 static float fps_interp_world_draw[3][16],fps_interp_world_native[3][16],fps_interp_world_projection[16];
 static void fps_interp_disable(const char *reason){
@@ -805,6 +805,7 @@ typedef struct FPSBoneStats {
     unsigned player_seed,player_clip_bridge,player_gap,player_invalid,player_root_refused;
     unsigned player_joint_hold,player_joint_nonrigid,player_joint_ambiguous,player_translation_refused,player_clip_reset,player_cache_reset;
     unsigned player_translation_pairs,player_translation_large,player_translation_hold,player_translation_max;
+    unsigned npc_direct,npc_tween,npc_hierarchy,npc_path_refused,npc_count_refused;
 } FPSBoneStats;
 typedef struct FPSBoneScope {
     void *actor;
@@ -817,6 +818,52 @@ static FPSBoneScope fps_bone_scope;
 static unsigned fps_bone_installed;
 typedef void *(__cdecl *FPSBoneCall)(void *);
 static FPSBoneCall const fps_bone_original=(FPSBoneCall)(uintptr_t)0x433d60u;
+static unsigned fps_bone_npc_probe_lines;
+static BYTE fps_bone_npc_probe_seen[256];
+/* Authenticate the three original return/storage paths, not just the
+ * common call site. The original renderer advances 24 bytes exactly
+ * render_count times. LOD entries in the mesh table are not extra poses. */
+static int fps_bone_npc_preflight(void){
+    static const BYTE raw[]={0xf7,0x44,0xde,0x08,0x00,0x00,0xff,0xff,0x74,0x16,0x57,0xe8,0x89,0xff,0x01,0x00,0x83,0xc4,0x04,0xb8,0x50,0xc2,0x5f,0x00};
+    static const BYTE direct[]={0x0f,0xbf,0x87,0x28,0x01,0x00,0x00,0x0f,0xaf,0x44,0x24,0x30,0x5f,0x8d,0x14,0x40,0x8b,0x44,0xde,0x04,0x8d,0x04,0xd0,0x03,0xc6};
+    static const BYTE tween[]={0x66,0x8b,0xb0,0x78,0x24,0x6b,0x00,0x68,0x94,0xd2,0x54,0x00,0x83,0xfe,0x1e};
+    static const BYTE hierarchy[]={0x8b,0x87,0x34,0x01,0x00,0x00,0x5f,0x5e,0x5d,0x5b,0x83,0xc4,0x1c,0xc3};
+    static const BYTE advance[]={0x8b,0x4c,0x24,0x18,0x8b,0x44,0x24,0x24,0x43,0x83,0xc1,0x18,0x3b,0xd8,0x89,0x4c,0x24,0x18,0x0f,0x82,0x92,0xf3,0xff,0xff};
+    return fps_timing_sig(0x434267u,raw,sizeof(raw)) && fps_timing_sig(0x434287u,direct,sizeof(direct)) &&
+        fps_timing_sig(0x454235u,tween,sizeof(tween)) && fps_timing_sig(0x434259u,hierarchy,sizeof(hierarchy)) &&
+        fps_timing_sig(0x475d9du,advance,sizeof(advance));
+}
+/* The source decoder uses either a frame stride from its header, a
+ * verified static TweenBuffer (30 parts), or the actor-owned hierarchy
+ * buffer allocated by mesh_count. Read only the render_count prefix,
+ * with native return-address verification and clip/frame bounds.
+ * Never infer readable storage from the mesh count alone. */
+static int fps_bone_npc_storage(void *actor,const FPSBoneIdentity *id,void *native,int16_t frame){
+    uint32_t clips,meta[2],owned;
+    uint64_t entry,expected;
+    if(frame<0 || !fps_timing_read(id->asset,&clips,4) || id->clip>=clips)goto refused;
+    entry=(uint64_t)id->asset+4u+8u*id->clip;
+    if(entry>0xffffffffu-7u || !fps_timing_read((uintptr_t)entry,meta,sizeof(meta)))goto refused;
+    if(id->format==0x2au){
+        if((uint32_t)frame>=(meta[1]&0xffffu))goto refused;
+        if(meta[1]>>16){
+            if(id->render_count>30u || (uintptr_t)native!=0x5fc250u)goto refused;
+            ++fps_bone_stats.npc_tween;return 1;
+        }
+        if(id->decode_count<id->render_count)goto refused;
+        expected=(uint64_t)id->asset+meta[0]+(uint64_t)(unsigned)frame*id->decode_count*24u;
+        if(expected>0xffffffffu || expected!=(uintptr_t)native ||
+           expected+24u*id->render_count>0x100000000ULL)goto refused;
+        ++fps_bone_stats.npc_direct;return 1;
+    }
+    if(id->format==0x2cu && id->decode_count==id->mesh_count &&
+       id->mesh_count>=id->render_count && (uint32_t)frame<meta[1] &&
+       fps_timing_read((uintptr_t)actor+0x134u,&owned,4) && owned && (uintptr_t)native==owned){
+        ++fps_bone_stats.npc_hierarchy;return 1;
+    }
+refused:
+    ++fps_bone_stats.npc_path_refused;return 0;
+}
 
 /* Match the renderer's actual resource offset (ESI at the selection site).
  * The native cached allocator at 0x453c7f uses render_count * 24.
@@ -825,7 +872,8 @@ static FPSBoneCall const fps_bone_original=(FPSBoneCall)(uintptr_t)0x433d60u;
  * decoder copy from the loop count. Reject remaps rather than guess capacity. */
 static int fps_bone_read_identity(void *actor,const FPSInterpHistory *slot,
     unsigned cached,uint32_t render_offset,void *native,FPSBoneIdentity *id){
-    BYTE data[0x12cu],resource[0x3au];uint16_t clip,render_count;uint32_t mesh_count,header=0,decode_count=0;
+    BYTE data[0x12cu],resource[0x3au];uint16_t clip,render_count;int16_t frame;uint32_t mesh_count,header=0,decode_count=0;
+    int npc=fps_bone_npc_mode && (uintptr_t)actor!=fps_fixed_prev.player;
     uintptr_t table;
     memset(id,0,sizeof(*id));
     if(!fps_timing_read((uintptr_t)actor,data,sizeof(data)))goto bad_identity;
@@ -835,7 +883,7 @@ static int fps_bone_read_identity(void *actor,const FPSInterpHistory *slot,
     /* ESI is the exact resource-table byte displacement already selected by
      * the original renderer, including its player-specific remapping. */
     if(render_offset!=68u*id->resource){++fps_bone_stats.ref_remap;return 0;}
-    memcpy(&clip,data+0x12a,2);id->clip=clip;
+    memcpy(&clip,data+0x12a,2);id->clip=clip;memcpy(&frame,data+0x128,2);
     table=0x6b2440u+render_offset;
     if(!fps_timing_read(table,resource,sizeof(resource)))goto bad_table;
     memcpy(&id->mesh,resource+0x14,4);memcpy(&header,resource+0x18,4);
@@ -853,15 +901,32 @@ static int fps_bone_read_identity(void *actor,const FPSInterpHistory *slot,
            !fps_timing_read(id->asset-8u,&id->format,4))goto bad_table;
         id->decode_count=decode_count;
         if(id->format!=0x2au && id->format!=0x2cu){++fps_bone_stats.ref_format;return 0;}
-        if(!decode_count || decode_count>FPS_BONE_MAX ||
-           decode_count<mesh_count || (id->format==0x2cu && decode_count!=mesh_count))goto bad_count;
-        id->count=decode_count;
+        if(npc){
+            if(!fps_bone_npc_storage(actor,id,native,frame))goto bad_count;
+            id->count=render_count;
+        }else{
+            if(!decode_count || decode_count>FPS_BONE_MAX ||
+               decode_count<mesh_count || (id->format==0x2cu && decode_count!=mesh_count))goto bad_count;
+            id->count=decode_count;
+        }
     }
     if((uintptr_t)actor==fps_fixed_prev.player && id->count<12u)goto bad_count;
     return 1;
 bad_identity: ++fps_bone_stats.ref_identity;return 0;
 bad_table: ++fps_bone_stats.ref_table;return 0;
-bad_count: ++fps_bone_stats.ref_count;return 0;
+bad_count:
+    ++fps_bone_stats.ref_count;
+    if(npc){
+        ++fps_bone_stats.npc_count_refused;
+        if(fps_bone_npc_probe_lines<40u && !fps_bone_npc_probe_seen[id->resource]){
+            char line[256];
+            ++fps_bone_npc_probe_lines;fps_bone_npc_probe_seen[id->resource]=1;
+            snprintf(line,sizeof(line),"FPS-BONE-NPC-REFUSED: resource=%u format=%x cached=%u render=%u mesh=%u decode=%u clip=%u frame=%d native=%08lx",
+                id->resource,id->format,cached,id->render_count,id->mesh_count,id->decode_count,id->clip,(int)frame,(unsigned long)(uintptr_t)native);
+            fps_timing_log(line);
+        }
+    }
+    return 0;
 }
 /* Prepare the midpoint once per adjacent pair, and validate both phases
  * together. Do not mix a partial skeletal pose with interpolated roots.
@@ -1033,6 +1098,11 @@ static void fps_bone_report(void){
             fps_logic_epoch,w->player_translation_pairs,w->player_translation_large,w->player_translation_hold,w->player_translation_max);
         fps_timing_log(line);
     }
+    if(fps_bone_npc_mode){
+        snprintf(line,sizeof(line),"FPS-BONE-NPC-WINDOW: epoch=%u direct=%u tween=%u hierarchy=%u path_refused=%u count_refused=%u",
+            fps_logic_epoch,w->npc_direct,w->npc_tween,w->npc_hierarchy,w->npc_path_refused,w->npc_count_refused);
+        fps_timing_log(line);
+    }
     memset(&fps_bone_stats,0,sizeof(fps_bone_stats));
 }
 static int fps_bone_install(void){
@@ -1066,14 +1136,18 @@ static void fps_interp_select_mode(void){
     if(!strcmp(mode,"off"))fps_interp_bench_mode=FPS_INTERP_BENCH_OFF;
     else if(!strcmp(mode,"camera"))fps_interp_test_mode=FPS_INTERP_TEST_CAMERA;
     else if(!strcmp(mode,"body"))fps_interp_test_mode=FPS_INTERP_TEST_BODY;
-    else if(!strcmp(mode,"bones") || !strcmp(mode,"relative") || !strcmp(mode,"relativeworld") || !strcmp(mode,"relativeaffine") || !strcmp(mode,"relativeanim") || !strcmp(mode,"relativepose")){
-        if((!strcmp(mode,"relativeworld") || !strcmp(mode,"relativeaffine") || !strcmp(mode,"relativeanim") || !strcmp(mode,"relativepose")) && (!fps_interp_visible_armed || !fps_interp_world_preflight())){
+    else if(!strcmp(mode,"bones") || !strcmp(mode,"relative") || !strcmp(mode,"relativeworld") || !strcmp(mode,"relativeaffine") || !strcmp(mode,"relativeanim") || !strcmp(mode,"relativepose") || !strcmp(mode,"relativenpc")){
+        if((!strcmp(mode,"relativeworld") || !strcmp(mode,"relativeaffine") || !strcmp(mode,"relativeanim") || !strcmp(mode,"relativepose") || !strcmp(mode,"relativenpc")) && (!fps_interp_visible_armed || !fps_interp_world_preflight())){
             fps_timing_log("FPS-WORLD: preflight refused; native render transforms retained");
             fps_interp_bench_mode=FPS_INTERP_BENCH_OFF;return;
         }
         if(fps_interp_visible_armed && fps_bone_install()){
             fps_interp_test_mode=strcmp(mode,"bones")?FPS_INTERP_TEST_RELATIVE:FPS_INTERP_TEST_BONES;
-            fps_bone_pose_mode=!strcmp(mode,"relativepose");
+            fps_bone_pose_mode=!strcmp(mode,"relativepose") || !strcmp(mode,"relativenpc");
+            if(!strcmp(mode,"relativenpc")){
+                fps_bone_npc_mode=fps_bone_npc_preflight();
+                fps_timing_log(fps_bone_npc_mode?"FPS-BONE-NPC: native decoder storage paths authenticated":"FPS-BONE-NPC: decoder preflight refused; relativepose retained");
+            }
             fps_bone_continuous_mode=!strcmp(mode,"relativeanim") || fps_bone_pose_mode;
             fps_interp_affine_camera=!strcmp(mode,"relativeaffine") || fps_bone_continuous_mode;
             fps_interp_world_mode=!strcmp(mode,"relativeworld") || fps_interp_affine_camera;
