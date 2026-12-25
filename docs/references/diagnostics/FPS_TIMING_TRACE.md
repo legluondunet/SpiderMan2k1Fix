@@ -77,3 +77,7 @@ phase residues and overflow/refusal bounds, and an independent discrete
 tick simulation. In-game verification still needed: full Catch Venom
 at 60 FPS, 30 FPS regression, optional 120 FPS and Log=0. The independent
 class-402 stationary timing fix is unchanged.
+
+## Mysterio second-phase beam observer (independent opt-in)
+
+Set `Log=1` and launch with `SPIDERMAN2K1FIX_MYSTERIO_TRACE=1`. No `FPSTimingTrace` setting is required. Test the same fight difficulty at 20 and 60 FPS, preferably using the same invincibility setting and position, observing several completed laser sweeps in phase two without attacking. Compare `MYSTERIO-TRACE` and `MYSTERIO-BEAM` records. The original executable is signature-checked and the observer changes no gameplay fields. It redirects three native CALL sites and always calls the original routines with unchanged arguments and result. The attack observer records state, substate, stage, difficulty, native tick, object elapsed tick delta, cooldown and elapsed real time; two beam channels record actual update calls, observed contiguous intervals and cumulative yaw travel in 4096 units per turn. Counters are cumulative per observed attack, not per report. Contact attempts count native collision returns, not accepted health damage; beam updates are not new projectiles. Context loss, gaps, and partially observed attacks should not be treated as completed attacks. Position, RNG and attack direction may affect sweep/contact comparisons. Report cap: 600 attack reports. No hooks are installed by default.

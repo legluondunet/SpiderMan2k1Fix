@@ -55,6 +55,8 @@ static int fps_timing_native_supported(void) {
     return 1;
 }
 
+#include "fps_mysterio_trace.h"
+
 static void SpiderFPSTiming_Init(int enabled,int timer_requested,int heading_trial,unsigned fps_cap,void (*logger)(const char *)) {
     int script_trial=spider_effect_wait_requested(fps_cap);
     fps_timing_enabled=0;fps_timing_heading_trial=0;fps_timing_script_trial=0;fps_timing_fixed60=0;
