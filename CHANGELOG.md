@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — development
+
+- Normalize Mysterio's second-phase laser sweep rotation at 60 FPS against
+  the native 20 Hz reference, preserving native collisions and the interpolated
+  presentation. The scoped correction is enabled independently of debug logging;
+  other actors and FPS caps are unchanged. The optional observer remains available
+  for controlled comparisons.
+
 ## 2.0.0 — November 14, 2026
 
 Release 2.0.0 integrates controller Save Game confirmation (PR #138),
