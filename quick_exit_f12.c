@@ -337,6 +337,8 @@ static volatile LONG intro_timed_clock_hook_installed=0;
 static volatile LONG debug_timed_accelerated=0;
 static volatile LONG debug_menu_wait_hooks_installed=0;
 static volatile LONG debug_menu_wait_exit_hook_installed=0;
+/* Opt-in, bounded samples of the two original clocks. No writes or waits. */
+static int startup_clock_trace_enabled=0;
 /* New Game single-F12 experiment (F12TestMode only):
  * 0 unknown/unseen, 1 exact movie-4 owner observed, 2 movie-4 native
  * completion requested/observed, 3 game-thread post-video 3D reached.
@@ -458,6 +460,96 @@ static void say(const char *msg) {
   if(InterlockedCompareExchange(&f10_verbose_trace,0,0)!=1 &&
      f10_is_optional_probe_line(msg))return;
   if(logger)logger(msg);
+}
+
+/* The native timer producer at 0x511130 accumulates 60 * period_ms / 1000
+ * at 0xADB440, converts that double to an integer, and increments
+ * 0x6B4CA0 only while the latter is behind. Startup at 0x443EFA writes
+ * saved_clock + 300 directly to 0x6B4CA0. Observe the actual delta rather
+ * than assuming that either operation caused a stall on this launch. */
+typedef struct StartupClockSample {
+  DWORD ms, native_tick, timer_paused;
+  double accumulated_ticks;
+  int stable;
+} StartupClockSample;
+
+static int startup_clock_readable(uintptr_t address,size_t length) {
+  MEMORY_BASIC_INFORMATION mbi;
+  uintptr_t base;
+  if(VirtualQuery((LPCVOID)address,&mbi,sizeof(mbi))!=sizeof(mbi) ||
+     mbi.State!=MEM_COMMIT || (mbi.Protect&(PAGE_NOACCESS|PAGE_GUARD)))
+    return 0;
+  base=(uintptr_t)mbi.BaseAddress;
+  return address>=base && address-base<mbi.RegionSize &&
+         length<=mbi.RegionSize-(size_t)(address-base);
+}
+
+static int startup_clock_trace_signature_ok(void) {
+  static const BYTE startup_write[]={
+    0x8D,0x97,0x2C,0x01,0,0,0x83,0xC4,0x04,0x89,0x15,0xA0,0x4C,0x6B,0
+  };
+  static const BYTE timer_gate[]={
+    0xA1,0xD8,0xB4,0xAD,0,0x83,0xEC,0x08,0x85,0xC0,0x56,0x75,0x72
+  };
+  static const BYTE timer_compare[]={
+    0xDD,0x05,0x40,0xB4,0xAD,0,0xDC,0x05,0xD0,0xB4,0xAD,0,
+    0xDD,0x1D,0x40,0xB4,0xAD,0,0xDD,0x05,0x40,0xB4,0xAD,0,
+    0xE8,0xE6,0x8A,0x01,0,0x8B,0xF0,0xA1,0xA0,0x4C,0x6B,0,
+    0x3B,0xF0,0x76,0x0E,0xE8,0x4A,0x4B,0xFD,0xFF
+  };
+  return GetModuleHandleA(NULL)==(HMODULE)(uintptr_t)0x00400000u &&
+    startup_clock_readable(0x00443EFAu,sizeof(startup_write)) &&
+    startup_clock_readable(0x00511130u,sizeof(timer_gate)) &&
+    startup_clock_readable(0x00511179u,sizeof(timer_compare)) &&
+    startup_clock_readable(0x006B4CA0u,4) &&
+    startup_clock_readable(0x00ADB440u,8) &&
+    startup_clock_readable(0x00ADB4D8u,4) &&
+    memcmp((const void *)(uintptr_t)0x00443EFAu,startup_write,sizeof(startup_write))==0 &&
+    memcmp((const void *)(uintptr_t)0x00511130u,timer_gate,sizeof(timer_gate))==0 &&
+    memcmp((const void *)(uintptr_t)0x00511179u,timer_compare,sizeof(timer_compare))==0;
+}
+
+static StartupClockSample startup_clock_sample(void) {
+  const volatile DWORD *words=(const volatile DWORD *)(uintptr_t)0x00ADB440u;
+  const volatile DWORD *paused=(const volatile DWORD *)(uintptr_t)0x00ADB4D8u;
+  StartupClockSample sample={0};
+  unsigned attempt;
+  sample.ms=GetTickCount();
+  /* On PE32 the double can be written by another thread. Accept a
+   * repeated identical word pair and native counter only; a racing sample
+   * is reported as invalid, never used to change timing or block execution. */
+  for(attempt=0;attempt<4u;++attempt) {
+    DWORD a[2],b[2],first_native=*SPIDER_TRACE_NATIVE_CLOCK_RAW;
+    a[0]=words[0]; a[1]=words[1];
+    b[0]=words[0]; b[1]=words[1];
+    sample.native_tick=*SPIDER_TRACE_NATIVE_CLOCK_RAW;
+    sample.timer_paused=*paused;
+    if(a[0]!=b[0] || a[1]!=b[1] || first_native!=sample.native_tick)
+      continue;
+    if((a[1]&0x7ff00000u)==0x7ff00000u)
+      continue;
+    memcpy(&sample.accumulated_ticks,a,sizeof(sample.accumulated_ticks));
+    if(sample.accumulated_ticks>=0.0 && sample.accumulated_ticks<=4294967295.0) {
+      sample.stable=1;
+      break;
+    }
+  }
+  return sample;
+}
+
+static void startup_clock_report(const char *event,DWORD site,DWORD wait_arg,
+                                 StartupClockSample before,StartupClockSample after) {
+  char line[512];
+  snprintf(line,sizeof(line),
+    "STARTUP-CLOCK: event=%s site=0x%08lX elapsed_ms=%lu wait_arg=%lu before_native=%lu before_timer=%.3f before_lead=%.3f before_paused=%lu before_valid=%d after_native=%lu after_timer=%.3f after_lead=%.3f after_paused=%lu after_valid=%d [READ-ONLY]",
+    event,(unsigned long)site,(unsigned long)(DWORD)(after.ms-before.ms),(unsigned long)wait_arg,
+    (unsigned long)before.native_tick,before.stable?before.accumulated_ticks:-1.0,
+    before.stable?(double)before.native_tick-before.accumulated_ticks:0.0,
+    (unsigned long)before.timer_paused,before.stable,
+    (unsigned long)after.native_tick,after.stable?after.accumulated_ticks:-1.0,
+    after.stable?(double)after.native_tick-after.accumulated_ticks:0.0,
+    (unsigned long)after.timer_paused,after.stable);
+  say(line);
 }
 
 int SpiderQuickExitF12_Enabled(void) {
@@ -2322,7 +2414,13 @@ static BYTE __cdecl spider_f12_native_intro_tick(void) {
  * When 0x455E50 is reached, original 0x4561F2 -> 0x45620C
  * still provides its standard final shutdown. */
 static void __cdecl spider_after_intro_cleanup(int mode) {
+  StartupClockSample clock_before={0};
+  if(startup_clock_trace_enabled)
+    clock_before=startup_clock_sample();
   SPIDER_AFTER_INTRO_CLEANUP(mode);
+  if(startup_clock_trace_enabled)
+    startup_clock_report("post-intro-cleanup",0x00455D23u,(DWORD)mode,
+                         clock_before,startup_clock_sample());
   if(InterlockedCompareExchange(&post_intro_cleanup_seen,1,0)==0 &&
      InterlockedCompareExchange(&static_screen_trace_enabled,0,0)==1)
     say("QUICK-EXIT-F12: STARTUP-STATIC-PROBE original four-movie transition cleanup 0x455D23 completed [READ-ONLY]");
@@ -2968,7 +3066,20 @@ static void restore_post_intro_checkpoint(void) {
 static void __cdecl spider_f12_debug_menu_wait(DWORD ticks,int which) {
   DWORD before_ms=GetTickCount();
   DWORD before_clock=*SPIDER_TRACE_NATIVE_CLOCK_RAW;
+  StartupClockSample clock_before={0};
+  static unsigned startup_wait_reports=0;
+  int clock_trace=startup_clock_trace_enabled && which!=3 &&
+                  startup_wait_reports<6u &&
+                  InterlockedCompareExchange(&menu_frame_count,0,0)<=3;
+  if(clock_trace)
+    clock_before=startup_clock_sample();
   SPIDER_NATIVE_CLOCK_WAIT(ticks);
+  if(clock_trace) {
+    StartupClockSample clock_after=startup_clock_sample();
+    ++startup_wait_reports;
+    startup_clock_report("menu-wait",which==1?0x0049415Bu:0x0049416Fu,ticks,
+                         clock_before,clock_after);
+  }
   if(which==3 &&
      (InterlockedCompareExchange(&debug_f12_test_mode,0,0)==1 ||
       InterlockedCompareExchange(&native_menu_probe_enabled,0,0)==1)) {
@@ -3730,6 +3841,18 @@ void SpiderQuickExitF12_Init(void (*log_fn)(const char *)) {
      GetPrivateProfileIntA("Debug","Log",0,ini)==1) {
     if(install_debug_menu_wait_hooks()) {
       say("QUICK-EXIT-F12: DEBUG-MENU-CLOCK-WAIT 0x49415B/0x49416F native wait callsites instrumented; original native wait always called (passive trace only)");
+      {
+        char clock_trace[8];
+        if(GetEnvironmentVariableA("SPIDERMAN2K1FIX_STARTUP_CLOCK_TRACE",clock_trace,sizeof(clock_trace))==1 &&
+           clock_trace[0]=='1') {
+          if(startup_clock_trace_signature_ok()) {
+            startup_clock_trace_enabled=1;
+            say("STARTUP-CLOCK: enabled; exact startup write and timer producer signatures verified; original waits unchanged");
+          } else {
+            say("STARTUP-CLOCK: refused; original clock signatures or data mapping mismatch; no additional samples");
+          }
+        }
+      }
       if(GetPrivateProfileIntA("Debug","Log",0,ini)==1)
         install_debug_menu_wait_exit_probe();
     } else {
