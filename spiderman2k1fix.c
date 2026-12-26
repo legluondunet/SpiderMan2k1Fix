@@ -45,6 +45,7 @@
 #include "spark_depth_fix.h"
 #include "new_york_trace.h"
 #include "fps_timing_trace.h"
+#include "startup_intro_delay.h"
 #include "fps_effect_wait.h"
 #include "native_text_entry_trace.h"
 #include "alt_latch_recovery.h"
@@ -6305,6 +6306,7 @@ static DWORD initialize_body(LPVOID unused) {
       log_line("GAMEPAD-UI: OFF missing executable-relative INI path");
     }
   }
+  SpiderFirstIntroDelay_Init(log_line); /* First native movie only; wait occurs on game thread. */
   SpiderQuickExitF12_Init(log_line); /* Only [Debug] F10Shortcut=1 enables user F10. */
   pause_apply_windows_ghosting_option(); /* Opt-in fix experiment for spurious Windows Ghost focus. */
   /* Native DIERR_NOTACQUIRED retry remains opt-in; read the validated INI.

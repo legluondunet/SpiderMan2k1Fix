@@ -109,6 +109,19 @@ but also has the broader legacy gameplay-to-menu action. Keep it disabled if
 you want cinematic skipping only. This feature still requires a real Windows 11
 regression test before release.
 
+## First opening video startup delay
+
+The game waits two seconds once per process immediately before the original
+first movie request (movie ID 0, authenticated native call site 0x455CF1),
+after its native startup preparation and before Bink opens the video. The
+delay uses monotonic elapsed milliseconds, independent of FPS and logging.
+No other movie caller or gameplay timer is patched. No new INI key is
+required. The short wait deliberately does not run extra game frames,
+consume input, or initialize SDL3 ahead of its existing first-safe-Flip
+contract. With logging enabled, `INTRO-DELAY: BEGIN` and
+`INTRO-DELAY: COMPLETE` record the requested and measured interval. The
+change is not a claim that the original intermittent startup error is resolved.
+
 ## One-time first-launch diagnostic logging
 
 The installer always writes `SpiderMan2k1Fix_installer.log` beside the
