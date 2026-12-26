@@ -3,7 +3,7 @@
  * Record QPC samples in memory; report only AFTER successful first movie
  * presentation. No waits, clock writes, assets, or playback changes.
  * Checkpoint calls preserve all registers, flags, FP/SIMD and LastError,
- * then tail-transfer to the exact original native target.
+ * then tail-transfer to the exact original native target or replay a MOV.
  */
 enum StartupPhase {
   SP_CORE_ENTRY,
@@ -60,6 +60,19 @@ enum StartupPhase {
   SP_BINK_FIRST_DO_FRAME_CALL,
   SP_BINK_FIRST_COPY_CALL,
   SP_FIRST_PRIMARY_FILL,
+  SP_NATIVE_AFTER_D3D_CAPS,
+  SP_DIRECTSOUND_CREATE_BEGIN,
+  SP_DIRECTSOUND_CREATE_SUCCESS,
+  SP_DIRECTSOUND_COOP_SUCCESS,
+  SP_DIRECTSOUND_PRIMARY_BEGIN,
+  SP_DIRECTSOUND_PRIMARY_CREATED,
+  SP_DIRECTSOUND_PRIMARY_PLAY_BEGIN,
+  SP_DIRECTINPUT_CREATE_BEGIN,
+  SP_RENDERER_INITIAL_STATES_BEGIN,
+  SP_NATIVE_MAIN_ENTRY,
+  SP_BINK_FIRST_DO_FRAME_RETURN,
+  SP_BINK_FIRST_SURFACE_LOCK_BEGIN,
+  SP_BINK_FIRST_SURFACE_LOCK_DONE,
   SP_COUNT
 };
 static const char *const startup_phase_names[SP_COUNT]={
@@ -117,6 +130,19 @@ static const char *const startup_phase_names[SP_COUNT]={
   "bink_first_do_frame_call",
   "bink_first_copy_call",
   "first_primary_fill",
+  "native_after_d3d_caps",
+  "directsound_create_begin",
+  "directsound_create_success",
+  "directsound_coop_success",
+  "directsound_primary_begin",
+  "directsound_primary_created",
+  "directsound_primary_play_begin",
+  "directinput_create_begin",
+  "renderer_initial_states_begin",
+  "native_main_entry",
+  "bink_first_do_frame_return",
+  "bink_first_surface_lock_begin",
+  "bink_first_surface_lock_done",
 };
 static int startup_profile_active __attribute__((used))=0;
 static DWORD startup_profile_thread=0;
@@ -206,7 +232,7 @@ static void startup_profile_report(void) {
 }
 
 #ifdef SPIDER_UNIFIED_FIX
-/* Before-only markers: original arguments, return address, registers,
+/* Markers at exact instruction boundaries: original arguments, registers,
  * EFLAGS, x87/MMX/XMM state and native callee ABI stay unchanged.
  * The saved register block is held in callee-saved EBX across the C call.
  * The temporary FXSAVE area and C call stack are 16-byte aligned. */
@@ -256,6 +282,25 @@ STARTUP_NATIVE_STUB(startup_stub_bink_volume_pan_done,49,0x479470)
 STARTUP_INDIRECT_STUB(startup_stub_bink_first_wait_call,50,0x53b214)
 STARTUP_INDIRECT_STUB(startup_stub_bink_first_do_frame_call,51,0x53b204)
 STARTUP_INDIRECT_STUB(startup_stub_bink_first_copy_call,52,0x53b20c)
+#define STARTUP_REPLAY_EAX_MEM(name,event,address) STARTUP_TRACE_STUB(name,event,"movl " #address ",%eax\n\tret")
+#define STARTUP_REPLAY_ECX_IMM(name,event,value) STARTUP_TRACE_STUB(name,event,"movl $" #value ",%ecx\n\tret")
+#define STARTUP_REPLAY_EDX_MEM(name,event,address) STARTUP_TRACE_STUB(name,event,"movl " #address ",%edx\n\tret")
+STARTUP_REPLAY_EDX_MEM(startup_stub_native_after_d3d_caps,54,0x6b78e4)
+STARTUP_NATIVE_STUB(startup_stub_directsound_create_begin,55,0x517a70)
+STARTUP_REPLAY_EAX_MEM(startup_stub_directsound_create_success,56,0x6b7920)
+STARTUP_REPLAY_ECX_IMM(startup_stub_directsound_coop_success,57,0x18)
+STARTUP_NATIVE_STUB(startup_stub_directsound_primary_begin,58,0x5039f0)
+STARTUP_REPLAY_EAX_MEM(startup_stub_directsound_primary_created,59,0x6bbf1c)
+STARTUP_REPLAY_EAX_MEM(startup_stub_directsound_primary_play_begin,60,0x6bbf1c)
+STARTUP_NATIVE_STUB(startup_stub_directinput_create_begin,61,0x51672c)
+STARTUP_NATIVE_STUB(startup_stub_renderer_initial_states_begin,62,0x502220)
+STARTUP_NATIVE_STUB(startup_stub_native_main_entry,63,0x455c90)
+STARTUP_REPLAY_ECX_IMM(startup_stub_bink_first_do_frame_return,64,0x1f)
+STARTUP_REPLAY_EAX_MEM(startup_stub_bink_first_surface_lock_begin,65,0xac0a3c)
+STARTUP_REPLAY_EDX_MEM(startup_stub_bink_first_surface_lock_done,66,0xac0b68)
+#undef STARTUP_REPLAY_EAX_MEM
+#undef STARTUP_REPLAY_ECX_IMM
+#undef STARTUP_REPLAY_EDX_MEM
 #undef STARTUP_NATIVE_STUB
 #undef STARTUP_INDIRECT_STUB
 #undef STARTUP_TRACE_STUB
@@ -263,7 +308,7 @@ typedef struct StartupNativeCheckpoint {
   uintptr_t site,target;
   void (*stub)(void);
   unsigned event;
-  unsigned indirect; /* exact original FF 15 absolute IAT call, otherwise E8 rel32 */
+  unsigned kind; /* 0 E8 call, 1 FF15 IAT, 2 A1 load EAX, 3 B9 ECX immediate, 4 8B15 load EDX */
 } StartupNativeCheckpoint;
 static const StartupNativeCheckpoint startup_checkpoints[]={
   {0x443d81u,0x407fc0u,startup_stub_native_443d81,SP_NATIVE_443D81,0},
@@ -301,9 +346,22 @@ static const StartupNativeCheckpoint startup_checkpoints[]={
   {0x50b5bdu,0x53b214u,startup_stub_bink_first_wait_call,SP_BINK_FIRST_WAIT_CALL,1},
   {0x50b5d9u,0x53b204u,startup_stub_bink_first_do_frame_call,SP_BINK_FIRST_DO_FRAME_CALL,1},
   {0x50b676u,0x53b20cu,startup_stub_bink_first_copy_call,SP_BINK_FIRST_COPY_CALL,1},
+  {0x4febb7u,0x6b78e4u,startup_stub_native_after_d3d_caps,SP_NATIVE_AFTER_D3D_CAPS,4},
+  {0x4fdf30u,0x517a70u,startup_stub_directsound_create_begin,SP_DIRECTSOUND_CREATE_BEGIN,0},
+  {0x4fdf44u,0x6b7920u,startup_stub_directsound_create_success,SP_DIRECTSOUND_CREATE_SUCCESS,2},
+  {0x4fdff3u,0x18u,startup_stub_directsound_coop_success,SP_DIRECTSOUND_COOP_SUCCESS,3},
+  {0x4fe0cau,0x5039f0u,startup_stub_directsound_primary_begin,SP_DIRECTSOUND_PRIMARY_BEGIN,0},
+  {0x503a6du,0x6bbf1cu,startup_stub_directsound_primary_created,SP_DIRECTSOUND_PRIMARY_CREATED,2},
+  {0x503aa2u,0x6bbf1cu,startup_stub_directsound_primary_play_begin,SP_DIRECTSOUND_PRIMARY_PLAY_BEGIN,2},
+  {0x4fe0e4u,0x51672cu,startup_stub_directinput_create_begin,SP_DIRECTINPUT_CREATE_BEGIN,0},
+  {0x4fe1a3u,0x502220u,startup_stub_renderer_initial_states_begin,SP_RENDERER_INITIAL_STATES_BEGIN,0},
+  {0x515c18u,0x455c90u,startup_stub_native_main_entry,SP_NATIVE_MAIN_ENTRY,0},
+  {0x50b5dfu,0x1fu,startup_stub_bink_first_do_frame_return,SP_BINK_FIRST_DO_FRAME_RETURN,3},
+  {0x50b5eeu,0xac0a3cu,startup_stub_bink_first_surface_lock_begin,SP_BINK_FIRST_SURFACE_LOCK_BEGIN,2},
+  {0x50b64au,0xac0b68u,startup_stub_bink_first_surface_lock_done,SP_BINK_FIRST_SURFACE_LOCK_DONE,4},
 };
 /* Called after all permanent patches, on the synchronous DirectDraw startup
- * gate. Only patch exact original rel32/absolute IAT calls in the SHA-verified image.
+ * gate. Only patch exact original CALL or MOV instructions in the SHA-verified image.
  * An incompatible site is left untouched; no broad signature scanning. */
 static void startup_profile_install(void) {
   unsigned i,installed=0;
@@ -316,14 +374,16 @@ static void startup_profile_install(void) {
   for(i=0;i<sizeof(startup_checkpoints)/sizeof(startup_checkpoints[0]);i++) {
     const StartupNativeCheckpoint *cp=&startup_checkpoints[i];
     BYTE *site=(BYTE*)cp->site, expected[6], replacement[6];
-    unsigned len=cp->indirect?6u:5u;
+    unsigned len=(cp->kind==1 || cp->kind==4)?6u:5u;
     uint32_t rel=(uint32_t)(cp->target-cp->site-5u);
     DWORD old,ignored;
-    if(cp->indirect) {
-      uint32_t slot=(uint32_t)cp->target;
-      expected[0]=0xff;expected[1]=0x15;memcpy(expected+2,&slot,4);
-    } else {
-      expected[0]=0xe8;memcpy(expected+1,&rel,4);
+    uint32_t operand=(uint32_t)cp->target;
+    switch(cp->kind) {
+    case 1: expected[0]=0xff;expected[1]=0x15;memcpy(expected+2,&operand,4);break;
+    case 2: expected[0]=0xa1;memcpy(expected+1,&operand,4);break;
+    case 3: expected[0]=0xb9;memcpy(expected+1,&operand,4);break;
+    case 4: expected[0]=0x8b;expected[1]=0x15;memcpy(expected+2,&operand,4);break;
+    default: expected[0]=0xe8;memcpy(expected+1,&rel,4);break;
     }
     if(memcmp(site,expected,len)!=0 || !VirtualProtect(site,len,PAGE_EXECUTE_READWRITE,&old)) {
       snprintf(line,sizeof(line),"STARTUP-PROFILE: skipped native checkpoint %s at %08lX",
@@ -346,3 +406,4 @@ static void startup_profile_install(void) {
 #else
 static void startup_profile_install(void) {}
 #endif
+
