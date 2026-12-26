@@ -1,9 +1,11 @@
 #ifndef SPIDER_FPS_MYSTERIO_TRACE_H
 #define SPIDER_FPS_MYSTERIO_TRACE_H
 /* Opt-in observer for the original PE32 boss attack. Native calls are made
- * exactly once, with unchanged arguments and return values. No boss, damage,
- * movement, animation or timer fields are modified. */
+ * exactly once and return values are preserved. A separate 60 FPS trial
+ * may alter the integer coefficient of an authenticated laser sweep task.
+ * No direct writes to boss, damage, animation or timer fields. */
 #include "fps_mysterio_metrics.h"
+#include "fps_rotation_time_policy.h"
 
 typedef void (__attribute__((thiscall)) *FPSMystAttackFn)(void *);
 typedef int (__attribute__((thiscall)) *FPSMystBeamFn)(void *,const int32_t *,const int16_t *);
@@ -12,13 +14,19 @@ typedef struct FPSMystSample {
 } FPSMystSample;
 static void (*fps_myst_log)(const char *);
 static DWORD fps_myst_thread;
-static unsigned fps_myst_cap,fps_myst_id,fps_myst_reports;
+static unsigned fps_myst_cap,fps_myst_id,fps_myst_reports,fps_myst_rotation_trial;
 static struct {
     void *owner;
     unsigned active,scope,updates,sub2_updates;
     uint32_t delta_sum,start_ms,start_tick,report_ms;
     FPSMystSample last,current;
     FPSMystBeamMetrics beam[2];
+    void *rotation_task;
+    FPSRotationTimePolicy rotation_policy;
+    unsigned rot_tasks,rot_calls,rot_scaled,rot_fallback,rot_same_tick,rot_ticks;
+    unsigned rot_ref_coeff,rot_used_coeff,rot_ref_step,rot_used_step;
+    uint32_t rot_last_tick;
+    unsigned rot_tick_valid;
 } fps_myst;
 
 static int fps_myst_sample(void *owner,FPSMystSample *s){
@@ -40,6 +48,94 @@ static int fps_myst_sample(void *owner,FPSMystSample *s){
        !fps_timing_read(p+0x394u,&s->cooldown,4) ||
        !fps_timing_read(p+0x80u,&s->delta,4))return 0;
     s->ms=GetTickCount();return 1;
+}
+
+/* Discover the actual native sweep task from its construction inside
+ * attack substate 1. This avoids applying the generic policy to any other
+ * rotation task, boss setup rotation, or NPC. */
+typedef void *(__attribute__((thiscall)) *FPSMystRotateCreateFn)(void *,void *,int,int,int,int);
+typedef int (__attribute__((thiscall)) *FPSMystRotateFn)(void *,int,int);
+static void * __attribute__((thiscall)) fps_myst_rotation_create(void *task,void *owner,
+        int target,int signal,int coefficient,int threshold){
+    FPSMystRotateCreateFn native=(FPSMystRotateCreateFn)(uintptr_t)0x4012f0u;
+    void *result=native(task,owner,target,signal,coefficient,threshold);
+    if(fps_myst.active && fps_myst.scope && fps_myst.owner==owner &&
+       fps_myst_thread==GetCurrentThreadId() && fps_myst.current.sub==1u &&
+       signal==1 && threshold==200 && coefficient>0 && coefficient<=32 && result==task && result){
+        fps_myst.rotation_task=result;
+        memset(&fps_myst.rotation_policy,0,sizeof(fps_myst.rotation_policy));
+        fps_myst.rot_tick_valid=0;++fps_myst.rot_tasks;
+    }
+    return result;
+}
+
+/* The generic task updater can process a chain. Authenticate the captured
+ * task identity and its live inputs before changing the native call argument.
+ * No assumed register allocation or unbounded traversal. */
+static int fps_myst_rotation_matches(void *owner,int target,int coefficient){
+    uint32_t task=0;
+    unsigned i,found=0;
+    if(!fps_myst.rotation_task ||
+       !fps_timing_read((uintptr_t)owner+0x28cu,&task,4))return 0;
+    for(i=0;i<16u && task>=0x10000u && task<=UINT32_MAX-0x40u;++i){
+        uint32_t fields[16];
+        if(!fps_timing_read((uintptr_t)task,fields,0x20u))return 0;
+        if(fields[0]==0x53b248u && fields[1]==(uint32_t)(uintptr_t)owner && !(fields[4]&7u)){
+            if(!fps_timing_read((uintptr_t)task+0x20u,fields+8,0x20u))return 0;
+            if((uintptr_t)task==(uintptr_t)fps_myst.rotation_task){
+                if(fields[2]!=0x103u || (int)(int16_t)(uint16_t)fields[8]!=target ||
+                   fields[15]!=(uint32_t)coefficient)return 0;
+                found=1;
+            }else if(fields[15]==(uint32_t)coefficient){
+                /* Another eligible rotation task could own this call: fail closed. */
+                return 0;
+            }
+        }
+        if(task==fields[7])return 0;
+        task=fields[7];
+    }
+    return task==0u && found;
+}
+static int __attribute__((thiscall)) fps_myst_rotate(void *owner,int target,int coefficient){
+    FPSMystRotateFn native=(FPSMystRotateFn)(uintptr_t)0x4030c0u;
+    FPSMystSample s;
+    int16_t yaw;
+    int error;
+    unsigned chosen;
+    if(!fps_myst.active || fps_myst.owner!=owner ||
+       fps_myst_thread!=GetCurrentThreadId() || fps_myst_reports>=600u ||
+       coefficient<=0 || coefficient>32 || !fps_myst_sample(owner,&s) ||
+       s.state!=6u || s.sub!=2u || s.stage!=3u ||
+       s.resource!=fps_myst.current.resource || s.tick-fps_myst.current.tick>6u ||
+       s.ms-fps_myst.current.ms>250u ||
+       !fps_myst_rotation_matches(owner,target,coefficient) ||
+       !fps_timing_read((uintptr_t)owner+0x16u,&yaw,2))
+        return native(owner,target,coefficient);
+
+    ++fps_myst.rot_calls;
+    error=target-(int)yaw;
+    if(error< -2048)error+=4096;
+    if(error>2048)error-=4096;
+    /* Use the same live elapsed tick as the boss timer. Duplicate updates or
+     * abnormal deltas preserve native behavior rather than invent a time. */
+    if(fps_myst.rot_tick_valid && s.tick==fps_myst.rot_last_tick){
+        ++fps_myst.rot_same_tick;
+        return native(owner,target,coefficient);
+    }
+    fps_myst.rot_tick_valid=1;fps_myst.rot_last_tick=s.tick;
+    if(!s.delta || s.delta>3u || error< -2048 || error>2048){
+        ++fps_myst.rot_fallback;
+        memset(&fps_myst.rotation_policy,0,sizeof(fps_myst.rotation_policy));
+        return native(owner,target,coefficient);
+    }
+    chosen=fps_rotation_time_coefficient(&fps_myst.rotation_policy,error,(unsigned)coefficient,s.delta);
+    fps_myst.rot_ticks+=s.delta;
+    fps_myst.rot_ref_coeff+=(unsigned)coefficient;
+    fps_myst.rot_used_coeff+=chosen;
+    fps_myst.rot_ref_step+=(unsigned)fps_rotation_abs(fps_rotation_step(error,(unsigned)coefficient));
+    fps_myst.rot_used_step+=(unsigned)fps_rotation_abs(fps_rotation_step(error,chosen));
+    fps_myst.rot_scaled+=chosen!=(unsigned)coefficient;
+    return native(owner,target,(int)chosen);
 }
 
 static void fps_myst_report(const char *event,const FPSMystSample *s){
@@ -70,7 +166,16 @@ static void fps_myst_report(const char *event,const FPSMystSample *s){
             (unsigned)m->yaw_travel,(unsigned)m->max_yaw_step);
         fps_myst_log(line);
     }
-    if(fps_myst_reports==600u)fps_myst_log("MYSTERIO-TRACE: report cap reached; native execution unchanged");
+    if(fps_myst_rotation_trial && (fps_myst.rot_tasks || fps_myst.rot_calls)){
+        snprintf(line,sizeof(line),
+            "MYSTERIO-ROTATION: id=%u event=%s tasks=%u calls=%u scaled=%u fallback=%u same_tick=%u ticks=%u "
+            "ref_coeff_sum=%u used_coeff_sum=%u ref_step_sum=%u used_step_sum=%u",
+            fps_myst_id,event,fps_myst.rot_tasks,fps_myst.rot_calls,fps_myst.rot_scaled,
+            fps_myst.rot_fallback,fps_myst.rot_same_tick,fps_myst.rot_ticks,
+            fps_myst.rot_ref_coeff,fps_myst.rot_used_coeff,fps_myst.rot_ref_step,fps_myst.rot_used_step);
+        fps_myst_log(line);
+    }
+    if(fps_myst_reports==600u)fps_myst_log("MYSTERIO-TRACE: report cap reached; native execution restored");
 }
 
 static int fps_myst_beam_call(unsigned channel,void *beam,const int32_t *origin,const int16_t *angles){
@@ -137,11 +242,19 @@ static int fps_myst_install(void){
     static const BYTE beam[]={0x6a,0xff,0x68,0x5e,0x7b,0x53,0x00,0x64,0xa1,0x00,0x00,0x00,0x00,0x50,0x64,0x89,0x25,0x00,0x00,0x00,0x00,0x81,0xec,0xa8,0x00,0x00,0x00,0x8b,0x41,0x3c,0x53,0x33};
     static const BYTE contact[]={0x8b,0xf8,0x83,0xc4,0x18,0x3b,0xfb,0x0f,0x84,0xbb,0x00,0x00,0x00,0xa0,0xf4,0xcc,0x5f,0x00,0xc7,0x44,0x24,0x44,0x01,0x00,0x00,0x00,0xa8,0x01,0x74,0x1c,0x6a,0x02};
     static const BYTE result[]={0x8b,0x4c,0x24,0x44,0x33,0xc0,0x3b,0xcb,0x8b,0x8c,0x24,0xb8,0x00,0x00,0x00,0x5f,0xc6,0x45,0x44,0x01,0x5e,0x5d,0x0f,0x95,0xc0,0x5b,0x64,0x89,0x0d,0x00,0x00,0x00};
-    static const uintptr_t sites[]={0x45f489u,0x45d3abu,0x45d44eu};
-    const uintptr_t targets[]={(uintptr_t)fps_myst_attack,(uintptr_t)fps_myst_beam0,(uintptr_t)fps_myst_beam1};
-    BYTE original[3][5],replacement[3][5];
-    SYSTEM_INFO si;uintptr_t pages[3];DWORD prot[3],discard;
-    unsigned n=0,i,j,changed=0;int ok=0;
+    static const BYTE rot_create_call[]={0x24,0x28,0x68,0xc8,0x00,0x00,0x00,0x51,0x03,0xd6,0x6a,0x01,0x52,0x57,0x8b,0xc8,0xe8,0x1c,0x43,0xfa,0xff,0x8b,0x4c,0x24,0x14,0x5f,0x5e,0x5b,0x64,0x89,0x0d,0x00};
+    static const BYTE rot_update_call[]={0xeb,0x03,0x8b,0x46,0x3c,0x0f,0xbf,0x54,0x24,0x0e,0x50,0x52,0xe8,0x93,0x1b,0x00,0x00,0x85,0xc0,0x7d,0x11,0x8b,0x4e,0x04,0x8b,0x91,0xac,0x02,0x00,0x00,0x81,0xca};
+    static const BYTE rot_ctor[]={0x6a,0xff,0x68,0x48,0x59,0x53,0x00,0x64,0xa1,0x00,0x00,0x00,0x00,0x50,0x64,0x89,0x25,0x00,0x00,0x00,0x00,0x51,0x56,0x8b,0xf1,0x57,0x89,0x74,0x24,0x08,0x8b,0x7c};
+    static const BYTE rot_primitive[]={0x53,0x55,0x8b,0x6c,0x24,0x0c,0x56,0x8b,0xf1,0x57,0x8b,0xc5,0x0f,0xbf,0x7e,0x16,0x2b,0xc7,0x3d,0x00,0xf8,0xff,0xff,0x7d,0x05,0x05,0x00,0x10,0x00,0x00,0x3d,0x00};
+    static const BYTE rot_step[]={0x8b,0xd0,0x0f,0xaf,0x54,0x24,0x18,0xc1,0xfa,0x08,0x66,0x01,0x56,0x16,0x66,0x8b,0x4e,0x16,0x2b,0xc2,0x3b,0xd3,0x74,0x19,0x0f,0xbf,0xc9,0x2b,0xcd,0x33,0xd2,0x85};
+    static const BYTE rot_class[]={0xc7,0x46,0x08,0x03,0x01,0x00,0x00,0x89,0x46,0x14,0x8b,0x8f,0x88,0x02,0x00,0x00,0xf7,0xd0,0x23,0xc8,0x8b,0x44,0x24,0x20,0x89,0x8f,0x88,0x02,0x00,0x00,0x8b,0xca};
+    static const BYTE rot_coeff[]={0x89,0x46,0x38,0x8b,0xc1,0x5f,0xc1,0xf8,0x1f,0x8b,0xd0,0x33,0xd1,0x2b,0xd0,0x8b,0x46,0x04,0x89,0x56,0x3c,0x8b,0x88,0xa8,0x02,0x00,0x00,0x81,0xe1,0xff,0xff,0xff};
+    static const uintptr_t sites[]={0x45f489u,0x45d3abu,0x45d44eu,0x45cfcfu,0x401528u};
+    const uintptr_t targets[]={(uintptr_t)fps_myst_attack,(uintptr_t)fps_myst_beam0,(uintptr_t)fps_myst_beam1,
+        (uintptr_t)fps_myst_rotation_create,(uintptr_t)fps_myst_rotate};
+    BYTE original[5][5],replacement[5][5];
+    SYSTEM_INFO si;uintptr_t pages[5];DWORD prot[5],discard;
+    unsigned n=0,i,j,changed=0,site_count=fps_myst_rotation_trial?5u:3u;int ok=0;
     if(!fps_timing_native_supported() ||
        !fps_timing_sig(0x45f479u,dispatch,sizeof(dispatch)) ||
        !fps_timing_sig(0x45d39du,call0,sizeof(call0)) ||
@@ -150,9 +263,17 @@ static int fps_myst_install(void){
        !fps_timing_sig(0x45b5e0u,beam,sizeof(beam)) ||
        !fps_timing_sig(0x45b76au,contact,sizeof(contact)) ||
        !fps_timing_sig(0x45ba93u,result,sizeof(result)))return 0;
+    if(fps_myst_rotation_trial &&
+       (!fps_timing_sig(0x45cfbfu,rot_create_call,sizeof(rot_create_call)) ||
+        !fps_timing_sig(0x40151cu,rot_update_call,sizeof(rot_update_call)) ||
+        !fps_timing_sig(0x4012f0u,rot_ctor,sizeof(rot_ctor)) ||
+        !fps_timing_sig(0x4030c0u,rot_primitive,sizeof(rot_primitive)) ||
+        !fps_timing_sig(0x403105u,rot_step,sizeof(rot_step)) ||
+        !fps_timing_sig(0x401356u,rot_class,sizeof(rot_class)) ||
+        !fps_timing_sig(0x401390u,rot_coeff,sizeof(rot_coeff))))return 0;
     GetSystemInfo(&si);
     if(!si.dwPageSize)return 0;
-    for(i=0;i<3;++i){
+    for(i=0;i<site_count;++i){
         uintptr_t page=sites[i]-(sites[i]%si.dwPageSize);
         uint32_t rel=(uint32_t)(targets[i]-(sites[i]+5u));
         if(sites[i]+5u-page>si.dwPageSize ||
@@ -165,10 +286,10 @@ static int fps_myst_install(void){
         if(!VirtualProtect((void *)pages[i],si.dwPageSize,PAGE_EXECUTE_READWRITE,&prot[i]))goto done;
         ++changed;
     }
-    for(i=0;i<3;++i)memcpy((void *)sites[i],replacement[i],5);
+    for(i=0;i<site_count;++i)memcpy((void *)sites[i],replacement[i],5);
     ok=FlushInstructionCache(GetCurrentProcess(),NULL,0)!=0;
     if(!ok){
-        for(i=0;i<3;++i)memcpy((void *)sites[i],original[i],5);
+        for(i=0;i<site_count;++i)memcpy((void *)sites[i],original[i],5);
         FlushInstructionCache(GetCurrentProcess(),NULL,0);
     }
 done:
@@ -184,9 +305,14 @@ static void SpiderMysterioTrace_Init(int debug_enabled,unsigned fps_cap,void (*l
        GetEnvironmentVariableA("SPIDERMAN2K1FIX_MYSTERIO_TRACE",value,sizeof(value))!=1u ||
        value[0]!='1')return;
     fps_myst_log=logger;fps_myst_cap=fps_cap;
+    fps_myst_rotation_trial=fps_cap==60u &&
+       GetEnvironmentVariableA("SPIDERMAN2K1FIX_MYSTERIO_ROTATION_TRIAL",value,sizeof(value))==1u &&
+       value[0]=='1';
     if(!fps_myst_install()){
         logger("MYSTERIO-TRACE: refused; native signature or hook setup failed");return;
     }
     logger("MYSTERIO-TRACE: armed; read-only native attack/beam observer; 4096 angle units per turn; contacts are not accepted damage");
+    if(fps_myst_rotation_trial)
+        logger("MYSTERIO-ROTATION: trial armed; scoped native laser sweep task; 20Hz reference, live tick quantization; no other actor or phase changes");
 }
 #endif
