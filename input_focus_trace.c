@@ -760,14 +760,20 @@ static void focus_window_transition(int foreground) {
   }
   focus_probe_window_system(foreground?"foreground-after":"background-after");
 }
-void SpiderInputFocus_OnFlip(LONG flip_number) {
-  HWND fg;LONG foreground,previous;char line[320];LONG i;
-  static LONG native_bridge_autostarted=0;
-  /* The first normal Flip is after game HWND setup and before the
-   * PAUSED focus check. No DllMain, background thread, or launcher
-   * change. On native Windows the Wine-only exports are absent. */
+static LONG native_bridge_autostarted=0;
+void SpiderInputFocus_BeginStartup(void) {
+  /* After real HWND/DirectDraw setup, never under loader lock.
+   * On native Windows the Wine-only exports are absent. */
   if(InterlockedCompareExchange(&native_bridge_autostarted,1,0)==0)
     SpiderWineFocusAutostart_TryStart(focus_log);
+}
+int SpiderInputFocus_PrepareStartup(void) {
+  SpiderInputFocus_BeginStartup();
+  return SpiderWineFocusAutostart_WaitStartup(focus_log);
+}
+void SpiderInputFocus_OnFlip(LONG flip_number) {
+  HWND fg;LONG foreground,previous;char line[320];LONG i;
+  SpiderInputFocus_BeginStartup(); /* fallback when startup gate is unavailable */
   SpiderWineFocusAutostart_PollReady(focus_log);
   /* Restore the native observer after a crash/kill even outside PAUSED.
    * Its ownership and freshness are checked by the Wine backend. */

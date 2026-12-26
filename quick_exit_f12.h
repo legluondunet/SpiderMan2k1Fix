@@ -9,6 +9,8 @@
  * are retained for compatibility with the existing game hooks/tests. */
 void SpiderQuickExitF12_Init(void (*log_fn)(const char *));
 void SpiderQuickExitF12_AttachWindow(HWND game_window);
+int SpiderQuickExitF12_PrepareStartup(HWND game_window);
+void SpiderQuickExitF12_FirstOpeningMovie(int active);
 /* Developer-only passive reader correlation; independent of F10. */
 void SpiderQuickExitF12_InstallEscapeReaderTrace(void);
 int SpiderQuickExitF12_Enabled(void);

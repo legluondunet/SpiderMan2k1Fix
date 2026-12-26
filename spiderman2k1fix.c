@@ -45,6 +45,7 @@
 #include "spark_depth_fix.h"
 #include "new_york_trace.h"
 #include "fps_timing_trace.h"
+#include "startup_intro_delay.h"
 #include "fps_effect_wait.h"
 #include "native_text_entry_trace.h"
 #include "alt_latch_recovery.h"
@@ -6057,6 +6058,7 @@ static HRESULT WINAPI hooked_coop(void *self, HWND hwnd, DWORD flags) {
   if(SUCCEEDED(hr)) {
     borderless_window_apply();
     SpiderInputFocus_AttachWindow(hwnd);
+    SpiderInputFocus_BeginStartup(); /* Start optional Wine observer while native setup continues. */
   }
   else {
     snprintf(line,sizeof(line),"BORDERLESS: ERROR DDSCL_NORMAL rejected hr=0x%08lX",(unsigned long)hr);
@@ -6247,6 +6249,22 @@ static void install_player_hud(BOOL exe_verified) {
  * hooks are installed. Never wait under DllMain/loader lock. */
 static INIT_ONCE core_start_once=INIT_ONCE_STATIC_INIT;
 static volatile LONG core_start_success=0;
+
+/* Called at the exact first native movie request, after DirectDraw and
+ * native startup setup. Complete outstanding pre-playback work here. */
+static int spider_prepare_first_movie(void) {
+  int sdl,f10,focus;
+  if(InterlockedCompareExchange(&core_start_success,0,0)!=1 ||
+     InterlockedCompareExchange(&ddraw_vtable_ready,0,0)!=2 ||
+     !game_hwnd || !IsWindow(game_hwnd)) {
+    log_line("INTRO-READY: startup prerequisites unavailable; retaining native playback");
+    return 0;
+  }
+  sdl=SpiderSDL3Probe_PrepareStartup(game_hwnd);
+  f10=SpiderQuickExitF12_PrepareStartup(game_hwnd);
+  focus=SpiderInputFocus_PrepareStartup();
+  return sdl && f10 && focus;
+}
 
 /* A one-shot watchdog diagnoses the crucial "60 FPS despite 30 limit"
  * case even if Flip is never intercepted. Runs in the existing worker thread
@@ -6606,6 +6624,7 @@ static DWORD initialize_body(LPVOID unused) {
   InterlockedExchange(&pause_on_focus_loss,1);
   log_line("FOCUS-PAUSE: permanent Flip-boundary pause ON; Any-key press/release resumes");
   SpiderInputFocus_Install(log_line);
+  SpiderFirstIntroGate_Init(log_line,spider_prepare_first_movie,SpiderQuickExitF12_FirstOpeningMovie);
   InterlockedExchange(&core_start_success,1);
   return 0;
 }
