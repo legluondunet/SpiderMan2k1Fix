@@ -2202,3 +2202,44 @@ def test_f10_cleanup_omits_obsolete_generated_system_switches():
         assert option in VAL
     assert "[System]" not in INI
     assert 'GetPrivateProfileIntA("System","QuickExitF10",0,ini)==1' not in SRC
+
+
+def test_validated_startup_clock_local_deadline_is_permanent():
+    """Preserve native startup exit without advancing the shared timer."""
+    import re
+    def byte_array(name):
+        match = re.search(r"static const BYTE " + name + r"\[\]=\{([^}]+)\};", SRC)
+        assert match is not None
+        return bytes(int(x.strip(), 0) for x in match.group(1).split(",") if x.strip())
+    prefix = byte_array("startup_clock_prefix")
+    original = byte_array("startup_clock_original")
+    patch = byte_array("startup_clock_local_deadline")
+    suffix = byte_array("startup_clock_suffix")
+    assert prefix == bytes.fromhex("8D 97 2C 01 00 00 83 C4 04")
+    assert original == bytes.fromhex("89 15 A0 4C 6B 00 A1 A0 4C 6B 00")
+    assert patch == bytes.fromhex("8B C2") + b"\x90" * 9
+    assert len(patch) == len(original)
+    assert suffix == bytes.fromhex("2B C7 3D 2C 01 00 00 73 39")
+    # EDX = EDI + 300 (including 32-bit wrap); local EAX = EDX; original
+    # SUB EAX,EDI / CMP EAX,300 / JAE remains at its original address.
+    for saved in (0, 109, 409, 0xFFFFFF00, 0xFFFFFFFF):
+        edx = (saved + 300) & 0xFFFFFFFF
+        assert (edx - saved) & 0xFFFFFFFF == 300
+    window = SRC[SRC.index("static int startup_clock_window_ok("):
+                 SRC.index("static StartupClockSample startup_clock_sample(")]
+    assert "startup_clock_owner_call" in window
+    assert "startup_clock_prefix" in window and "startup_clock_suffix" in window
+    fix = SRC[SRC.index("static void startup_clock_fix_init(void)"):
+              SRC.index("static void restore_original_menu_tick(void)")]
+    assert "if(startup_clock_fix_installed)return;" in fix
+    assert "if(!startup_clock_trace_signature_ok())" in fix
+    assert "memcpy(site,startup_clock_local_deadline" in fix
+    assert "memcpy(site,startup_clock_original" in fix
+    assert "FlushInstructionCache" in fix and "VirtualProtect" in fix
+    assert "GetEnvironmentVariable" not in fix and "GetPrivateProfile" not in fix
+    for forbidden in ("Sleep(", "SPIDER_TRACE_NATIVE_CLOCK_RAW=", "0x006B4CA0u",
+                      "0x00ADB440u", "SPIDER_NATIVE_CLOCK_WAIT("):
+        assert forbidden not in fix
+    init = SRC[SRC.index("void SpiderQuickExitF12_Init("):]
+    assert init.index("startup_clock_fix_init();") < init.index("spider_path_ini_a(")
+    assert 'SPIDERMAN2K1FIX_STARTUP_CLOCK_FIX' not in SRC

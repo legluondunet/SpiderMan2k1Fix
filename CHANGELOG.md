@@ -2,6 +2,12 @@
 
 ## Unreleased — development
 
+- Fix the artificial 300-tick startup clock advance at its native source.
+  Preserve the immediate local startup deadline and the original menu waits,
+  without writing either global clock or adding a delay. The fix is built in,
+  independent of F10, FPS cap and logging; Windows tests confirmed the former
+  four-second menu stall was gone, both on skipping intros and normal playback.
+
 - Normalize Mysterio's second-phase laser sweep rotation at 60 FPS against
   the native 20 Hz reference, preserving native collisions and the interpolated
   presentation. The scoped correction is enabled independently of debug logging;
