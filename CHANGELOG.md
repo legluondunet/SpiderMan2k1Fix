@@ -2,9 +2,10 @@
 
 ## Unreleased — development
 
-- Insert a one-shot two-second startup wait immediately before the first
-  native Bink movie request, after native startup preparation. Later movies
-  retain the original timing; no logging or INI option is required.
+- Insert a one-shot one-second startup wait immediately before the first
+  native Bink movie request, after native startup preparation. Delay an F10
+  skip requested during the four opening movies by one second without
+  blocking playback; subsequent F10 contexts retain their original timing.
 
 - Normalize Mysterio's second-phase laser sweep rotation at 60 FPS against
   the native 20 Hz reference, preserving native collisions and the interpolated

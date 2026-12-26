@@ -103,6 +103,12 @@ permission is available. Later in-level cinematics are **not yet validated** (un
 owners are not force-skipped), and **F10 does not return from active gameplay
 to the menu** in this mode.
 The option is independent of `[Debug] Log=1` and applies on the next launch.
+During the four opening movies only, one physical F10 press queues the existing
+native skip after one second of real time. Playback and audio continue during
+the delay; repeated presses do not restart it. If all four movies finish
+naturally before expiry, the request is cancelled rather than affecting later
+screens. Logs record `INTRO-F10-DELAY: QUEUED`, `DELIVERED` or `CANCELLED`.
+F10 outside the opening movies retains its previous behavior.
 
 Older `[Debug] F10Shortcut=1` is still accepted for existing diagnostic INIs,
 but also has the broader legacy gameplay-to-menu action. Keep it disabled if
@@ -111,7 +117,7 @@ regression test before release.
 
 ## First opening video startup delay
 
-The game waits two seconds once per process immediately before the original
+The game waits one second once per process immediately before the original
 first movie request (movie ID 0, authenticated native call site 0x455CF1),
 after its native startup preparation and before Bink opens the video. The
 delay uses monotonic elapsed milliseconds, independent of FPS and logging.

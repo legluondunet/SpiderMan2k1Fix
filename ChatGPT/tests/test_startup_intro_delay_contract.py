@@ -29,3 +29,30 @@ def test_initializer_only_installs_after_sha_gate():
     assert "GetEnvironmentVariable" not in init
     assert "debug_log_enabled" not in init
     assert "SpiderSDL3Probe_OnFlip" not in DELAY
+
+QUICK=(ROOT/"quick_exit_f12.c").read_text(encoding="utf-8")
+
+def test_f10_intent_only_from_worker_and_not_blocking():
+    worker=QUICK.split("static DWORD WINAPI f12_input_thread(",1)[1].split(
+        "void SpiderQuickExitF12_Init(",1)[0]
+    assert worker.count("spider_f10_queue_opening_movies(now);")==2
+    assert "InterlockedCompareExchange(&intro_quit_pending,1,0)" not in worker
+    queue=QUICK.split("static void spider_f10_queue_opening_movies(",1)[1].split(
+        "static void spider_f10_deliver_opening_movies(",1)[0]
+    assert queue.index("!=SPIDER_INTRO_F10_IDLE")<queue.index("InterlockedExchange(&intro_f10_delay_started_ms")
+    assert queue.index("InterlockedExchange(&intro_f10_delay_started_ms")<queue.index("SPIDER_INTRO_F10_QUEUED")
+    assert "Sleep(" not in queue
+
+def test_f10_delivered_once_by_native_tick_and_closed_on_native_cleanup():
+    delivery=QUICK.split("static void spider_f10_deliver_opening_movies(",1)[1].split(
+        "static BYTE __cdecl spider_f12_native_intro_tick(",1)[0]
+    assert "Sleep(" not in delivery
+    assert delivery.index("spider_intro_f10_delay_due(")<delivery.index("SPIDER_INTRO_F10_DELIVERED")
+    assert delivery.index("SPIDER_INTRO_F10_DELIVERED")<delivery.index("InterlockedExchange(&intro_quit_pending,1)")
+    assert "post_intro_cleanup_seen" in delivery and "real_main_menu_seen" in delivery
+    tick=QUICK.split("static BYTE __cdecl spider_f12_native_intro_tick(",1)[1].split(
+        "static void __cdecl spider_after_intro_cleanup(",1)[0]
+    assert tick.index("spider_f10_deliver_opening_movies();")<tick.index("InterlockedCompareExchange(&intro_quit_pending,0,0)")
+    cleanup=QUICK.split("static void __cdecl spider_after_intro_cleanup(",1)[1]
+    assert cleanup.index("InterlockedExchange(&intro_f10_delay_state,SPIDER_INTRO_F10_CLOSED)")<cleanup.index("SPIDER_AFTER_INTRO_CLEANUP(mode);")
+    assert QUICK.count("spider_f10_deliver_opening_movies();")==1

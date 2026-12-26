@@ -18,9 +18,9 @@ static BYTE __cdecl spider_first_intro_call(DWORD movie,DWORD arg1,DWORD arg2,DW
     if(movie==0u && InterlockedCompareExchange(&spider_first_intro_waited,1,0)==0){
         uint32_t elapsed;
         char line[180];
-        spider_first_intro_log("INTRO-DELAY: BEGIN movie_id=0 target_ms=2000 before native Bink open");
+        spider_first_intro_log("INTRO-DELAY: BEGIN movie_id=0 target_ms=1000 before native Bink open");
         elapsed=spider_intro_delay_wait(spider_first_intro_clock,spider_first_intro_sleep);
-        snprintf(line,sizeof(line),"INTRO-DELAY: COMPLETE movie_id=0 target_ms=2000 elapsed_ms=%lu; forwarding original request",
+        snprintf(line,sizeof(line),"INTRO-DELAY: COMPLETE movie_id=0 target_ms=1000 elapsed_ms=%lu; forwarding original request",
                  (unsigned long)elapsed);
         spider_first_intro_log(line);
     }
@@ -60,7 +60,7 @@ static void SpiderFirstIntroDelay_Init(void (*logger)(const char *)){
     }
     if(!VirtualProtect(site,sizeof(original),protection,&ignored))
         logger("INTRO-DELAY: warning; code-page protection restoration failed");
-    logger(patched?"INTRO-DELAY: ACTIVE first native video only; 2000ms before playback, independent of logging":
+    logger(patched?"INTRO-DELAY: ACTIVE first native video only; 1000ms before playback, independent of logging":
                    "INTRO-DELAY: refused; instruction-cache flush failed; call restored");
 }
 #endif
