@@ -31,6 +31,18 @@ jobs:
         run: |
           cc -std=c99 -O2 -Wall -Wextra -Werror -I. ChatGPT/tests/test_fps_aim_reticle_interp.c -o "$RUNNER_TEMP/test-aim-interp"
           "$RUNNER_TEMP/test-aim-interp"
+      - name: Test native Mysterio beam timing metrics
+        run: |
+          cc -std=c99 -O2 -Wall -Wextra -Werror -I. ChatGPT/tests/test_fps_mysterio_metrics.c -o "$RUNNER_TEMP/test-mysterio-metrics"
+          "$RUNNER_TEMP/test-mysterio-metrics"
+      - name: Test integer rotation time-normalization policy
+        run: |
+          cc -std=c99 -O2 -Wall -Wextra -Werror -I. ChatGPT/tests/test_fps_rotation_time_policy.c -o "$RUNNER_TEMP/test-rotation-time"
+          "$RUNNER_TEMP/test-rotation-time"
+      - name: Test Mysterio default policy independently of diagnostics
+        run: |
+          cc -std=c99 -O2 -Wall -Wextra -Werror -I. ChatGPT/tests/test_fps_mysterio_runtime_policy.c -o "$RUNNER_TEMP/test-mysterio-runtime"
+          "$RUNNER_TEMP/test-mysterio-runtime"
       - name: Compile current baseline plus opt-in unified DLL with MSVCRT
         env:
           SPIDER_UNIFIED_BUILD: '1'

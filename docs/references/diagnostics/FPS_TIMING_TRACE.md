@@ -77,3 +77,17 @@ phase residues and overflow/refusal bounds, and an independent discrete
 tick simulation. In-game verification still needed: full Catch Venom
 at 60 FPS, 30 FPS regression, optional 120 FPS and Log=0. The independent
 class-402 stationary timing fix is unchanged.
+
+## Mysterio second-phase laser timing
+
+### Built-in scoped rotation normalization (60 FPS)
+
+Build 509 was validated in-game by the maintainer. On the same raw difficulty, the 20 FPS baseline and uncorrected 60 FPS fixed logic have the same 60 Hz native timer but 20 vs. 30 Hz beam updates. Restricting the comparison to dual-beam attacks without contact returns, observed yaw travel was approximately 21.19 deg/s at 20 FPS, 31.46 deg/s at 60 FPS before the fix, and 22.65 deg/s at 60 FPS with the fix. The comparison includes only three fully comparable reference and corrected attacks; player position, attack variation and rounding can change the measured mean. All 599 observed sweep-task calls were covered, 571 coefficients adjusted, with zero timing fallbacks and zero same-tick duplicates. No loss of fluidity was reported.
+
+The integer policy uses a three-native-tick reference, actual actor elapsed ticks, and a bounded fractional angular residue to choose a legal nonzero coefficient. Native completion, direction, collision, RNG and damage logic are preserved. The authenticated generic rotation call is narrowed to the exact task constructed by the second laser attack substate, verified against the live owner task chain. Ambiguous task identity, invalid timing and other actors/attacks fall back to the original call. Other rotation task instances and FPS caps have not been validated and are unchanged.
+
+The correction is now built in at configured `FPSLimit=60`, including `Log=0`. It remains active beyond the observer's report cap. No INI setting or environment variable is required. The former `SPIDERMAN2K1FIX_MYSTERIO_ROTATION_TRIAL` flag is no longer needed. For explicit developer A/B comparisons only, set `SPIDERMAN2K1FIX_MYSTERIO_ROTATION_FIX=0` to restore the previous native sweep at 60 FPS. Default behavior is otherwise unchanged. The shared policy is independently unit-tested at every cap from 0 to 240 and with both logging and diagnostic flags on/off. Only the functional scope/constructor/rotation hooks are installed when the observer is off.
+
+### Independent opt-in beam observer
+
+Set `Log=1` and launch with `SPIDERMAN2K1FIX_MYSTERIO_TRACE=1`. No `FPSTimingTrace` setting is required. Compare `MYSTERIO-TRACE`, `MYSTERIO-BEAM`, and (when the correction is active) `MYSTERIO-ROTATION` records. Beam observers are installed only when requested. The attack observer records state, substate, stage, difficulty, native tick, object elapsed tick delta, cooldown and elapsed real time; two beam channels record actual update calls, contiguous observed intervals and cumulative yaw travel in 4096 units per turn. Counters are cumulative per observed attack. Contact attempts count native collision returns, not accepted health damage; beam updates are not new projectiles. Context loss, gaps, and partially observed attacks should not be treated as completed attacks. Report cap: 600 attack reports. The cap only stops reports and beam measurements, never the built-in correction. With the observer disabled at caps other than 60, the Mysterio hooks are not installed.

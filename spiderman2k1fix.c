@@ -6435,6 +6435,7 @@ static DWORD initialize_body(LPVOID unused) {
           GetPrivateProfileIntA("Debug","SaveStateTimerGate",0,ini)==1,
           GetPrivateProfileIntA("Debug","CatchVenomHeadingTrial",0,ini)==1 && fps==30,
           (unsigned)fps,log_line);
+      SpiderMysterioTrace_Init(debug_log_enabled,(unsigned)fps,log_line);
       {
         char aspect[40];
         GetPrivateProfileStringA("Display","AspectRatio","Auto",aspect,sizeof(aspect),ini);
