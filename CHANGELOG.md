@@ -2,10 +2,12 @@
 
 ## Unreleased — development
 
-- Insert a one-shot one-second startup wait immediately before the first
-  native Bink movie request, after native startup preparation. Delay an F10
-  skip requested during the four opening movies by one second without
-  blocking playback; subsequent F10 contexts retain their original timing.
+- Before the first native movie request, finish startup preparation: the core
+  and DirectDraw hooks, SDL3 initial device inventory, enabled F10 worker and
+  any pending automatic Wine X11 helper handshake. No fixed startup delay;
+  optional initialization failures use the original safe fallbacks. F10 waits
+  500 ms only when pressed during the actual first opening movie; every other
+  context retains immediate native handling.
 
 - Normalize Mysterio's second-phase laser sweep rotation at 60 FPS against
   the native 20 Hz reference, preserving native collisions and the interpolated

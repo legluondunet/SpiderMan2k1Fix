@@ -103,30 +103,36 @@ permission is available. Later in-level cinematics are **not yet validated** (un
 owners are not force-skipped), and **F10 does not return from active gameplay
 to the menu** in this mode.
 The option is independent of `[Debug] Log=1` and applies on the next launch.
-During the four opening movies only, one physical F10 press queues the existing
-native skip after one second of real time. Playback and audio continue during
-the delay; repeated presses do not restart it. If all four movies finish
-naturally before expiry, the request is cancelled rather than affecting later
-screens. Logs record `INTRO-F10-DELAY: QUEUED`, `DELIVERED` or `CANCELLED`.
-F10 outside the opening movies retains its previous behavior.
+Only during the actual first opening movie, a physical F10 press queues the
+existing native skip after 500 ms of real time. Playback and audio continue;
+repeated presses do not restart the delay. The other three opening movies
+use the next native tick without any added delay; all other contexts are
+unchanged. If the startup sequence ends naturally before expiry, the request
+is cancelled. Logs record `INTRO-F10-DELAY: QUEUED`, `DELIVERED` or
+`CANCELLED`, including the requested interval.
 
 Older `[Debug] F10Shortcut=1` is still accepted for existing diagnostic INIs,
 but also has the broader legacy gameplay-to-menu action. Keep it disabled if
 you want cinematic skipping only. This feature still requires a real Windows 11
 regression test before release.
 
-## First opening video startup delay
+## First opening video startup readiness
 
-The game waits one second once per process immediately before the original
-first movie request (movie ID 0, authenticated native call site 0x455CF1),
-after its native startup preparation and before Bink opens the video. The
-delay uses monotonic elapsed milliseconds, independent of FPS and logging.
-No other movie caller or gameplay timer is patched. No new INI key is
-required. The short wait deliberately does not run extra game frames,
-consume input, or initialize SDL3 ahead of its existing first-safe-Flip
-contract. With logging enabled, `INTRO-DELAY: BEGIN` and
-`INTRO-DELAY: COMPLETE` record the requested and measured interval. The
-change is not a claim that the original intermittent startup error is resolved.
+No fixed startup sleep. The first original movie request (ID 0, authenticated
+call site 0x455CF1) runs only after the core/DirectDraw startup setup and an
+explicit pre-playback readiness stage. On the game/window thread SDL3 loads
+and performs its first read-only device inventory; real event pumping and
+foreground/neutral input gates remain on the first safe Flip. If F10 is
+enabled, its worker acknowledges a keyboard poll of the attached window.
+The automatically spawned Wine X11 observer, if applicable, completes its
+existing verified-state handshake before playback. Windows and inactive
+helpers do not wait. Ordinary optional failure paths still fall back to
+native input/focus (F10 acknowledgement bounded to 2 s, existing X11
+handshake bounded to 4 s); no indefinite startup deadlock. Flip-count-based
+hooks that require live gameplay still install at their own verified phase.
+With logging enabled, `INTRO-READY: BEGIN` and `COMPLETE` or `FALLBACK`
+report the actual elapsed preparation interval. The change is not a claim
+that the original intermittent startup error is resolved.
 
 ## One-time first-launch diagnostic logging
 

@@ -79,6 +79,18 @@ int SpiderWineFocusAutostart_PollReady(void (*logger)(const char *)) {
   return 1;
 }
 
+/* Wait only for our actually spawned optional observer, using its existing
+ * four-second verified-state/fallback deadline (not a fixed startup delay).
+ * Inactive, manual, Windows and Wayland cases have no pending handshake. */
+int SpiderWineFocusAutostart_WaitStartup(void (*logger)(const char *)) {
+  int pending=helper_waiting_for_state;
+  while(helper_waiting_for_state) {
+    SpiderWineFocusAutostart_PollReady(logger);
+    if(helper_waiting_for_state)Sleep(10);
+  }
+  return !pending || helper_managed;
+}
+
 /* Recovery must be nonblocking and must never resume a game in the
  * background. Start at most two replacement helpers for this game run;
  * the existing PAUSED keyboard hook remains gated until a fresh GAME
@@ -284,7 +296,7 @@ int SpiderWineFocusAutostart_TryStart(void (*logger)(const char *)) {
     helper_spawn_tick=GetTickCount();
     helper_probe_tick=0;
     result=1;
-    if(logger)logger("FOCUS-X11-AUTO: native X11 helper spawned automatically; checking fresh state on Flip");
+    if(logger)logger("FOCUS-X11-AUTO: native X11 helper spawned automatically; checking fresh state at startup or Flip");
   } else if(logger) {
     char line[160];
     snprintf(line,sizeof(line),

@@ -5,5 +5,7 @@
 /* Opt-in focus tracing and separately opt-in guarded DirectInput8 reacquisition. */
 void SpiderInputFocus_Install(void (*log_fn)(const char *));
 void SpiderInputFocus_AttachWindow(HWND hwnd);
+void SpiderInputFocus_BeginStartup(void);
+int SpiderInputFocus_PrepareStartup(void);
 void SpiderInputFocus_OnFlip(LONG flip_number);
 #endif

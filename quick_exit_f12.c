@@ -305,6 +305,9 @@ static volatile LONG intro_quit_pending=0;
  * Timestamp is published before QUEUED; only the game thread may deliver. */
 static volatile LONG intro_f10_delay_state=SPIDER_INTRO_F10_IDLE;
 static volatile LONG intro_f10_delay_started_ms=0;
+static volatile LONG intro_f10_delay_target_ms=0;
+static volatile LONG intro_first_movie_active=0;
+static PVOID volatile intro_f10_polled_window=NULL;
 static volatile LONG intro_tick_shortcircuited=0;
 static volatile LONG intro_native_quit_forwarded=0;
 /* Limit automatic movie->Quit handoff to the FOUR startup clips,
@@ -2167,33 +2170,67 @@ static void spider_f12_trace_native_bink_parent(const uintptr_t *frame) {
 
 /* Queue once at a focused physical key edge; never block either thread.
  * Closing the startup phase wins over a concurrent queue CAS. */
-static void spider_f10_queue_opening_movies(DWORD now) {
-  if(InterlockedCompareExchange(&intro_f10_delay_state,0,0)!=SPIDER_INTRO_F10_IDLE)
+void SpiderQuickExitF12_FirstOpeningMovie(int active) {
+  InterlockedExchange(&intro_first_movie_active,active?1:0);
+}
+
+/* No mandatory delay: return when the optional input worker has completed
+ * its first poll of the attached game window; bounded failure fallback. */
+int SpiderQuickExitF12_PrepareStartup(HWND hwnd) {
+  DWORD started=GetTickCount();
+  if(!SpiderQuickExitF12_Enabled())return 1;
+  if(!hwnd || !IsWindow(hwnd))return 0;
+  while(InterlockedCompareExchangePointer(&intro_f10_polled_window,NULL,NULL)!=(PVOID)hwnd) {
+    if((DWORD)(GetTickCount()-started)>=2000u) {
+      say("INTRO-READY: F10 worker did not acknowledge game window within 2s; fallback");
+      return 0;
+    }
+    Sleep(1);
+  }
+  say("INTRO-READY: F10 worker polling game window");
+  return 1;
+}
+
+static void spider_f10_queue_opening_movies(DWORD now,int first_movie) {
+  DWORD target=spider_intro_f10_target(first_movie);
+  LONG state=InterlockedCompareExchange(&intro_f10_delay_state,0,0);
+  char line[128];
+  /* If the first clip naturally ended and a NEW press occurs in another
+   * opening clip, honour that immediate request, not the older delay. */
+  if(state==SPIDER_INTRO_F10_QUEUED && !first_movie) {
+    InterlockedExchange(&intro_f10_delay_target_ms,0);
     return;
+  }
+  if(state!=SPIDER_INTRO_F10_IDLE)return;
   InterlockedExchange(&intro_f10_delay_started_ms,(LONG)now);
+  InterlockedExchange(&intro_f10_delay_target_ms,(LONG)target);
   if(InterlockedCompareExchange(&intro_f10_delay_state,SPIDER_INTRO_F10_QUEUED,
-                               SPIDER_INTRO_F10_IDLE)==SPIDER_INTRO_F10_IDLE)
-    say("INTRO-F10-DELAY: QUEUED target_ms=1000; opening playback continues");
+                               SPIDER_INTRO_F10_IDLE)==SPIDER_INTRO_F10_IDLE) {
+    snprintf(line,sizeof(line),"INTRO-F10-DELAY: QUEUED target_ms=%lu first_movie=%d",
+      (unsigned long)target,first_movie);
+    say(line);
+  }
 }
 
 /* In the verified native Bink tick, consume the request after real time
  * elapsed. Until then the native decoder, audio and input continue normally. */
 static void spider_f10_deliver_opening_movies(void) {
   LONG state=InterlockedCompareExchange(&intro_f10_delay_state,0,0);
-  DWORD started,now;
+  DWORD started,now,target;
   char line[180];
   if(state!=SPIDER_INTRO_F10_QUEUED ||
      InterlockedCompareExchange(&post_intro_cleanup_seen,0,0)!=0 ||
      InterlockedCompareExchange(&real_main_menu_seen,0,0)!=0)return;
   started=(DWORD)InterlockedCompareExchange(&intro_f10_delay_started_ms,0,0);
+  target=(DWORD)InterlockedCompareExchange(&intro_f10_delay_target_ms,0,0);
   now=GetTickCount();
-  if(!spider_intro_f10_delay_due(state,started,now))return;
+  if(!spider_intro_f10_delay_due(state,started,now,target))return;
   if(InterlockedCompareExchange(&intro_f10_delay_state,SPIDER_INTRO_F10_DELIVERED,
                                SPIDER_INTRO_F10_QUEUED)!=SPIDER_INTRO_F10_QUEUED)return;
   InterlockedExchange(&intro_quit_pending,1);
   snprintf(line,sizeof(line),
-    "INTRO-F10-DELAY: DELIVERED target_ms=1000 elapsed_ms=%lu; native opening movie cleanup",
-    (unsigned long)(DWORD)(now-started));
+    "INTRO-F10-DELAY: DELIVERED target_ms=%lu elapsed_ms=%lu; native opening movie cleanup",
+    (unsigned long)target,(unsigned long)(DWORD)(now-started));
   say(line);
   if(InterlockedCompareExchange(&debug_f12_test_mode,0,0)==1)
     say("QUICK-EXIT-F12: DEBUG-MENU-SKIP F12 in opening Bink; native video cleanup then main menu (NO QUIT)");
@@ -3240,6 +3277,8 @@ static DWORD WINAPI f12_input_thread(LPVOID ignored) {
       DWORD now=GetTickCount();
       LONG menu_time=InterlockedCompareExchange(&last_menu_frame_ms,0,0);
       LONG movie_time=InterlockedCompareExchange(&last_movie_frame_ms,0,0);
+      int first_movie=InterlockedCompareExchange(&intro_first_movie_active,0,0)==1 &&
+                      *SPIDER_GAME_BINK_ACTIVE!=0u;
       previously_down=TRUE;
       if(InterlockedCompareExchange(&debug_f12_test_mode,0,0)==1) {
         if(InterlockedCompareExchange(&real_main_menu_seen,0,0)==0 &&
@@ -3260,7 +3299,7 @@ static DWORD WINAPI f12_input_thread(LPVOID ignored) {
                   InterlockedCompareExchange(&post_intro_cleanup_seen,0,0)==0 &&
                   ((movie_time && (DWORD)(now-(DWORD)movie_time)<750u) ||
                    *SPIDER_GAME_BINK_ACTIVE!=0u)) {
-          spider_f10_queue_opening_movies(now);
+          spider_f10_queue_opening_movies(now,first_movie);
         } else if(InterlockedCompareExchange(&real_main_menu_seen,0,0)==1 &&
                   InterlockedCompareExchange(&input_native_invocations,0,0)==0 &&
                   /* 0x60CFA4 is a pending dispatch REQUEST, not scene identity:
@@ -3437,7 +3476,7 @@ static DWORD WINAPI f12_input_thread(LPVOID ignored) {
                 ((movie_time && (DWORD)(now-(DWORD)movie_time)<750u) ||
                  *SPIDER_GAME_BINK_ACTIVE!=0u)) {
         /* The native movie tick will deliver this single delayed intent. */
-        spider_f10_queue_opening_movies(now);
+        spider_f10_queue_opening_movies(now,first_movie);
       } else if(InterlockedCompareExchange(&postmovie_opt_in,0,0)==1 &&
                 InterlockedCompareExchange(&experimental_game3d_enabled,0,0)==1 &&
                 InterlockedCompareExchange(&real_main_menu_seen,0,0)==1 &&
@@ -3472,6 +3511,10 @@ static DWORD WINAPI f12_input_thread(LPVOID ignored) {
         say("QUICK-EXIT-F12: REAL Shell_MainMenu, startup movie or recognized 3D owner not active; F12 safely ignored");
       }
     }
+    /* Acknowledge only after a complete keyboard-processing cycle for
+     * the attached HWND; the first movie may now open. */
+    if(hwnd && IsWindow(hwnd))
+      InterlockedExchangePointer(&intro_f10_polled_window,(PVOID)hwnd);
     Sleep(25);
   }
   return 0;

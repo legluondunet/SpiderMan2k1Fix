@@ -9,6 +9,8 @@
  * NO game input writes, synthetic keys, hooks or native DI device mutations.
  * SDL3.dll is optional and is only loaded from the executable directory. */
 void SpiderSDL3Probe_Init(const char *ini,void (*logger)(const char *));
+/* Read-only SDL3 load and first scan, on the verified startup window thread. */
+int SpiderSDL3Probe_PrepareStartup(HWND game_hwnd);
 void SpiderSDL3Probe_OnFlip(long flip,HWND game_hwnd);
 /* Flip-blocking Alt+Tab PAUSED screen: any validated mapped SDL3 pad
  * may wake and become the owner, on the original game thread. Poll(NULL)

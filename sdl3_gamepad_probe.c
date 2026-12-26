@@ -1,5 +1,5 @@
 /* SDL3 controller discovery; Start selects among multiple pads in Spider-Man 2001.
- * Load the bundled SDL3.dll at the first safe foreground game Flip, never
+ * Load bundled SDL3.dll before the first movie, or at the first safe foreground game Flip, never
  * from system PATH, and pump only on that original game thread. SDL3 is the
  * sole gamepad mapping backend; DirectInput remains only for original-game
  * internals and safety. No SDL video/audio subsystem or extra threads.
@@ -69,6 +69,7 @@ static SpiderSDL3ActivityOwners activity_owners={0};
 static uint32_t activity_fresh_claim_id=0;
 static unsigned num_pads=0;
 static int requested=0,attempted=0,ready=0,scanned=0;
+static int startup_scan_pending_refresh=0;
 static int native_owner_requested=0;
 static int universal_requested=0;
 static int bindings_trace_requested=0;
@@ -420,7 +421,7 @@ static void sdl3_detached(uint32_t id) {
            (unsigned long)id);
   say(line);
 }
-/* Only called on original game Flip thread. Bound allocations and polling. */
+/* Only called on the original game/window thread: startup or normal Flip. */
 static void rescan(void) {
   uint32_t *ids=NULL,*joysticks=NULL,opened_ids[SPIDER_SDL3_MAX_GAMEPADS];
   unsigned opened_n=0,i,j,n;
@@ -541,6 +542,31 @@ static void rescan(void) {
   if(ids)sdl_free(ids);
   if(joysticks)sdl_free(joysticks);
 }
+/* The verified first native movie caller runs on the original window
+ * thread, after the core/DirectDraw setup. Prepare just the SDL subsystem
+ * and its initial device inventory here. This does not pump events or
+ * produce gameplay/UI actions; focus/neutral gates still belong to Flip. */
+int SpiderSDL3Probe_PrepareStartup(HWND hwnd) {
+  DWORD thread=GetCurrentThreadId();
+  if(!requested)return 1;
+  if(!hwnd || !IsWindow(hwnd) || GetWindowThreadProcessId(hwnd,NULL)!=thread ||
+     (sdl3_game_thread && sdl3_game_thread!=thread)) {
+    say("INTRO-READY: SDL3 startup owner unavailable; defer to first safe foreground Flip");
+    return 0;
+  }
+  if(!sdl3_game_thread)sdl3_game_thread=thread;
+  if(!attempted && !sdl_load())return 0;
+  if(!ready)return 0;
+  if(!scanned) {
+    last_scan=GetTickCount();
+    rescan();
+  }
+  startup_scan_pending_refresh=1; /* refresh after the first real SDL event pump */
+  say(scanned?"INTRO-READY: SDL3 subsystem and initial device scan complete":
+              "INTRO-READY: SDL3 initial enumeration unavailable; retry on safe Flip");
+  return scanned!=0;
+}
+
 /* A setup modal pauses the game's original Flip thread on its stack.
  * Pump the already-loaded SDL3 gamepads through this explicit same-thread
  * entry point. Never claim a native owner or synthesize an input here. */
@@ -1333,11 +1359,12 @@ void SpiderSDL3Probe_OnFlip(long flip,HWND game_hwnd) {
     if(!sdl_load())return;
   }
   if(!ready)return;
-  /* SDL3's event pump and initialization stay on the game/Flip thread. */
+  /* SDL3 event pumping stays on the game/Flip thread; startup may have already loaded the subsystem. */
   sdl_pump();
   sdl_update();
   now=GetTickCount();
-  if(!scanned || (uint32_t)(now-last_scan)>=SPIDER_SDL_SCAN_MS) {
+  if(startup_scan_pending_refresh || !scanned || (uint32_t)(now-last_scan)>=SPIDER_SDL_SCAN_MS) {
+    startup_scan_pending_refresh=0;
     last_scan=now;
     rescan();
   }
