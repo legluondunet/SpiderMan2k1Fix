@@ -2862,11 +2862,9 @@ static int write_code(BYTE *address,const BYTE *expected,const BYTE *next,
  * code edit; do not install on the first Flip or after movie playback.
  * The exact executable hash is verified by core initialization. */
 static void startup_clock_fix_init(void) {
-  char opt[8];
   BYTE *site=(BYTE *)(uintptr_t)0x00443F03u;
   DWORD old_protect,ignored;
-  if(GetEnvironmentVariableA("SPIDERMAN2K1FIX_STARTUP_CLOCK_FIX",opt,sizeof(opt))!=1 ||
-     opt[0]!='1')return;
+  if(startup_clock_fix_installed)return;
   if(!startup_clock_trace_signature_ok()) {
     say("STARTUP-CLOCK-FIX: refused; startup code or clock producer signatures mismatch");
     return;
@@ -2885,7 +2883,7 @@ static void startup_clock_fix_init(void) {
     return;
   }
   startup_clock_fix_installed=1;
-  say("STARTUP-CLOCK-FIX: ACTIVE 0x00443F03 local deadline EAX=EDX; native SUB/CMP/JAE preserved; no global tick write, no delay [TRIAL]");
+  say("STARTUP-CLOCK-FIX: ACTIVE 0x00443F03 local deadline EAX=EDX; native SUB/CMP/JAE preserved; no global tick write, no delay [BUILT-IN]");
 }
 
 static void restore_original_menu_tick(void) {
@@ -3615,7 +3613,7 @@ void SpiderQuickExitF12_Init(void (*log_fn)(const char *)) {
   HANDLE thread;
   int f10_shortcut,feature_skip_cinematics,legacy_f10_shortcut,shortcut_enabled=0;
   logger=log_fn;
-  /* Independent of F10 and Log: opt-in at the existing verified core startup. */
+  /* Validated built-in startup correction: independent of F10, Log and FPS. */
   startup_clock_fix_init();
   if(!spider_path_ini_a(ini,sizeof(ini))) {
     say("QUICK-EXIT-F12: disabled (INI path unavailable)");
