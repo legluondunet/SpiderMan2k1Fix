@@ -139,15 +139,23 @@ static BOOL CALLBACK game_log_prepare_session(
 #endif
   return TRUE;
 }
+static void log_line(const char *s);
+#include "startup_phase_profile.h"
 static void log_line(const char *s) {
   FILE *f;
+  LARGE_INTEGER profile_log_start;
+  BOOL profile_log_timed;
   if(!debug_log_enabled)return;
   /* Optional comparison of high-volume diagnostic disk I/O. Preserve warnings,
    * counters and other traces; no draw or interpolation decision changes. */
   if(spider_pacing.quiet && (!strncmp(s,"WORLD-DEPTH: DRAW ",18) ||
                             !strncmp(s,"FPS-WORLD-POSE:",15)))return;
+  profile_log_timed=startup_profile_log_begin(&profile_log_start);
   if(!InitOnceExecuteOnce(&game_log_session_once,
-                          game_log_prepare_session,NULL,NULL))return;
+                          game_log_prepare_session,NULL,NULL)){
+    if(profile_log_timed)startup_profile_log_end(&profile_log_start);
+    return;
+  }
   f=fopen(game_log_session_path,"a");
   if(f) {
     if(focus_timeline_enabled) {
@@ -162,8 +170,8 @@ static void log_line(const char *s) {
     }
     fclose(f);
   }
+  if(profile_log_timed)startup_profile_log_end(&profile_log_start);
 }
-#include "startup_phase_profile.h"
 /* Windows creates a class="Ghost" surrogate after several seconds without
  * normal window-message retrieval. Our focus guard can then mistake that
  * surrogate for an Alt+Tab to a different program. This opt-in process
@@ -4418,8 +4426,10 @@ static HRESULT WINAPI hooked_blt(void *self, LPRECT dest, IDirectDrawSurface7 *s
     startup_profile_report();
   }
   if(startup_profile_active && SUCCEEDED(hr) && self==(void*)borderless_primary &&
-     !source && (flags&DDBLT_COLORFILL) && fx && fx->dwFillColor==0)
-    startup_profile_mark(SP_FIRST_PRIMARY_BLACK_FILL);
+     !source && (flags&DDBLT_COLORFILL)) {
+    startup_profile_mark(SP_FIRST_PRIMARY_FILL);
+    if(fx && fx->dwFillColor==0)startup_profile_mark(SP_FIRST_PRIMARY_BLACK_FILL);
+  }
   if(world_cutout_trial)world_cutout_upload(self,source,dest,source_rect,flags,__builtin_return_address(0),hr);
   /* Only retain surfaces actually presented as recognized intro video.
    * Same game thread as F9; no worker accesses DirectDraw objects. */

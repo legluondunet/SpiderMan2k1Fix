@@ -32,6 +32,34 @@ enum StartupPhase {
   SP_FIRST_SUCCESSFUL_FLIP,
   SP_FIRST_BINK_PRESENT_SUBMIT,
   SP_FIRST_BINK_PRESENT_DONE,
+  SP_NATIVE_STARTUP_ENTER,
+  SP_NATIVE_46CC96,
+  SP_NATIVE_46CCB2,
+  SP_NATIVE_46CCC9,
+  SP_NATIVE_443C50,
+  SP_NATIVE_443C6B,
+  SP_NATIVE_443C70,
+  SP_NATIVE_443CC3,
+  SP_NATIVE_443CDF,
+  SP_NATIVE_443CE4,
+  SP_NATIVE_443CF3,
+  SP_NATIVE_443D02,
+  SP_NATIVE_443D07,
+  SP_NATIVE_443D0C,
+  SP_NATIVE_443D11,
+  SP_NATIVE_443D20,
+  SP_NATIVE_443D25,
+  SP_NATIVE_FONT00_BEGIN,
+  SP_NATIVE_FONT01_BEGIN,
+  SP_NATIVE_443D4A,
+  SP_NATIVE_443D4F,
+  SP_NATIVE_SPIDEY_KAT_BEGIN,
+  SP_BINK_VOLUME_PAN_BEGIN,
+  SP_BINK_VOLUME_PAN_DONE,
+  SP_BINK_FIRST_WAIT_CALL,
+  SP_BINK_FIRST_DO_FRAME_CALL,
+  SP_BINK_FIRST_COPY_CALL,
+  SP_FIRST_PRIMARY_FILL,
   SP_COUNT
 };
 static const char *const startup_phase_names[SP_COUNT]={
@@ -61,8 +89,41 @@ static const char *const startup_phase_names[SP_COUNT]={
   "first_successful_flip",
   "first_bink_present_submit",
   "first_bink_present_done",
+  "native_startup_enter",
+  "native_46cc96",
+  "native_46ccb2",
+  "native_46ccc9",
+  "native_443c50",
+  "native_443c6b",
+  "native_443c70",
+  "native_443cc3",
+  "native_443cdf",
+  "native_443ce4",
+  "native_443cf3",
+  "native_443d02",
+  "native_443d07",
+  "native_443d0c",
+  "native_443d11",
+  "native_443d20",
+  "native_443d25",
+  "native_font00_begin",
+  "native_font01_begin",
+  "native_443d4a",
+  "native_443d4f",
+  "native_spidey_kat_begin",
+  "bink_volume_pan_begin",
+  "bink_volume_pan_done",
+  "bink_first_wait_call",
+  "bink_first_do_frame_call",
+  "bink_first_copy_call",
+  "first_primary_fill",
 };
-static int startup_profile_active=0;
+static int startup_profile_active __attribute__((used))=0;
+static DWORD startup_profile_thread=0;
+static LONGLONG startup_profile_log_ticks=0;
+static unsigned startup_profile_log_calls=0;
+static LONGLONG startup_profile_log_snapshot[SP_COUNT];
+static unsigned startup_profile_log_call_snapshot[SP_COUNT];
 static LARGE_INTEGER startup_profile_frequency;
 static LARGE_INTEGER startup_profile_ticks[SP_COUNT];
 static unsigned char startup_profile_seen[SP_COUNT];
@@ -71,8 +132,11 @@ __attribute__((used,noinline)) static void __cdecl startup_profile_mark(unsigned
   DWORD last;
   if(!startup_profile_active || event>=SP_COUNT || startup_profile_seen[event]) return;
   last=GetLastError();
-  if(QueryPerformanceCounter(&startup_profile_ticks[event]))
+  if(QueryPerformanceCounter(&startup_profile_ticks[event])) {
+    startup_profile_log_snapshot[event]=startup_profile_log_ticks;
+    startup_profile_log_call_snapshot[event]=startup_profile_log_calls;
     startup_profile_seen[event]=1;
+  }
   SetLastError(last);
 }
 static void startup_profile_begin(void) {
@@ -81,13 +145,36 @@ static void startup_profile_begin(void) {
   if(GetEnvironmentVariableA("SPIDERMAN2K1FIX_STARTUP_PROFILE",opt,sizeof(opt))!=1 ||
      opt[0]!='1' || !QueryPerformanceFrequency(&startup_profile_frequency) ||
      startup_profile_frequency.QuadPart<=0) return;
+  startup_profile_thread=GetCurrentThreadId();
   startup_profile_active=1;
   startup_profile_mark(SP_CORE_ENTRY);
 #endif
 }
+/* Time spent writing existing log lines on the synchronous startup thread.
+ * Includes file open, write, close and first session setup, not formatting
+ * that takes place in callers. Preserve last-error around timing queries. */
+static BOOL startup_profile_log_begin(LARGE_INTEGER *start) {
+  DWORD last;
+  BOOL ok;
+  if(!startup_profile_active || GetCurrentThreadId()!=startup_profile_thread)return FALSE;
+  last=GetLastError();
+  ok=QueryPerformanceCounter(start);
+  SetLastError(last);
+  return ok;
+}
+static void startup_profile_log_end(const LARGE_INTEGER *start) {
+  LARGE_INTEGER end;
+  DWORD last=GetLastError();
+  if(QueryPerformanceCounter(&end) && end.QuadPart>=start->QuadPart) {
+    startup_profile_log_ticks+=end.QuadPart-start->QuadPart;
+    ++startup_profile_log_calls;
+  }
+  SetLastError(last);
+}
 static void startup_profile_report(void) {
   unsigned char emitted[SP_COUNT]={0};
-  double previous=0;
+  double previous=0,previous_log_ms=0;
+  unsigned previous_log_calls=0;
   unsigned i,j;
   char line[256];
   if(!startup_profile_active || !startup_profile_seen[SP_CORE_ENTRY] ||
@@ -96,7 +183,7 @@ static void startup_profile_report(void) {
   log_line("STARTUP-PROFILE: QPC elapsed since core entry; delta is since previous observed event, not isolated function CPU time");
   for(i=0;i<SP_COUNT;i++) {
     unsigned best=SP_COUNT;
-    double ms;
+    double ms,log_ms;
     for(j=0;j<SP_COUNT;j++)
       if(startup_profile_seen[j] && !emitted[j] &&
          (best==SP_COUNT || startup_profile_ticks[j].QuadPart<startup_profile_ticks[best].QuadPart)) best=j;
@@ -104,10 +191,12 @@ static void startup_profile_report(void) {
     emitted[best]=1;
     ms=1000.0*(double)(startup_profile_ticks[best].QuadPart-startup_profile_ticks[SP_CORE_ENTRY].QuadPart)/
       (double)startup_profile_frequency.QuadPart;
-    snprintf(line,sizeof(line),"STARTUP-PROFILE: event=%s t_ms=%.3f delta_ms=%.3f",
-      startup_phase_names[best],ms,ms-previous);
+    log_ms=1000.0*(double)startup_profile_log_snapshot[best]/(double)startup_profile_frequency.QuadPart;
+    snprintf(line,sizeof(line),"STARTUP-PROFILE: event=%s t_ms=%.3f delta_ms=%.3f log_ms=%.3f log_delta_ms=%.3f log_calls_delta=%u",
+      startup_phase_names[best],ms,ms-previous,log_ms,log_ms-previous_log_ms,
+      startup_profile_log_call_snapshot[best]-previous_log_calls);
     log_line(line);
-    previous=ms;
+    previous=ms;previous_log_ms=log_ms;previous_log_calls=startup_profile_log_call_snapshot[best];
   }
   for(i=0;i<SP_COUNT;i++)if(!startup_profile_seen[i]) {
     snprintf(line,sizeof(line),"STARTUP-PROFILE: event=%s not_observed",startup_phase_names[i]);
@@ -121,15 +210,17 @@ static void startup_profile_report(void) {
  * EFLAGS, x87/MMX/XMM state and native callee ABI stay unchanged.
  * The saved register block is held in callee-saved EBX across the C call.
  * The temporary FXSAVE area and C call stack are 16-byte aligned. */
-#define STARTUP_NATIVE_STUB(name,event,target) \
+#define STARTUP_TRACE_STUB(name,event,tail) \
   __attribute__((naked,used)) static void name(void) { \
     __asm__ __volatile__( \
-      "pushfl\n\tpushal\n\tmovl %esp,%ebx\n\tandl $-16,%esp\n\t" \
+      "pushfl\n\tcmpl $0,_startup_profile_active\n\tje 1f\n\tpushal\n\tcld\n\tmovl %esp,%ebx\n\tandl $-16,%esp\n\t" \
       "subl $512,%esp\n\tfxsave (%esp)\n\tsubl $12,%esp\n\t" \
       "pushl $" #event "\n\tcall _startup_profile_mark\n\taddl $16,%esp\n\t" \
-      "fxrstor (%esp)\n\tmovl %ebx,%esp\n\tpopal\n\tpopfl\n\t" \
-      "pushl $" #target "\n\tret\n\t"); \
+      "fxrstor (%esp)\n\tmovl %ebx,%esp\n\tpopal\n\t1:\n\tpopfl\n\t" \
+      tail "\n\t"); \
   }
+#define STARTUP_NATIVE_STUB(name,event,target) STARTUP_TRACE_STUB(name,event,"pushl $" #target "\n\tret")
+#define STARTUP_INDIRECT_STUB(name,event,slot) STARTUP_TRACE_STUB(name,event,"jmp *" #slot)
 STARTUP_NATIVE_STUB(startup_stub_native_443d81,13,0x407fc0)
 STARTUP_NATIVE_STUB(startup_stub_native_resource_group_begin,14,0x4cac20)
 STARTUP_NATIVE_STUB(startup_stub_native_resource_group_end,15,0x430880)
@@ -138,24 +229,81 @@ STARTUP_NATIVE_STUB(startup_stub_first_intro_owner,17,0x470750)
 STARTUP_NATIVE_STUB(startup_stub_bink_open_begin,18,0x50b160)
 STARTUP_NATIVE_STUB(startup_stub_bink_open_success,19,0x440920)
 STARTUP_NATIVE_STUB(startup_stub_first_bink_decoded_before_flip,20,0x502990)
+STARTUP_NATIVE_STUB(startup_stub_native_startup_enter,26,0x443c10)
+STARTUP_NATIVE_STUB(startup_stub_native_46cc96,27,0x4829d0)
+STARTUP_NATIVE_STUB(startup_stub_native_46ccb2,28,0x505b70)
+STARTUP_NATIVE_STUB(startup_stub_native_46ccc9,29,0x505470)
+STARTUP_NATIVE_STUB(startup_stub_native_443c50,30,0x457e00)
+STARTUP_NATIVE_STUB(startup_stub_native_443c6b,31,0x430350)
+STARTUP_NATIVE_STUB(startup_stub_native_443c70,32,0x4e5b90)
+STARTUP_NATIVE_STUB(startup_stub_native_443cc3,33,0x505cb0)
+STARTUP_NATIVE_STUB(startup_stub_native_443cdf,34,0x46c940)
+STARTUP_NATIVE_STUB(startup_stub_native_443ce4,35,0x479280)
+STARTUP_NATIVE_STUB(startup_stub_native_443cf3,36,0x4c92b0)
+STARTUP_NATIVE_STUB(startup_stub_native_443d02,37,0x470fd0)
+STARTUP_NATIVE_STUB(startup_stub_native_443d07,38,0x470740)
+STARTUP_NATIVE_STUB(startup_stub_native_443d0c,39,0x453200)
+STARTUP_NATIVE_STUB(startup_stub_native_443d11,40,0x4799b0)
+STARTUP_NATIVE_STUB(startup_stub_native_443d20,41,0x4613b0)
+STARTUP_NATIVE_STUB(startup_stub_native_443d25,42,0x461700)
+STARTUP_NATIVE_STUB(startup_stub_native_font00_begin,43,0x458aa0)
+STARTUP_NATIVE_STUB(startup_stub_native_font01_begin,44,0x458aa0)
+STARTUP_NATIVE_STUB(startup_stub_native_443d4a,45,0x440950)
+STARTUP_NATIVE_STUB(startup_stub_native_443d4f,46,0x43f7a0)
+STARTUP_NATIVE_STUB(startup_stub_native_spidey_kat_begin,47,0x4718b0)
+STARTUP_NATIVE_STUB(startup_stub_bink_volume_pan_begin,48,0x50b120)
+STARTUP_NATIVE_STUB(startup_stub_bink_volume_pan_done,49,0x479470)
+STARTUP_INDIRECT_STUB(startup_stub_bink_first_wait_call,50,0x53b214)
+STARTUP_INDIRECT_STUB(startup_stub_bink_first_do_frame_call,51,0x53b204)
+STARTUP_INDIRECT_STUB(startup_stub_bink_first_copy_call,52,0x53b20c)
 #undef STARTUP_NATIVE_STUB
+#undef STARTUP_INDIRECT_STUB
+#undef STARTUP_TRACE_STUB
 typedef struct StartupNativeCheckpoint {
   uintptr_t site,target;
   void (*stub)(void);
   unsigned event;
+  unsigned indirect; /* exact original FF 15 absolute IAT call, otherwise E8 rel32 */
 } StartupNativeCheckpoint;
 static const StartupNativeCheckpoint startup_checkpoints[]={
-  {0x443d81u,0x407fc0u,startup_stub_native_443d81,SP_NATIVE_443D81},
-  {0x443db6u,0x4cac20u,startup_stub_native_resource_group_begin,SP_NATIVE_RESOURCE_GROUP_BEGIN},
-  {0x443ef5u,0x430880u,startup_stub_native_resource_group_end,SP_NATIVE_RESOURCE_GROUP_END},
-  {0x455ce4u,0x510da0u,startup_stub_native_post_init_preload_begin,SP_NATIVE_POST_INIT_PRELOAD_BEGIN},
-  {0x455cf1u,0x470750u,startup_stub_first_intro_owner,SP_FIRST_INTRO_OWNER},
-  {0x4707beu,0x50b160u,startup_stub_bink_open_begin,SP_BINK_OPEN_BEGIN},
-  {0x4707d8u,0x440920u,startup_stub_bink_open_success,SP_BINK_OPEN_SUCCESS},
-  {0x50b71au,0x502990u,startup_stub_first_bink_decoded_before_flip,SP_FIRST_BINK_DECODED_BEFORE_FLIP},
+  {0x443d81u,0x407fc0u,startup_stub_native_443d81,SP_NATIVE_443D81,0},
+  {0x443db6u,0x4cac20u,startup_stub_native_resource_group_begin,SP_NATIVE_RESOURCE_GROUP_BEGIN,0},
+  {0x443ef5u,0x430880u,startup_stub_native_resource_group_end,SP_NATIVE_RESOURCE_GROUP_END,0},
+  {0x455ce4u,0x510da0u,startup_stub_native_post_init_preload_begin,SP_NATIVE_POST_INIT_PRELOAD_BEGIN,0},
+  {0x455cf1u,0x470750u,startup_stub_first_intro_owner,SP_FIRST_INTRO_OWNER,0},
+  {0x4707beu,0x50b160u,startup_stub_bink_open_begin,SP_BINK_OPEN_BEGIN,0},
+  {0x4707d8u,0x440920u,startup_stub_bink_open_success,SP_BINK_OPEN_SUCCESS,0},
+  {0x50b71au,0x502990u,startup_stub_first_bink_decoded_before_flip,SP_FIRST_BINK_DECODED_BEFORE_FLIP,0},
+  {0x455cdfu,0x443c10u,startup_stub_native_startup_enter,SP_NATIVE_STARTUP_ENTER,0},
+  {0x46cc96u,0x4829d0u,startup_stub_native_46cc96,SP_NATIVE_46CC96,0},
+  {0x46ccb2u,0x505b70u,startup_stub_native_46ccb2,SP_NATIVE_46CCB2,0},
+  {0x46ccc9u,0x505470u,startup_stub_native_46ccc9,SP_NATIVE_46CCC9,0},
+  {0x443c50u,0x457e00u,startup_stub_native_443c50,SP_NATIVE_443C50,0},
+  {0x443c6bu,0x430350u,startup_stub_native_443c6b,SP_NATIVE_443C6B,0},
+  {0x443c70u,0x4e5b90u,startup_stub_native_443c70,SP_NATIVE_443C70,0},
+  {0x443cc3u,0x505cb0u,startup_stub_native_443cc3,SP_NATIVE_443CC3,0},
+  {0x443cdfu,0x46c940u,startup_stub_native_443cdf,SP_NATIVE_443CDF,0},
+  {0x443ce4u,0x479280u,startup_stub_native_443ce4,SP_NATIVE_443CE4,0},
+  {0x443cf3u,0x4c92b0u,startup_stub_native_443cf3,SP_NATIVE_443CF3,0},
+  {0x443d02u,0x470fd0u,startup_stub_native_443d02,SP_NATIVE_443D02,0},
+  {0x443d07u,0x470740u,startup_stub_native_443d07,SP_NATIVE_443D07,0},
+  {0x443d0cu,0x453200u,startup_stub_native_443d0c,SP_NATIVE_443D0C,0},
+  {0x443d11u,0x4799b0u,startup_stub_native_443d11,SP_NATIVE_443D11,0},
+  {0x443d20u,0x4613b0u,startup_stub_native_443d20,SP_NATIVE_443D20,0},
+  {0x443d25u,0x461700u,startup_stub_native_443d25,SP_NATIVE_443D25,0},
+  {0x443d35u,0x458aa0u,startup_stub_native_font00_begin,SP_NATIVE_FONT00_BEGIN,0},
+  {0x443d45u,0x458aa0u,startup_stub_native_font01_begin,SP_NATIVE_FONT01_BEGIN,0},
+  {0x443d4au,0x440950u,startup_stub_native_443d4a,SP_NATIVE_443D4A,0},
+  {0x443d4fu,0x43f7a0u,startup_stub_native_443d4f,SP_NATIVE_443D4F,0},
+  {0x443d59u,0x4718b0u,startup_stub_native_spidey_kat_begin,SP_NATIVE_SPIDEY_KAT_BEGIN,0},
+  {0x47080bu,0x50b120u,startup_stub_bink_volume_pan_begin,SP_BINK_VOLUME_PAN_BEGIN,0},
+  {0x470815u,0x479470u,startup_stub_bink_volume_pan_done,SP_BINK_VOLUME_PAN_DONE,0},
+  {0x50b5bdu,0x53b214u,startup_stub_bink_first_wait_call,SP_BINK_FIRST_WAIT_CALL,1},
+  {0x50b5d9u,0x53b204u,startup_stub_bink_first_do_frame_call,SP_BINK_FIRST_DO_FRAME_CALL,1},
+  {0x50b676u,0x53b20cu,startup_stub_bink_first_copy_call,SP_BINK_FIRST_COPY_CALL,1},
 };
 /* Called after all permanent patches, on the synchronous DirectDraw startup
- * gate. Only patch exact original rel32 calls in the SHA-verified image.
+ * gate. Only patch exact original rel32/absolute IAT calls in the SHA-verified image.
  * An incompatible site is left untouched; no broad signature scanning. */
 static void startup_profile_install(void) {
   unsigned i,installed=0;
@@ -167,21 +315,27 @@ static void startup_profile_install(void) {
   }
   for(i=0;i<sizeof(startup_checkpoints)/sizeof(startup_checkpoints[0]);i++) {
     const StartupNativeCheckpoint *cp=&startup_checkpoints[i];
-    BYTE *site=(BYTE*)cp->site, expected[5], replacement[5];
+    BYTE *site=(BYTE*)cp->site, expected[6], replacement[6];
+    unsigned len=cp->indirect?6u:5u;
     uint32_t rel=(uint32_t)(cp->target-cp->site-5u);
     DWORD old,ignored;
-    expected[0]=0xe8;memcpy(expected+1,&rel,4);
-    if(memcmp(site,expected,5)!=0 || !VirtualProtect(site,5,PAGE_EXECUTE_READWRITE,&old)) {
+    if(cp->indirect) {
+      uint32_t slot=(uint32_t)cp->target;
+      expected[0]=0xff;expected[1]=0x15;memcpy(expected+2,&slot,4);
+    } else {
+      expected[0]=0xe8;memcpy(expected+1,&rel,4);
+    }
+    if(memcmp(site,expected,len)!=0 || !VirtualProtect(site,len,PAGE_EXECUTE_READWRITE,&old)) {
       snprintf(line,sizeof(line),"STARTUP-PROFILE: skipped native checkpoint %s at %08lX",
         startup_phase_names[cp->event],(unsigned long)cp->site);
       log_line(line);
       continue;
     }
     rel=(uint32_t)((uintptr_t)cp->stub-cp->site-5u);
-    replacement[0]=0xe8;memcpy(replacement+1,&rel,4);
-    memcpy(site,replacement,5);
-    FlushInstructionCache(GetCurrentProcess(),site,5);
-    if(!VirtualProtect(site,5,old,&ignored))
+    replacement[0]=0xe8;memcpy(replacement+1,&rel,4);replacement[5]=0x90;
+    memcpy(site,replacement,len);
+    FlushInstructionCache(GetCurrentProcess(),site,len);
+    if(!VirtualProtect(site,len,old,&ignored))
       log_line("STARTUP-PROFILE: WARNING native checkpoint protection restore failed");
     ++installed;
   }
