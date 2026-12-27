@@ -25,4 +25,28 @@ static inline int spider_rumble_menu_edge(SpiderRumbleMenuEdge *s,
   s->armed=0;
   return 1;
 }
+/* One short, non-renewable activation confirmation. Separate from gameplay
+ * requests: no native deadline, no damage latch, no ownership transfer. */
+#define SPIDER_RUMBLE_CONFIRM_MS 120u
+typedef struct {
+  uint32_t owner,started;
+} SpiderRumbleMenuPulse;
+static inline void spider_rumble_menu_pulse_sent(SpiderRumbleMenuPulse *s,
+    uint32_t owner,uint32_t now,int ok) {
+  s->owner=ok?owner:0u;
+  s->started=now;
+}
+static inline uint32_t spider_rumble_menu_pulse_cancel(SpiderRumbleMenuPulse *s) {
+  uint32_t stop=s->owner;
+  *s=(SpiderRumbleMenuPulse){0};
+  return stop;
+}
+static inline uint32_t spider_rumble_menu_pulse_boundary(SpiderRumbleMenuPulse *s,
+    uint32_t owner,int enabled,uint32_t now) {
+  if(!s->owner)return 0;
+  if(!enabled || owner!=s->owner ||
+     (uint32_t)(now-s->started)>=SPIDER_RUMBLE_CONFIRM_MS)
+    return spider_rumble_menu_pulse_cancel(s);
+  return 0;
+}
 #endif

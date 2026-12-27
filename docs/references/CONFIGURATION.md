@@ -83,7 +83,7 @@ The example `RawHex` line is **illustrative only**: the generated file contains 
 | Setting | Meaning |
 | --- | --- |
 | `[Debug] Log` | `0` disables the log, `1` writes `SpiderMan2k1Fix.log`. |
-| `[Features] Vibrations` | `1` (default) enables controller feedback; `0` disables native and supplemental SDL3 output. Options > Joystick: Confirm (Cross/A or Enter) toggles and immediately saves this preference. |
+| `[Features] Vibrations` | `1` (default) enables controller feedback; `0` disables native and supplemental SDL3 output. Options > Joystick: Confirm (Cross/A or Enter) toggles and immediately saves this preference. The centered status is green when ON and white when OFF; enabling from the menu plays a short 120 ms pulse on the selected controller only. |
 | `[Display] AspectRatio` | `Auto` uses the monitor's aspect ratio, `4:3` selects the classic presentation. |
 | `[Display] Brightness` | Game brightness from 0 through 9. |
 | `[Display] FPSLimit` | **Player-controlled frame limit.** Default `30`; `0` disables the limiter, `1..240` sets a target. Higher FPS can expose timing issues in the original game. |

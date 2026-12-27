@@ -98,6 +98,7 @@ void SpiderSDL3ControllerSetup_OnNativeFrame(void) {
   if(SpiderSDL3ControllerSetup_IsNativeActive())guide_frame=1;
 }
 void SpiderSDL3ControllerSetup_OnNativeExit(void) {
+  SpiderSDL3Probe_RumbleMenuCancel();
   guide_requested=0;
   guide_frame=0;
   vibration_edge=(SpiderRumbleMenuEdge){0};vibration_save_failed=0;
@@ -123,7 +124,10 @@ void SpiderSDL3ControllerSetup_PollVibration(void) {
   if(!spider_rumble_menu_edge(&vibration_edge,owner,focused,down,GetTickCount()))return;
   next=!SpiderCfg_VibrationsEnabled();
   vibration_save_failed=!SpiderCfg_SetVibrations(next);
-  if(!vibration_save_failed)SpiderSDL3Probe_RumbleReset();
+  if(!vibration_save_failed) {
+    SpiderSDL3Probe_RumbleReset();
+    if(next)SpiderSDL3Probe_RumbleConfirm(owner);
+  }
   if(guide_report)guide_report(vibration_save_failed?
     "VIBRATIONS: menu save failed; current preference kept":
     next?"VIBRATIONS: menu enabled; saved Features/Vibrations=1":

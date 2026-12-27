@@ -42,6 +42,9 @@ int SpiderSDL3Probe_SelectedRT(int *normalized_rt);
 int SpiderSDL3Probe_FreshActivityClaim(uint32_t instance_id);
 /* Native vibration bridge: exact selected owner, finite leases, game thread. */
 void SpiderSDL3Probe_RumbleReset(void);
+/* Joystick menu OFF -> ON only, exact connected selected owner. */
+void SpiderSDL3Probe_RumbleConfirm(uint32_t owner);
+void SpiderSDL3Probe_RumbleMenuCancel(void);
 void SpiderSDL3Probe_RumbleEvent(int start);
 int SpiderSDL3Probe_RumbleDamage(void);
 void SpiderSDL3Probe_RumbleOnFlip(uint32_t owner,int native_live);

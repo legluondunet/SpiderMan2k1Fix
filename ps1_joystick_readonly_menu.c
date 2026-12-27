@@ -67,14 +67,14 @@ static void spider_guide_native_labels(void) {
   /* One immutable action map, presentation only. The selected SDL
    * controller supplies the physical face labels for this exact frame. */
   unsigned family,i;
-  char punch[32],web[32],kick[32],jump[32],confirm[48],back[48],vibration[64];
+  char punch[32],web[32],kick[32],jump[32],toggle[48],back[48];
+  const int vibration_on=SpiderCfg_VibrationsEnabled();
   struct {int x,y; const char *s;} labels[]={
     {25,80,"AIM"},
     {390,64,"SWING"}, {390,80,"ZIPLINE"},
     {25,112,"D PAD MOVE"}, {25,134,"STICK MOVE"},
     {186,56,"BACK PAUSE"},
-    {390,97,web}, {390,113,kick}, {390,129,jump}, {390,144,punch},
-    {171,202,confirm}, {172,218,back}, {112,181,vibration}
+    {390,97,web}, {390,113,kick}, {390,129,jump}, {390,144,punch}
   };
   SpiderSDL3ControllerSetup_RefreshGuide();
   family=SpiderSDL3ControllerSetup_GuideFamily();
@@ -98,12 +98,8 @@ static void spider_guide_native_labels(void) {
   snprintf(web,sizeof(web),"%s WEB",SpiderSDL3ControllerSetup_GuideButton(3));
   snprintf(kick,sizeof(kick),"%s KICK",SpiderSDL3ControllerSetup_GuideButton(1));
   snprintf(jump,sizeof(jump),"%s JUMP",SpiderSDL3ControllerSetup_GuideButton(0));
-  snprintf(confirm,sizeof(confirm),"%s CONFIRM OR SKIP",SpiderSDL3ControllerSetup_GuideButton(0));
+  snprintf(toggle,sizeof(toggle),"%s TOGGLE",SpiderSDL3ControllerSetup_GuideButton(0));
   snprintf(back,sizeof(back),"%s RETURN",SpiderSDL3ControllerSetup_GuideButton(1));
-  if(SpiderSDL3ControllerSetup_VibrationSaveFailed())
-    snprintf(vibration,sizeof(vibration),"VIBRATION SAVE FAILED");
-  else snprintf(vibration,sizeof(vibration),"VIBRATION %s - %s / ENTER",
-    SpiderCfg_VibrationsEnabled()?"ON":"OFF",SpiderSDL3ControllerSetup_GuideButton(0));
   ((void (__cdecl *)(void))(uintptr_t)0x0047A370u)(); /* PShell_NormalFont */
   ((void (__cdecl *)(unsigned char))(uintptr_t)0x00458610u)(1);
   ((void (__cdecl *)(int))(uintptr_t)0x00458620u)(140);
@@ -114,6 +110,29 @@ static void spider_guide_native_labels(void) {
   for(i=0;i<sizeof(labels)/sizeof(labels[0]);++i)
     ((SpiderGuideText)(uintptr_t)0x00458700u)(
        labels[i].x,labels[i].y,labels[i].s,0,0x1000u);
+  /* Retail Mess_SetJustification(0) selects centered text: the underlying
+   * font renderer subtracts half the actual glyph advance from x.
+   * Center at x=256 on its original 512-unit canvas, not by guessing
+   * character widths for different button labels. Only the status is green. */
+  ((void (__cdecl *)(unsigned char))(uintptr_t)0x00458610u)(0);
+  if(vibration_on) {
+    ((void (__cdecl *)(unsigned char,unsigned char,unsigned char,int))
+      (uintptr_t)0x00458640u)(150,230,156,0);
+    ((void (__cdecl *)(unsigned char,unsigned char,unsigned char))
+      (uintptr_t)0x00458670u)(105,185,121);
+  }
+  ((SpiderGuideText)(uintptr_t)0x00458700u)(
+      256,181,vibration_on?"VIBRATION ON":"VIBRATION OFF",0,0x1000u);
+  ((void (__cdecl *)(unsigned char,unsigned char,unsigned char,int))
+      (uintptr_t)0x00458640u)(255,255,255,0);
+  ((void (__cdecl *)(unsigned char,unsigned char,unsigned char))
+      (uintptr_t)0x00458670u)(190,185,255);
+  if(SpiderSDL3ControllerSetup_VibrationSaveFailed())
+    ((SpiderGuideText)(uintptr_t)0x00458700u)(256,192,"SAVE FAILED",0,0x1000u);
+  ((SpiderGuideText)(uintptr_t)0x00458700u)(256,202,toggle,0,0x1000u);
+  ((SpiderGuideText)(uintptr_t)0x00458700u)(256,218,back,0,0x1000u);
+  /* Leave the native font in exactly the original guide's final state. */
+  ((void (__cdecl *)(unsigned char))(uintptr_t)0x00458610u)(1);
   ((void (__cdecl *)(int))(uintptr_t)0x00458620u)(256);
 }
 static void __fastcall spider_guide_display_left(void *menu,void *unused) {

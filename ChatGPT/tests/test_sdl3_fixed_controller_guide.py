@@ -104,6 +104,13 @@ def test_fixed_controller_guide_is_native_and_draws_all_actions():
     assert '"%s RETURN",SpiderSDL3ControllerSetup_GuideButton(1)' in route
     native_labels=route.split("static void spider_guide_native_labels(void)",1)[1].split("static void __fastcall spider_guide_display_left",1)[0]
     assert "ESC" not in native_labels
+    assert '"%s TOGGLE",SpiderSDL3ControllerSetup_GuideButton(0)' in native_labels
+    assert "CONFIRM OR SKIP" not in native_labels and "/ ENTER" not in native_labels
+    assert '256,181,vibration_on?"VIBRATION ON":"VIBRATION OFF"' in native_labels
+    assert "256,202,toggle" in native_labels and "256,218,back" in native_labels
+    assert "(uintptr_t)0x00458610u)(0)" in native_labels
+    assert "(uintptr_t)0x00458640u)(150,230,156,0)" in native_labels
+    assert native_labels.rindex("(uintptr_t)0x00458640u)(255,255,255,0)") > native_labels.index('"VIBRATION OFF"')
     assert "stick(dc,238,215);dpad(dc,279,247,22);" in ui
     assert "dpad(dc,238,215,29);stick(dc,282,260);" in ui
     import re
@@ -214,3 +221,20 @@ def test_guid_hardware_recognition_is_separate_from_action_profiles():
     assert "SDL3-MAPPINGS: persisted per-GUID user mappings" in probe
     assert "SpiderSDL3Probe_RawRegisterAndSave" in probe
     assert "spider_sdl3_profile_default(" in load("sdl3_controller_profile.h")
+
+def test_vibration_activation_confirmation_is_one_shot_and_menu_only():
+    ui=load("sdl3_controller_setup.c")
+    probe=load("sdl3_gamepad_probe.c")
+    poll=ui.split("void SpiderSDL3ControllerSetup_PollVibration(void)",1)[1].split("int SpiderSDL3ControllerSetup_VibrationSaveFailed",1)[0]
+    assert "GetAsyncKeyState(VK_RETURN)" in poll  # keyboard still works, not advertised
+    assert "vibration_save_failed=!SpiderCfg_SetVibrations(next);" in poll
+    assert "if(!vibration_save_failed) {" in poll
+    assert "if(next)SpiderSDL3Probe_RumbleConfirm(owner);" in poll
+    assert poll.index("SpiderCfg_SetVibrations(next)") < poll.index("SpiderSDL3Probe_RumbleConfirm(owner)")
+    assert "void SpiderSDL3ControllerSetup_OnNativeExit(void) {\n  SpiderSDL3Probe_RumbleMenuCancel();" in ui
+    confirm=probe.split("void SpiderSDL3Probe_RumbleConfirm(",1)[1].split("void SpiderSDL3Probe_RumbleEvent(",1)[0]
+    assert "owner!=generic_selected_id" in confirm and "rumble_handle(owner)" in confirm
+    assert "SPIDER_RUMBLE_CONFIRM_MS" in confirm
+    assert "spider_rumble_policy_request" not in confirm
+    assert "spider_rumble_menu_pulse_boundary" in probe
+    assert "if(rumble_menu_pulse.owner)owner=0;" in probe

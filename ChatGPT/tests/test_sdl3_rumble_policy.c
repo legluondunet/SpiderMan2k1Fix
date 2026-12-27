@@ -97,6 +97,27 @@ int main(void) {
   assert(!spider_rumble_menu_edge(&edge,8,1,0,460));
   assert(!spider_rumble_menu_edge(&edge,8,1,0,540));
   assert(spider_rumble_menu_edge(&edge,8,1,1,550));
+  /* The menu acknowledgement is finite, never a gameplay request, and
+   * exactly one successful one-shot per enable. Stops target its owner. */
+  SpiderRumbleMenuPulse confirmation={0};
+  assert(!spider_rumble_menu_pulse_boundary(&confirmation,1,1,0));
+  spider_rumble_menu_pulse_sent(&confirmation,1,100,0);
+  assert(!confirmation.owner && !spider_rumble_menu_pulse_cancel(&confirmation));
+  spider_rumble_menu_pulse_sent(&confirmation,1,200,1);
+  assert(!spider_rumble_menu_pulse_boundary(&confirmation,1,1,319));
+  assert(spider_rumble_menu_pulse_boundary(&confirmation,1,1,320)==1);
+  assert(!spider_rumble_menu_pulse_boundary(&confirmation,1,1,321));
+  spider_rumble_menu_pulse_sent(&confirmation,1,400,1);
+  assert(spider_rumble_menu_pulse_boundary(&confirmation,1,0,410)==1);
+  spider_rumble_menu_pulse_sent(&confirmation,1,500,1);
+  assert(spider_rumble_menu_pulse_boundary(&confirmation,2,1,510)==1);
+  spider_rumble_menu_pulse_sent(&confirmation,2,600,1);
+  assert(spider_rumble_menu_pulse_cancel(&confirmation)==2);
+  assert(!spider_rumble_menu_pulse_cancel(&confirmation));
+  spider_rumble_menu_pulse_sent(&confirmation,3,UINT32_MAX-59u,1);
+  assert(!spider_rumble_menu_pulse_boundary(&confirmation,3,1,59u));
+  assert(spider_rumble_menu_pulse_boundary(&confirmation,3,1,60u)==3);
+  assert(!s.owner || !s.wanted);
   puts("SDL3 rumble policy: native expiry, refresh, ownership, focus reset, failed API OK");
   return 0;
 }
