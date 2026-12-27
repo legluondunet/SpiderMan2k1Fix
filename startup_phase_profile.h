@@ -1,7 +1,8 @@
 /* One-shot opt-in startup profiler. Included after log_line().
  * Unified startup runs on the native game thread, outside the loader lock.
  * Record QPC samples in memory; report only AFTER successful first movie
- * presentation. No waits, clock writes, assets, or playback changes.
+ * presentation. No waits, clock writes or assets. Optional primary-volume
+ * experiment alone may omit an already-satisfied native volume request.
  * Checkpoint calls preserve all registers, flags, FP/SIMD and LastError,
  * then tail-transfer to the exact original native target or replay a MOV.
  */
@@ -73,6 +74,11 @@ enum StartupPhase {
   SP_BINK_FIRST_DO_FRAME_RETURN,
   SP_BINK_FIRST_SURFACE_LOCK_BEGIN,
   SP_BINK_FIRST_SURFACE_LOCK_DONE,
+  SP_DIRECTSOUND_PRIMARY_GETVOLUME_BEGIN,
+  SP_DIRECTSOUND_PRIMARY_GETVOLUME_RETURN,
+  SP_DIRECTSOUND_PRIMARY_SETVOLUME_BEGIN,
+  SP_DIRECTSOUND_PRIMARY_SETVOLUME_RETURN,
+  SP_DIRECTSOUND_PRIMARY_VOLUME_DONE,
   SP_COUNT
 };
 static const char *const startup_phase_names[SP_COUNT]={
@@ -143,6 +149,11 @@ static const char *const startup_phase_names[SP_COUNT]={
   "bink_first_do_frame_return",
   "bink_first_surface_lock_begin",
   "bink_first_surface_lock_done",
+  "directsound_primary_getvolume_begin",
+  "directsound_primary_getvolume_return",
+  "directsound_primary_setvolume_begin",
+  "directsound_primary_setvolume_return",
+  "directsound_primary_volume_done",
 };
 static int startup_profile_active __attribute__((used))=0;
 static DWORD startup_profile_thread=0;
@@ -153,6 +164,13 @@ static unsigned startup_profile_log_call_snapshot[SP_COUNT];
 static LARGE_INTEGER startup_profile_frequency;
 static LARGE_INTEGER startup_profile_ticks[SP_COUNT];
 static unsigned char startup_profile_seen[SP_COUNT];
+#ifdef SPIDER_UNIFIED_FIX
+static int startup_audio_guard=0;
+static int startup_audio_hook_installed=0;
+static int startup_audio_observed=0, startup_audio_get_called=0, startup_audio_set_called=0, startup_audio_skipped=0;
+static LONG startup_audio_requested=0, startup_audio_value=0;
+static HRESULT startup_audio_get_hr=0, startup_audio_set_hr=0;
+#endif
 
 __attribute__((used,noinline)) static void __cdecl startup_profile_mark(unsigned event) {
   DWORD last;
@@ -171,6 +189,8 @@ static void startup_profile_begin(void) {
   if(GetEnvironmentVariableA("SPIDERMAN2K1FIX_STARTUP_PROFILE",opt,sizeof(opt))!=1 ||
      opt[0]!='1' || !QueryPerformanceFrequency(&startup_profile_frequency) ||
      startup_profile_frequency.QuadPart<=0) return;
+  opt[0]=0;
+  startup_audio_guard=(GetEnvironmentVariableA("SPIDERMAN2K1FIX_STARTUP_AUDIO_GUARD",opt,sizeof(opt))==1 && opt[0]=='1');
   startup_profile_thread=GetCurrentThreadId();
   startup_profile_active=1;
   startup_profile_mark(SP_CORE_ENTRY);
@@ -228,10 +248,92 @@ static void startup_profile_report(void) {
     snprintf(line,sizeof(line),"STARTUP-PROFILE: event=%s not_observed",startup_phase_names[i]);
     log_line(line);
   }
+#ifdef SPIDER_UNIFIED_FIX
+  snprintf(line,sizeof(line),"STARTUP-AUDIO: guard=%d installed=%d observed=%d requested=%ld get_called=%d get_hr=%08lX current=%ld set_called=%d set_hr=%08lX skipped=%d",
+    startup_audio_guard,startup_audio_hook_installed,startup_audio_observed,(long)startup_audio_requested,
+    startup_audio_get_called,(unsigned long)(uint32_t)startup_audio_get_hr,(long)startup_audio_value,
+    startup_audio_set_called,(unsigned long)(uint32_t)startup_audio_set_hr,startup_audio_skipped);
+  log_line(line);
+#endif
   log_line("STARTUP-PROFILE: COMPLETE (first decoded Bink frame submitted successfully; not display scanout)");
 }
 
 #ifdef SPIDER_UNIFIED_FIX
+/* Exact primary-buffer startup call only, not a vtable hook. The native
+ * caller pushes LONG volume and the COM object before its five-byte
+ * mov ecx,[eax]; call [ecx+0x3c]. Keep the same stdcall argument cleanup.
+ * Control mode invokes original SetVolume unchanged. Guard mode queries
+ * GetVolume on the same buffer and omits the write ONLY if DS_OK and both
+ * volumes equal DSBVOLUME_MAX (0). Unknown or different values fall back.
+ * No global gain, secondary buffer, Bink audio, device or INI changes. */
+typedef HRESULT (WINAPI *StartupDSSetVolume)(void *, LONG);
+typedef HRESULT (WINAPI *StartupDSGetVolume)(void *, LONG *);
+static HRESULT WINAPI __attribute__((noinline,force_align_arg_pointer))
+startup_primary_volume(void *buffer, LONG requested) {
+  void **vt=*(void ***)buffer;
+  StartupDSSetVolume set=(StartupDSSetVolume)vt[15];
+  DWORD before=GetLastError();
+  HRESULT hr;
+  if(!startup_profile_active || startup_audio_observed || GetCurrentThreadId()!=startup_profile_thread) {
+    SetLastError(before);
+    return set(buffer,requested);
+  }
+  startup_audio_observed=1;
+  startup_audio_requested=requested;
+  if(startup_audio_guard && requested==0 && vt[6]) {
+    StartupDSGetVolume get=(StartupDSGetVolume)vt[6];
+    LONG current=1; /* sentinel: a nonzero value cannot authorize skipping */
+    startup_audio_get_called=1;
+    startup_profile_mark(SP_DIRECTSOUND_PRIMARY_GETVOLUME_BEGIN);
+    SetLastError(before);
+    hr=get(buffer,&current);
+    startup_audio_get_hr=hr;
+    startup_audio_value=current;
+    startup_profile_mark(SP_DIRECTSOUND_PRIMARY_GETVOLUME_RETURN);
+    if(hr==0 && current==requested) {
+      startup_audio_skipped=1;
+      startup_profile_mark(SP_DIRECTSOUND_PRIMARY_VOLUME_DONE);
+      SetLastError(before);
+      return 0;
+    }
+  }
+  startup_audio_set_called=1;
+  startup_profile_mark(SP_DIRECTSOUND_PRIMARY_SETVOLUME_BEGIN);
+  SetLastError(before);
+  hr=set(buffer,requested);
+  startup_audio_set_hr=hr;
+  startup_profile_mark(SP_DIRECTSOUND_PRIMARY_SETVOLUME_RETURN);
+  startup_profile_mark(SP_DIRECTSOUND_PRIMARY_VOLUME_DONE);
+  return hr;
+}
+/* Install only in the opt-in profiler, after executable verification and
+ * the normal native startup patches. Check the original five instruction
+ * bytes AND its original argument setup/return tests before writing. */
+static void startup_audio_install(void) {
+  static const BYTE signature[]={0xa1,0x1c,0xbf,0x6b,0x00,0x6a,0x00,0x50,0x8b,0x08,0xff,0x51,0x3c,0x8b,0xf0,0x85,0xf6,0x74,0x22};
+  BYTE *site=(BYTE *)(uintptr_t)0x503a75u, patch[5];
+  uint32_t rel;
+  DWORD old,ignored;
+  if(memcmp((const void *)(uintptr_t)0x503a6du,signature,8)!=0 ||
+     memcmp(site,signature+8,sizeof(signature)-8)!=0) {
+    /* The previous checkpoint may already replace the first MOV.
+     * Install this hook before the native checkpoint loop. */
+    log_line("STARTUP-AUDIO: incompatible primary volume signature; native call retained");
+    return;
+  }
+  if(!VirtualProtect(site,sizeof(patch),PAGE_EXECUTE_READWRITE,&old)) {
+    log_line("STARTUP-AUDIO: primary volume protection failed; native call retained");
+    return;
+  }
+  rel=(uint32_t)((uintptr_t)startup_primary_volume-(uintptr_t)site-5u);
+  patch[0]=0xe8;memcpy(patch+1,&rel,4);
+  memcpy(site,patch,sizeof(patch));
+  FlushInstructionCache(GetCurrentProcess(),site,sizeof(patch));
+  startup_audio_hook_installed=1;
+  if(!VirtualProtect(site,sizeof(patch),old,&ignored))
+    log_line("STARTUP-AUDIO: WARNING primary volume protection restore failed");
+  log_line(startup_audio_guard?"STARTUP-AUDIO: guarded redundant-volume trial armed":"STARTUP-AUDIO: native volume timing control armed");
+}
 /* Markers at exact instruction boundaries: original arguments, registers,
  * EFLAGS, x87/MMX/XMM state and native callee ABI stay unchanged.
  * The saved register block is held in callee-saved EBX across the C call.
@@ -371,6 +473,7 @@ static void startup_profile_install(void) {
     startup_profile_active=0;
     return;
   }
+  startup_audio_install();
   for(i=0;i<sizeof(startup_checkpoints)/sizeof(startup_checkpoints[0]);i++) {
     const StartupNativeCheckpoint *cp=&startup_checkpoints[i];
     BYTE *site=(BYTE*)cp->site, expected[6], replacement[6];
@@ -399,7 +502,7 @@ static void startup_profile_install(void) {
       log_line("STARTUP-PROFILE: WARNING native checkpoint protection restore failed");
     ++installed;
   }
-  snprintf(line,sizeof(line),"STARTUP-PROFILE: enabled checkpoints=%u/%u (read-only timestamps; no delay)",installed,
+  snprintf(line,sizeof(line),"STARTUP-PROFILE: enabled checkpoints=%u/%u (timestamps; optional separately reported primary-volume guard; no added delay)",installed,
     (unsigned)(sizeof(startup_checkpoints)/sizeof(startup_checkpoints[0])));
   log_line(line);
 }
