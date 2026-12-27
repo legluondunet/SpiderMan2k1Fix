@@ -91,10 +91,12 @@ static DWORD shadow_hd_registry_surface(LONG flip){
      surface!=shadow_hd_registry.surface)return 0;
   return surface;
 }
+#include "shadow_actor_inventory.inc"
 static void shadow_hd_finish_frame(LONG next_flip){
   char msg[300];
   if(!shadow_hd_registry_ready ||
      (shadow_hd_registry_thread && shadow_hd_registry_thread!=GetCurrentThreadId()))return;
+  shadow_actor_inventory_frame(next_flip);
   shadow_hd_last_completed=next_flip-1;
   shadow_hd_last_candidates=shadow_hd_frame_candidates;
   shadow_hd_last_draws=shadow_hd_frame_draws;
@@ -306,3 +308,4 @@ static int shadow_hd_draw(IDirect3DDevice7 *device,IDirectDrawSurface7 *source,
   }
   return 1;
 }
+

@@ -1,0 +1,51 @@
+# Dynamic actor silhouettes: phase 1 — receiver and actor inventory
+
+Goal: adapt the independently implemented SpiderMan2k2Fix silhouette pipeline
+(128x128 coverage, four-texel triangular feather, peak alpha 96/255) to the
+different Direct3D7/fixed-point model pipeline of Spider-Man 2001. Retain the
+existing native Shadow2 HD path as a fallback, and leave pickup effects alone.
+
+Static findings from the supported local retail executable (SHA-256
+0a11a49f3f63d4bb15650f322d654553fc47234b01885b852a058ff074689dea):
+
+- The player class 0x53c464 uses two distinct receiver objects: +0xac0
+  is updated by 0x4c2840, which uses four native joint samples, computes
+  projected bounds, selects Shadow2, sets color and supplies the quad
+  corners to 0x4092c0. +0xac4 is created and oriented by 0x4c2b40 on
+  a separate collision-selected surface path. Its descriptor is not
+  assumed to be Shadow2.
+- Generic CBody shadows are created/deleted by 0x4605a0, controlled
+  by +0x46 bit 3, with owner +0xcc. Its caller 0x461142 is inside
+  the common list update routine 0x460fc0. The native caller at 0x4554a8..
+  0x455501 passes the eight corresponding list heads. The already
+  identified active list 0x60dab4 can also temporarily hold bodies.
+- The quad constructor 0x408fa0 links exact base-class quads at 0x56eb2c
+  (previous +4, next +8, descriptor +0x60). The native quad renderer
+  0x4097e0 receives this list through its registration at 0x4081d4.
+  The four world-space corners are at +0x10/+0x3c/+0x48/+0x54; color at +0x6c.
+- The existing 60 FPS pose interpolation already authenticates the
+  renderer's 24-byte per-part matrices, topology table, and pose
+  selection at 0x47503d..0x475079. Do NOT re-decode or interpolate
+  the pose again, and do not assume the 2002 skinned mesh format.
+  The actual geometry capture and per-draw attribution remain to be
+  established. A list snapshot alone cannot establish visibility.
+
+Trial: enable Log=1 and retain EnhancedShadows=1, launch the unified
+installer with environment SPIDERMAN2K1FIX_SHADOW_ACTOR_TRACE=1.
+On the existing render thread, at most 120 samples, once per 60 flips
+when a named shadow draw candidate exists and the registry was refreshed
+for this completed frame. Validate four exact native code windows.
+Read the bounded quad list and owner lists; reject cycles, invalid links,
+unreadable memory. Report player main/alternate receivers (including
+non-Shadow2 alternate material), generic named shadows separately from
+pickups, unclaimed named quads, aliases, incomplete lists, world corners,
+actor origin, native color and candidate model-part count. The latter is
+resource-table metadata, not proof of actual selected LOD or skinned
+geometry. No source/texture/geometry changes. No game files redistributed.
+A sample is skipped when there is no eligible named shadow draw: this
+does not imply a missing shadow. The environment switch is not persisted.
+
+Test a rooftop, a fight near enemies, then the bank wall/ceiling if
+available. Send the log. Next phase: correlate exact native quad submission
+with same-presentation actor geometry; establish world-space transforms
+and projected triangle coverage, then propose an opt-in visual replacement.
