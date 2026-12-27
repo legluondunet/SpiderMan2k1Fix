@@ -185,3 +185,10 @@ def test_retired_script_wait_cadence_trial_removed_during_repair(recover_runner,
     assert "[Debug] FPSTimingTrace=1" in values
     assert "[Debug] CatchVenomHeadingTrial=0" in values
     assert not any("[Unknown]" in x for x in values)
+
+
+def test_recovery_keeps_vibrations_disabled_and_existing_settings(recover_runner,tmp_path):
+    lines=recover(recover_runner,tmp_path,"[Features]\nVibrations=invalid\nVibrations=0\nVibrations=1\n[Audio]\nVoiceLevel=72\n")
+    assert "[Features] Vibrations=0" in lines
+    assert "[Features] Vibrations=1" not in lines
+    assert "[Audio] VoiceLevel=72" in lines

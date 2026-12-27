@@ -15,6 +15,9 @@
 #include "sdl3_gamepad_selection.h"
 #include "sdl3_activity_owner.h"
 #include "sdl3_gamepad_slots.h"
+#include "sdl3_rumble_policy.h"
+#include "rumble_menu_policy.h"
+#include "virtual_spidey_cfg.h"
 #include "sdl3_gamepad_identity.h"
 #include "sdl3_controller_profile.h"
 #include "sdl3_universal_actions.h"
@@ -46,6 +49,7 @@ typedef void *(__cdecl *SDL_OpenGamepadFn)(uint32_t);
 typedef void (__cdecl *SDL_CloseGamepadFn)(void *);
 typedef bool (__cdecl *SDL_GetGamepadButtonFn)(void *,int);
 typedef bool (__cdecl *SDL_GamepadConnectedFn)(void *);
+typedef bool (__cdecl *SDL_RumbleGamepadFn)(void *,uint16_t,uint16_t,uint32_t);
 typedef short (__cdecl *SDL_GetGamepadAxisFn)(void *,int);
 typedef const char *(__cdecl *SDL_GetErrorFn)(void);
 typedef void (__cdecl *SDL_freeFn)(void *);
@@ -126,6 +130,12 @@ static SDL_OpenGamepadFn sdl_open=NULL;
 static SDL_CloseGamepadFn sdl_close=NULL;
 static SDL_GetGamepadButtonFn sdl_button=NULL;
 static SDL_GamepadConnectedFn sdl_connected=NULL;
+static SDL_RumbleGamepadFn sdl_rumble=NULL;
+static SpiderRumblePolicy rumble_policy={0};
+static SpiderRumbleMenuPulse rumble_menu_pulse={0};
+static unsigned rumble_reports=0;
+static unsigned rumble_menu_reports=0;
+static int rumble_api_missing_reported=0;
 static SpiderPausePadWake sdl_pause_wake={0};
 static SpiderPausePads sdl_pause_pads={0};
 static int sdl_pause_universal=0;
@@ -295,6 +305,8 @@ static int sdl_load(void) {
   LOAD_SDL(sdl_button,SDL_GetGamepadButtonFn,"SDL_GetGamepadButton");
   /* Optional SDL symbol: absence disables only the experimental wake. */
   sdl_connected=(SDL_GamepadConnectedFn)GetProcAddress(module,"SDL_GamepadConnected");
+  /* Optional output API; absent symbol never disables input discovery. */
+  sdl_rumble=(SDL_RumbleGamepadFn)GetProcAddress(module,"SDL_RumbleGamepad");
   LOAD_SDL(sdl_axis,SDL_GetGamepadAxisFn,"SDL_GetGamepadAxis");
   LOAD_SDL(sdl_error,SDL_GetErrorFn,"SDL_GetError");
   LOAD_SDL(sdl_free,SDL_freeFn,"SDL_free");
@@ -414,7 +426,124 @@ static void sdl3_trace_native_owner(DWORD now) {
   last_selected=selection.active;
   last_count=selection.count;
 }
+/* SDL output stays on the SDL game thread and the already-open instance
+ * verified by the universal input owner. No probes of passive gamepads. */
+static void *rumble_handle(uint32_t id) {
+  unsigned i;
+  if(!id || !ready || !sdl_rumble || !sdl_connected ||
+     !sdl3_game_thread || sdl3_game_thread!=GetCurrentThreadId())return NULL;
+  for(i=0;i<num_pads && i<SPIDER_SDL3_MAX_GAMEPADS;i++)
+    if(pads[i].id==id && pads[i].handle && sdl_connected(pads[i].handle))
+      return pads[i].handle;
+  return NULL;
+}
+static void rumble_stop_output(uint32_t id) {
+  void *handle=rumble_handle(id);
+  if(handle) {
+    int ok=sdl_rumble(handle,0,0,0);
+    if(rumble_reports++<100u) {
+      char line[128];
+      snprintf(line,sizeof(line),"SDL3-RUMBLE: STOP owner=%lu ok=%d",
+               (unsigned long)id,ok);
+      say(line);
+    }
+  }
+}
+static void rumble_menu_stop_output(uint32_t id) {
+  void *handle=rumble_handle(id);
+  if(handle) {
+    int ok=sdl_rumble(handle,0,0,0);
+    if(rumble_menu_reports++<48u) {
+      char line[128];
+      snprintf(line,sizeof(line),"SDL3-RUMBLE: CONFIRM STOP owner=%lu ok=%d",
+               (unsigned long)id,ok);
+      say(line);
+    }
+  }
+}
+void SpiderSDL3Probe_RumbleMenuCancel(void) {
+  if(!sdl3_game_thread || sdl3_game_thread!=GetCurrentThreadId())return;
+  rumble_menu_stop_output(spider_rumble_menu_pulse_cancel(&rumble_menu_pulse));
+}
+void SpiderSDL3Probe_RumbleReset(void) {
+  if(!sdl3_game_thread || sdl3_game_thread!=GetCurrentThreadId())return;
+  SpiderSDL3Probe_RumbleMenuCancel();
+  rumble_stop_output(spider_rumble_policy_reset(&rumble_policy));
+}
+void SpiderSDL3Probe_RumbleConfirm(uint32_t owner) {
+  void *handle;
+  int ok;
+  char line[220];
+  /* The caller has persisted OFF -> ON in the native Joystick menu and
+   * reset both output sources. Never send to a passive or disconnected pad. */
+  if(!SpiderCfg_VibrationsEnabled() || !owner ||
+     owner!=generic_selected_id || rumble_menu_pulse.owner ||
+     !(handle=rumble_handle(owner)))return;
+  ok=sdl_rumble(handle,SPIDER_RUMBLE_MAGNITUDE,SPIDER_RUMBLE_MAGNITUDE,
+                SPIDER_RUMBLE_CONFIRM_MS);
+  spider_rumble_menu_pulse_sent(&rumble_menu_pulse,owner,GetTickCount(),ok);
+  if(rumble_menu_reports++<48u) {
+    const char *error=(!ok && sdl_error)?sdl_error():NULL;
+    snprintf(line,sizeof(line),
+      "SDL3-RUMBLE: CONFIRM owner=%lu duration-ms=%u ok=%d%s%.100s",
+      (unsigned long)owner,SPIDER_RUMBLE_CONFIRM_MS,ok,ok?"":" error=",
+      ok?"":(error?error:"unavailable"));
+    say(line);
+  }
+}
+void SpiderSDL3Probe_RumbleEvent(int start) {
+  if(!sdl3_game_thread || sdl3_game_thread!=GetCurrentThreadId())return;
+  if(!SpiderCfg_VibrationsEnabled()) {SpiderSDL3Probe_RumbleReset();return;}
+  if(start)
+    spider_rumble_policy_request(&rumble_policy,generic_selected_id);
+  else
+    rumble_stop_output(spider_rumble_policy_native_cancel(&rumble_policy));
+}
+int SpiderSDL3Probe_RumbleDamage(void) {
+  if(!sdl3_game_thread || sdl3_game_thread!=GetCurrentThreadId() ||
+     !SpiderCfg_VibrationsEnabled() || !rumble_handle(generic_selected_id))return 0;
+  return spider_rumble_policy_damage(&rumble_policy,generic_selected_id,GetTickCount());
+}
+void SpiderSDL3Probe_RumbleOnFlip(uint32_t owner,int native_live) {
+  SpiderRumbleAction a;
+  uint32_t now;
+  void *handle;
+  int ok,first;
+  if(!sdl3_game_thread || sdl3_game_thread!=GetCurrentThreadId())return;
+  if(!SpiderCfg_VibrationsEnabled()) {SpiderSDL3Probe_RumbleReset();return;}
+  /* Confirmation is deliberately not a gameplay event or renewable lease. */
+  if(rumble_menu_pulse.owner)owner=0;
+  if(owner && !sdl_rumble && !rumble_api_missing_reported) {
+    rumble_api_missing_reported=1;
+    say("SDL3-RUMBLE: SDL_RumbleGamepad unavailable; input unaffected");
+  }
+  if(owner!=generic_selected_id || !rumble_handle(owner))owner=0;
+  now=GetTickCount();
+  a=spider_rumble_policy_boundary(&rumble_policy,owner,native_live,now);
+  if(a.stop)rumble_stop_output(a.stop);
+  if(!a.send)return;
+  handle=rumble_handle(a.send);
+  first=!rumble_policy.output_owner;
+  ok=handle && sdl_rumble(handle,SPIDER_RUMBLE_MAGNITUDE,
+                         SPIDER_RUMBLE_MAGNITUDE,SPIDER_RUMBLE_LEASE_MS);
+  spider_rumble_policy_sent(&rumble_policy,a.send,now,ok);
+  if((first || !ok) && rumble_reports++<100u) {
+    char line[260];
+    const char *error=(!ok && sdl_error)?sdl_error():NULL;
+    snprintf(line,sizeof(line),"SDL3-RUMBLE: %s owner=%lu low=%u high=%u lease-ms=%u ok=%d%s%.120s",
+      first?"START":"RENEW FAILED",(unsigned long)a.send,
+      SPIDER_RUMBLE_MAGNITUDE,SPIDER_RUMBLE_MAGNITUDE,
+      SPIDER_RUMBLE_LEASE_MS,ok,ok?"":" error=",
+      ok?"":(error?error:"unavailable"));
+    say(line);
+  }
+  if(!ok)rumble_stop_output(spider_rumble_policy_cancel(&rumble_policy));
+}
+
 static void sdl3_detached(uint32_t id) {
+  if(id==rumble_menu_pulse.owner)SpiderSDL3Probe_RumbleMenuCancel();
+  if(id==rumble_policy.owner || id==rumble_policy.output_owner)
+    SpiderSDL3Probe_RumbleReset();
   char line[125];
   snprintf(line,sizeof(line),"SDL3-PROBE: detached id=%lu",
            (unsigned long)id);
@@ -1314,6 +1443,7 @@ void SpiderSDL3Probe_OnFlip(long flip,HWND game_hwnd) {
   activity_fresh_claim_id=0;
   if(!game_hwnd || !IsWindowVisible(game_hwnd) ||
      GetForegroundWindow()!=game_hwnd) {
+    SpiderSDL3Probe_RumbleMenuCancel();
     /* Never inherit a Start press acquired during the custom focus pause.
      * Selection identity stays stable, but takeover needs neutral->press. */
     if(ready)spider_sdl3_selection_focus_lost(&selection);
@@ -1495,6 +1625,9 @@ void SpiderSDL3Probe_OnFlip(long flip,HWND game_hwnd) {
     }
   }
   /* A validated activity claim may have changed logical ownership. */
+  if(rumble_menu_pulse.owner)
+    rumble_menu_stop_output(spider_rumble_menu_pulse_boundary(
+      &rumble_menu_pulse,generic_selected_id,SpiderCfg_VibrationsEnabled(),GetTickCount()));
   sdl3_trace_native_owner(now);
   sdl3_binding_trace_on_flip();
   sdl3_generic_semantic_trace_on_flip();

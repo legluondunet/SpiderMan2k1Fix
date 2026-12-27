@@ -39,6 +39,11 @@ SpiderMan2k1Fix automatically generates `SpiderMan2k1Fix/SpiderMan2k1Fix.ini` un
 [Debug]
 Log=0
 
+[Features]
+F10SkipCinematics=0
+EnhancedShadows=1
+Vibrations=1
+
 [Display]
 AspectRatio=Auto
 Brightness=4
@@ -78,11 +83,12 @@ The example `RawHex` line is **illustrative only**: the generated file contains 
 | Setting | Meaning |
 | --- | --- |
 | `[Debug] Log` | `0` disables the log, `1` writes `SpiderMan2k1Fix.log`. |
+| `[Features] Vibrations` | `1` (default) enables controller feedback; `0` disables native and supplemental SDL3 output. Options > Joystick: Confirm (Cross/A or Enter) toggles and immediately saves this preference. The centered status is green when ON and white when OFF; toggle and return prompts share one line with controller-specific button colors; enabling from the menu plays a short 120 ms pulse on the selected controller only. |
 | `[Display] AspectRatio` | `Auto` uses the monitor's aspect ratio, `4:3` selects the classic presentation. |
 | `[Display] Brightness` | Game brightness from 0 through 9. |
 | `[Display] FPSLimit` | **Player-controlled frame limit.** Default `30`; `0` disables the limiter, `1..240` sets a target. Higher FPS can expose timing issues in the original game. |
 | `[Input] KeyboardLayout` | `Auto` detects the Windows/Wine input layout, `Off` leaves original QWERTY positions. |
-| SDL3 controllers | Built in: mapped SDL3 devices only. Action mapping is fixed; Options > Joystick displays a read-only diagram. Hardware recognition continues to use SDL3 and optional GUID mapping data. |
+| SDL3 controllers | Built in: mapped SDL3 devices only. Action mapping is fixed; Options > Joystick displays a fixed action diagram and vibration toggle. Hardware recognition continues to use SDL3 and optional GUID mapping data. |
 | `[Audio]` | Music/effects, voice and movie volumes (0..100%); Dreamcast-inspired factory defaults: 50%, 75%, 50%, stereo. Existing saved preferences are preserved; INITIAL SETTINGS restores the three factory volumes, leaving the independently selected stereo/mono mode unchanged. |
 | `[Keyboard]` | The eleven original keyboard actions, editable through the game's keyboard menu. |
 | `[Internal] RawHex` | Lossless copy of the game's original 252-byte configuration record (including inactive original joystick bytes). Not a player-facing control. |

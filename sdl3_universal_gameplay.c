@@ -330,6 +330,7 @@ static int update_keys(unsigned wanted,const unsigned *scans) {
 }
 static void restore_original(const char *reason) {
   PVOID old;
+  SpiderSDL3Probe_RumbleReset(); /* before native owner restoration */
   SpiderTextEntry_ResetPad();
   if(reason &&
      (!strcmp(reason,"focus or window lost") ||
@@ -502,6 +503,10 @@ void SpiderSDL3Universal_Init(const char *ini,void (*logger)(const char *)) {
 }
 int SpiderSDL3Universal_Enabled(void) {return requested;}
 int SpiderSDL3Universal_SuppressesNative(void) {return requested && suspended;}
+uint32_t SpiderSDL3Universal_RumbleOwner(void) {
+  return requested && active && suspended && !native_host_focus_blocked &&
+    !native_unclaimed_guard && game_thread==GetCurrentThreadId()?selected_id:0;
+}
 int SpiderSDL3Universal_HintLabels(unsigned labels[4],uint16_t *vendor) {
   uint32_t instance=0;
   if(!labels || !vendor || !requested || !active || !suspended ||

@@ -35,6 +35,8 @@ static int ready=0,dirty=0;
 static volatile LONG native_cfg_bootstrap_loaded=0;
 /* Only block saving if automatic INI repair fails. */
 static int ini_writes_permitted=1;
+/* One shared runtime preference for native events, SDL3 output and the guide. */
+static int vibrations_enabled=1;
 static char ini_file[MAX_PATH];
 static unsigned policy_width=640, policy_height=480;
 static unsigned captured_native_width=0, captured_native_height=0;
@@ -486,6 +488,8 @@ static int SpiderCfg_WriteDefaultIniAt(const char *ini,int allow_existing,void (
     "F10SkipCinematics=0\r\n"
     "; 1 = smooth procedural HD shadows; 0 = original textures; default 1.\r\n"
     "EnhancedShadows=1\r\n"
+    "; 1 = controller vibrations; 0 = off. Also configurable in Options > Joystick.\r\n"
+    "Vibrations=1\r\n"
     "\r\n"
     "[Display]\r\n"
     "; Auto = monitor aspect ratio, 4:3 = original presentation.\r\n"
@@ -595,6 +599,31 @@ int SpiderCfg_EnsureDefaultIni(void (*logger)(const char *)) {
     return 0;
   }
   return SpiderCfg_WriteDefaultIniAt(ini,1,logger);
+}
+
+/* Initialize only after validation/repair. An older valid INI gains just
+ * this missing key; never rebuild it or overwrite a user's existing choice. */
+void SpiderCfg_InitVibrations(void (*logger)(const char *)) {
+  char path[MAX_PATH],value[16];
+  if(!SpiderCfg_IniPath(path,sizeof(path)))return;
+  GetPrivateProfileStringA("Features","Vibrations","\x01",value,sizeof(value),path);
+  vibrations_enabled=GetPrivateProfileIntA("Features","Vibrations",1,path)==1;
+  if(value[0]=='\x01' && ini_writes_permitted &&
+     GetFileAttributesA(path)!=INVALID_FILE_ATTRIBUTES &&
+     !WritePrivateProfileStringA("Features","Vibrations","1",path) && logger)
+    logger("VIBRATIONS: unable to add missing default to INI");
+  if(logger)logger(vibrations_enabled?"VIBRATIONS: enabled":"VIBRATIONS: disabled");
+}
+int SpiderCfg_VibrationsEnabled(void) {return vibrations_enabled;}
+/* Persist first: a failed save must not silently change the runtime setting. */
+int SpiderCfg_SetVibrations(int enabled) {
+  char path[MAX_PATH];
+  if(!ini_writes_permitted || !SpiderCfg_IniPath(path,sizeof(path)) ||
+     GetFileAttributesA(path)==INVALID_FILE_ATTRIBUTES ||
+     !WritePrivateProfileStringA("Features","Vibrations",enabled?"1":"0",path))
+    return 0;
+  vibrations_enabled=!!enabled;
+  return 1;
 }
 
 /* Legacy toggles from earlier development INIs are no longer user settings.

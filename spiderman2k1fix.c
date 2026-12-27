@@ -139,15 +139,24 @@ static BOOL CALLBACK game_log_prepare_session(
 #endif
   return TRUE;
 }
+static void log_line(const char *s);
+#include "startup_phase_profile.h"
+#include "native_rumble_trace.h"
 static void log_line(const char *s) {
   FILE *f;
+  LARGE_INTEGER profile_log_start;
+  BOOL profile_log_timed;
   if(!debug_log_enabled)return;
   /* Optional comparison of high-volume diagnostic disk I/O. Preserve warnings,
    * counters and other traces; no draw or interpolation decision changes. */
   if(spider_pacing.quiet && (!strncmp(s,"WORLD-DEPTH: DRAW ",18) ||
                             !strncmp(s,"FPS-WORLD-POSE:",15)))return;
+  profile_log_timed=startup_profile_log_begin(&profile_log_start);
   if(!InitOnceExecuteOnce(&game_log_session_once,
-                          game_log_prepare_session,NULL,NULL))return;
+                          game_log_prepare_session,NULL,NULL)){
+    if(profile_log_timed)startup_profile_log_end(&profile_log_start);
+    return;
+  }
   f=fopen(game_log_session_path,"a");
   if(f) {
     if(focus_timeline_enabled) {
@@ -162,6 +171,7 @@ static void log_line(const char *s) {
     }
     fclose(f);
   }
+  if(profile_log_timed)startup_profile_log_end(&profile_log_start);
 }
 /* Windows creates a class="Ghost" surrogate after several seconds without
  * normal window-message retrieval. Our focus guard can then mistake that
@@ -522,6 +532,7 @@ static void borderless_window_apply(void) {
     (exstyle & ~(WS_EX_DLGMODALFRAME|WS_EX_WINDOWEDGE|WS_EX_CLIENTEDGE|WS_EX_STATICEDGE))|WS_EX_APPWINDOW);
   SetWindowPos(game_hwnd,HWND_NOTOPMOST,r.left,r.top,r.right-r.left,r.bottom-r.top,
     SWP_FRAMECHANGED|SWP_SHOWWINDOW|SWP_NOACTIVATE);
+  startup_profile_mark(SP_WINDOW_VISIBLE_REQUEST_DONE);
   spidey_apply_window_icon(game_hwnd);
   snprintf(line,sizeof(line),"BORDERLESS: window=%p style=WS_POPUP rect=(%ld,%ld)+%ldx%ld cooperativity=WINDOWED",
     (void*)game_hwnd,(long)r.left,(long)r.top,
@@ -4204,9 +4215,13 @@ static void instrument_d3d_device(IDirect3DDevice7 *device) {
   }
 }
 static HRESULT WINAPI hooked_d3d_create_device(void *self,REFCLSID clsid,IDirectDrawSurface7 *target,IDirect3DDevice7 **out) {
+  startup_profile_mark(SP_D3D_CREATE_BEGIN);
   HRESULT hr=original_d3d_create_device(self,clsid,target,out);
   { char line[180]; snprintf(line,sizeof(line),"D3D7: CreateDevice hr=0x%08lX device=%p",(unsigned long)hr,(void*)(out?*out:NULL)); log_line(line); }
-  if(SUCCEEDED(hr) && out && *out) instrument_d3d_device(*out);
+  if(SUCCEEDED(hr) && out && *out) {
+    instrument_d3d_device(*out);
+    startup_profile_mark(SP_D3D_DEVICE_READY);
+  }
   return hr;
 }
 static void instrument_d3d(IDirect3D7 *d3d) {
@@ -4400,7 +4415,26 @@ static HRESULT WINAPI hooked_blt(void *self, LPRECT dest, IDirectDrawSurface7 *s
     OffsetRect(&dest_mapped,borderless_monitor_x,borderless_monitor_y);
     presented_dest=&dest_mapped;
   }
+  /* Native Bink can use direct primary Blt rather than Surface::Flip. */
+  if(startup_profile_active && startup_profile_seen[SP_FIRST_BINK_DECODED_BEFORE_FLIP] &&
+     self==(void*)borderless_primary && source)
+    startup_profile_mark(SP_FIRST_BINK_PRESENT_SUBMIT);
   hr=original_blt(self,presented_dest,source,source_rect,flags,fx);
+  if(startup_profile_active && SUCCEEDED(hr) &&
+     startup_profile_seen[SP_FIRST_BINK_DECODED_BEFORE_FLIP] &&
+     self==(void*)borderless_primary && source) {
+    startup_profile_mark(SP_FIRST_BINK_PRESENT_DONE);
+    startup_profile_report();
+  }
+#ifdef SPIDER_UNIFIED_FIX
+  if(SUCCEEDED(hr) && self==(void*)borderless_primary && f9_movie_present && source)
+    startup_warmup_presented();
+#endif
+  if(startup_profile_active && SUCCEEDED(hr) && self==(void*)borderless_primary &&
+     !source && (flags&DDBLT_COLORFILL)) {
+    startup_profile_mark(SP_FIRST_PRIMARY_FILL);
+    if(fx && fx->dwFillColor==0)startup_profile_mark(SP_FIRST_PRIMARY_BLACK_FILL);
+  }
   if(world_cutout_trial)world_cutout_upload(self,source,dest,source_rect,flags,__builtin_return_address(0),hr);
   /* Only retain surfaces actually presented as recognized intro video.
    * Same game thread as F9; no worker accesses DirectDraw objects. */
@@ -5553,6 +5587,10 @@ static int pacing_limiter_gameplay_ready(void) {
 }
 static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD flags) {
   HRESULT hr; LONG count=InterlockedIncrement(&flip_count);
+  startup_profile_mark(SP_FIRST_FLIP_ENTER);
+#ifdef SPIDER_UNIFIED_FIX
+  startup_warmup_poll_cleanup();
+#endif
   SpiderPacingFrame pacing=spider_pacing_begin(count,(spider_pacing.enabled || spider_pacing.native_wait_enabled) && pacing_gameplay(count));
   if(render_perf_enabled)
     render_perf_on_flip(count,
@@ -5592,6 +5630,8 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
    * controller's synthetic keys after a Start ownership switch. Actual
    * native DI handoff remains AFTER unplug guard installation below. */
   SpiderSDL3Probe_OnFlip(count,game_hwnd);
+  spider_rumble_trace_on_flip(count);
+  startup_profile_mark(SP_FIRST_FLIP_SDL_DONE);
   SpiderSDL3Universal_BeforeUI(game_hwnd); /* release keys before focus pause */
   SpiderGamepadUI_OnFlip(game_hwnd,
     InterlockedCompareExchange(&menu_upscale_active,0,0)==1,
@@ -5668,6 +5708,8 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
       native_pause_source_visible_near_flip(count) ||
       InterlockedCompareExchange(&pause_latched,0,0)==1 ||
       InterlockedCompareExchange(&pause_in_progress,0,0)==1));
+  spider_rumble_bridge_on_flip(pacing_gameplay(count)?
+    SpiderSDL3Universal_RumbleOwner():0u);
   /* Passive, bounded post-hotplug heartbeat: menu -> 3D -> menu. */
   SpiderNativeReconnect_ObserveMode(count,
     InterlockedCompareExchange(&menu_upscale_active,0,0)==1,
@@ -5765,6 +5807,8 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
         if(composite)present_source=composite;
       }
       spider_pacing_mark(&pacing,&pacing.submit);
+      if(startup_profile_active && startup_profile_seen[SP_FIRST_BINK_DECODED_BEFORE_FLIP])
+        startup_profile_mark(SP_FIRST_BINK_PRESENT_SUBMIT);
       hr=original_blt(self,&rc,present_source,NULL,DDBLT_WAIT,NULL);
       if(FAILED(hr) && present_source!=borderless_back) {
         /* A lost/unsupported staging surface must not blank gameplay. */
@@ -5772,6 +5816,16 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
         hr=original_blt(self,&rc,borderless_back,NULL,DDBLT_WAIT,NULL);
       }
       spider_pacing_mark(&pacing,&pacing.complete);
+      if(startup_profile_active && SUCCEEDED(hr)) {
+        startup_profile_mark(SP_FIRST_SUCCESSFUL_FLIP);
+        if(startup_profile_seen[SP_FIRST_BINK_DECODED_BEFORE_FLIP]) {
+          startup_profile_mark(SP_FIRST_BINK_PRESENT_DONE);
+          startup_profile_report();
+        }
+      }
+#ifdef SPIDER_UNIFIED_FIX
+      if(SUCCEEDED(hr))startup_warmup_presented();
+#endif
       if(FAILED(hr)) {
         LONG failures=InterlockedIncrement(&borderless_present_failed);
         if(failures<=12) {
@@ -6003,6 +6057,7 @@ static HRESULT WINAPI hooked_surface_create(void *self, DDSURFACEDESC2 *desc,
     instrument_surface(primary);
     instrument_surface(back);
     *out=primary;
+    startup_profile_mark(SP_PRIMARY_SURFACES_READY);
     snprintf(line,sizeof(line),
       "BORDERLESS: primary=%p backbuffer=%p size=%lux%lu clipper=OK; no DDSCAPS_FLIP",
       (void*)primary,(void*)back,(unsigned long)desktop_w,(unsigned long)desktop_h);
@@ -6146,6 +6201,7 @@ static HRESULT WINAPI hooked_mode(void *self,DWORD w,DWORD h,DWORD bpp,DWORD hz,
   return hr;
 }
 static HRESULT WINAPI hooked_create(GUID *guid,void **out,REFIID iid,IUnknown *outer) {
+  startup_profile_mark(SP_DDRAW_CREATE_ENTER);
   /* The display device is created before SetCooperativeLevel. Determine the
    * actual game-window monitor NOW, before the virtual Spidey.cfg is read
    * into the original game. This prevents primary-vs-secondary monitor
@@ -6165,6 +6221,7 @@ static HRESULT WINAPI hooked_create(GUID *guid,void **out,REFIID iid,IUnknown *o
   SpiderCfg_BootstrapGameRead();
   SpiderCfg_InstallModernKeyboardDefaults();
   log_line("SDL3-PROFILE: pre-SDL3 fixed Sony/Xbox mapping bootstrap REMOVED; native joystick mapping unchanged");
+  startup_profile_mark(SP_DDRAW_NATIVE_CREATE_BEGIN);
   HRESULT hr=original_create(guid,out,iid,outer);
   if(SUCCEEDED(hr) && out && *out && iid && IsEqualGUID(iid,&IID_IDirectDraw7)) {
     void ***object=(void ***)*out;
@@ -6186,6 +6243,7 @@ static HRESULT WINAPI hooked_create(GUID *guid,void **out,REFIID iid,IUnknown *o
        vtable[0]==(void*)original_dd_query && vtable[6]==(void*)original_surface_create && vtable[20]==(void*)original_coop &&
        vtable[21]==(void*)original_mode)
       *object=patched_ddraw_vtable;
+    startup_profile_mark(SP_DDRAW_READY);
   } else {
     log_line("DDRAW: DirectDrawCreateEx returned (non-DDraw7 interface or error)");
   }
@@ -6255,7 +6313,9 @@ static volatile LONG core_start_success=0;
 static DWORD initialize_body(LPVOID unused) {
   BYTE *base=(BYTE*)GetModuleHandleA(NULL);
   char line[160]; (void)unused;
+  startup_profile_begin();
   debug_log_load_setting();
+  if(!debug_log_enabled)startup_profile_active=0;
 #ifdef SPIDER_UNIFIED_FIX
   if(first_run_log_enabled)
     log_line("FIRST-RUN-LOG: automatic initial startup diagnostics; future sessions use [Debug] Log=0 unless changed by user");
@@ -6265,6 +6325,10 @@ static DWORD initialize_body(LPVOID unused) {
     log_line("ERROR: unsupported EXE SHA-256; do not use this proxy with this executable");
     return 0;
   }
+  startup_profile_mark(SP_EXE_VERIFIED);
+#ifdef SPIDER_UNIFIED_FIX
+  startup_warmup_begin(); /* Optional bypass independent of Log and profiler. */
+#endif
   log_line("OK: supported SpideyPC.exe SHA-256 verified");
   SpiderCfg_InstallAudioDefaults(log_line);
   if(focus_timeline_enabled)
@@ -6278,6 +6342,8 @@ static DWORD initialize_body(LPVOID unused) {
   /* A repaired INI can change Log. Honor the effective setting before
    * initializing optional diagnostics; retain first-process log latch. */
   debug_log_load_setting();
+  SpiderCfg_InitVibrations(log_line);
+  spider_rumble_trace_install(debug_log_enabled);
   /* Main image and static native queue are already SHA-verified.
    * One debug-only A/B switch retains the exact previous read path. */
   {
@@ -6290,7 +6356,9 @@ static DWORD initialize_body(LPVOID unused) {
   }
   /* The supported executable is already SHA-verified and the logger is
    * enabled only with [Debug] Log=1. Read-only inventory, never DllMain. */
+  startup_profile_mark(SP_SYSTEM_INVENTORY_BEGIN);
   if(debug_log_enabled)SpiderSystemDiagnostics_Log(log_line);
+  startup_profile_mark(SP_SYSTEM_INVENTORY_DONE);
   /* Native controller text entry is functional with logging disabled. */
   native_text_trace_install(log_line);
   spider_gamepad_hint_install(log_line);
@@ -6606,6 +6674,8 @@ static DWORD initialize_body(LPVOID unused) {
   InterlockedExchange(&pause_on_focus_loss,1);
   log_line("FOCUS-PAUSE: permanent Flip-boundary pause ON; Any-key press/release resumes");
   SpiderInputFocus_Install(log_line);
+  startup_profile_install();
+  startup_profile_mark(SP_CORE_READY);
   InterlockedExchange(&core_start_success,1);
   return 0;
 }

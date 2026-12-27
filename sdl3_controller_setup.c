@@ -2,7 +2,8 @@
  * Paint onto the ORIGINAL 2001 joystick menu's completed DirectDraw
  * backbuffer, on the SAME game Flip thread, before windowed presentation.
  * No Win32 window, modal message loop, graphics DLL, SDL input pumping,
- * controller file writes, or independent focus/keyboard ownership.
+ * controller mapping file writes, or independent focus/keyboard ownership.
+ * The sole editable preference is the shared Features/Vibrations toggle.
  * The retail menu retains its own Back/Escape/cursor/transition behavior;
  * its joystick rebinding/capture is separately SHA-gated and disabled. */
 #define WIN32_LEAN_AND_MEAN
@@ -14,11 +15,15 @@
 #include <stdlib.h>
 #include "sdl3_controller_setup.h"
 #include "sdl3_gamepad_probe.h"
+#include "virtual_spidey_cfg.h"
+#include "rumble_menu_policy.h"
 
 static void (*guide_report)(const char *)=NULL;
 static int guide_enabled=0;
 static int guide_requested=0,guide_frame=0,guide_reported=0;
 static LONG guide_draws=0;
+static SpiderRumbleMenuEdge vibration_edge={0};
+static int vibration_save_failed=0;
 /* SDL_GamepadButtonLabel ABI (SDL 3.2+): A B X Y Cross Circle Square
  * Triangle = 1..8. Zero deliberately uses a positional prompt. */
 static unsigned guide_labels[4]={0},guide_family=0;
@@ -30,6 +35,13 @@ const char *SpiderSDL3ControllerSetup_GuideButton(unsigned position) {
   if(position>=4)return "";
   return guide_labels[position] && guide_labels[position]<=8?
     names[guide_labels[position]]:positions[position];
+}
+COLORREF SpiderSDL3ControllerSetup_GuideButtonColor(unsigned position) {
+  static const COLORREF colors[]={RGB(196,203,216),RGB(111,225,139),
+    RGB(250,113,127),RGB(125,179,255),RGB(255,214,106),
+    RGB(139,190,255),RGB(250,125,140),RGB(243,166,226),RGB(106,232,181)};
+  const unsigned glyph=position<4?guide_labels[position]:0;
+  return colors[glyph<=8?glyph:0];
 }
 void SpiderSDL3ControllerSetup_RefreshGuide(void) {
   static const unsigned ps[4]={5,6,7,8},xb[4]={1,2,3,4};
@@ -70,6 +82,7 @@ void SpiderSDL3ControllerSetup_Init(const char *ini,
   guide_frame=0;
   guide_reported=0;
   guide_draws=0;
+  vibration_edge=(SpiderRumbleMenuEdge){0};vibration_save_failed=0;
   if(guide_report)
     guide_report("SDL3-GUIDE: native Joystick reference overlay armed (no external window, action remapping or profile write)");
 }
@@ -80,6 +93,7 @@ void SpiderSDL3ControllerSetup_OnNativeEnter(void) {
   guide_frame=0;
   guide_reported=0;
   guide_draws=0;
+  vibration_edge=(SpiderRumbleMenuEdge){0};vibration_save_failed=0;
   guide_instance=0;guide_family=0;memset(guide_labels,0,sizeof(guide_labels));
   if(guide_report)
     guide_report("SDL3-GUIDE: native Joystick screen entered; waiting for verified menu context before compositing");
@@ -91,11 +105,43 @@ void SpiderSDL3ControllerSetup_OnNativeFrame(void) {
   if(SpiderSDL3ControllerSetup_IsNativeActive())guide_frame=1;
 }
 void SpiderSDL3ControllerSetup_OnNativeExit(void) {
+  SpiderSDL3Probe_RumbleMenuCancel();
   guide_requested=0;
   guide_frame=0;
+  vibration_edge=(SpiderRumbleMenuEdge){0};vibration_save_failed=0;
   if(guide_report)
     guide_report("SDL3-GUIDE: original Joystick screen exited; native overlay deactivated");
 }
+/* Runs only at the authenticated original Joystick menu confirm CALL.
+ * No synthetic input, capture, or second SDL pump. The selected owner and
+ * the ordinary Return key share a release/press gate; Back stays native. */
+void SpiderSDL3ControllerSetup_PollVibration(void) {
+  HWND foreground=GetForegroundWindow();
+  DWORD pid=0;
+  uint32_t owner=0;
+  uint16_t vendor=0,product=0;
+  SpiderSDL3ControllerSample sample={0};
+  int focused,down,next;
+  if(!SpiderSDL3ControllerSetup_IsNativeActive())return;
+  if(foreground)GetWindowThreadProcessId(foreground,&pid);
+  focused=foreground && pid==GetCurrentProcessId();
+  if(focused)SpiderSDL3Probe_SelectedMappedSample(&owner,&vendor,&product,&sample);
+  down=focused && ((GetAsyncKeyState(VK_RETURN)&0x8000) ||
+                   (owner && (sample.buttons&1u)));
+  if(!spider_rumble_menu_edge(&vibration_edge,owner,focused,down,GetTickCount()))return;
+  next=!SpiderCfg_VibrationsEnabled();
+  vibration_save_failed=!SpiderCfg_SetVibrations(next);
+  if(!vibration_save_failed) {
+    SpiderSDL3Probe_RumbleReset();
+    if(next)SpiderSDL3Probe_RumbleConfirm(owner);
+  }
+  if(guide_report)guide_report(vibration_save_failed?
+    "VIBRATIONS: menu save failed; current preference kept":
+    next?"VIBRATIONS: menu enabled; saved Features/Vibrations=1":
+         "VIBRATIONS: menu disabled; saved Features/Vibrations=0");
+}
+int SpiderSDL3ControllerSetup_VibrationSaveFailed(void) {return vibration_save_failed;}
+
 /* Retained for ABI compatibility, never opens an external popup. */
 void SpiderSDL3ControllerSetup_Open(void) {
   if(guide_report)
@@ -173,15 +219,12 @@ static void stick(HDC dc,int x,int y) {
 }
 /* Original vector letter/symbol strokes, independent of retail font. */
 static void face_button(HDC dc,int x,int y,unsigned pos) {
-  static const COLORREF colors[]={RGB(196,203,216),RGB(111,225,139),
-    RGB(250,113,127),RGB(125,179,255),RGB(255,214,106),
-    RGB(139,190,255),RGB(250,125,140),RGB(243,166,226),RGB(106,232,181)};
   unsigned glyph=guide_labels[pos];
   HGDIOBJ old;
   HPEN pen;
   disc(dc,x,y,10,RGB(52,60,80),RGB(135,146,165));
   disc(dc,x,y,9,RGB(29,35,52),RGB(44,51,69));
-  pen=CreatePen(PS_SOLID,2,colors[glyph<=8?glyph:0]);
+  pen=CreatePen(PS_SOLID,2,SpiderSDL3ControllerSetup_GuideButtonColor(pos));
   if(!pen)return;
   old=SelectObject(dc,pen);
   switch(glyph) {
