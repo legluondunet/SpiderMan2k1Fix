@@ -2,7 +2,8 @@
  * Unified startup runs on the native game thread, outside the loader lock.
  * Record QPC samples in memory; report only AFTER successful first movie
  * presentation. No waits, clock writes or assets. Optional primary-volume
- * experiment alone may omit an already-satisfied native volume request.
+ * experiment alone may omit the native initial volume request (mode 1
+ * verifies redundancy; mode 2 explicitly retains the initial unknown volume).
  * Checkpoint calls preserve all registers, flags, FP/SIMD and LastError,
  * then tail-transfer to the exact original native target or replay a MOV.
  */
@@ -190,7 +191,8 @@ static void startup_profile_begin(void) {
      opt[0]!='1' || !QueryPerformanceFrequency(&startup_profile_frequency) ||
      startup_profile_frequency.QuadPart<=0) return;
   opt[0]=0;
-  startup_audio_guard=(GetEnvironmentVariableA("SPIDERMAN2K1FIX_STARTUP_AUDIO_GUARD",opt,sizeof(opt))==1 && opt[0]=='1');
+  if(GetEnvironmentVariableA("SPIDERMAN2K1FIX_STARTUP_AUDIO_GUARD",opt,sizeof(opt))==1 &&
+     (opt[0]=='1' || opt[0]=='2')) startup_audio_guard=opt[0]-'0';
   startup_profile_thread=GetCurrentThreadId();
   startup_profile_active=1;
   startup_profile_mark(SP_CORE_ENTRY);
@@ -249,10 +251,11 @@ static void startup_profile_report(void) {
     log_line(line);
   }
 #ifdef SPIDER_UNIFIED_FIX
-  snprintf(line,sizeof(line),"STARTUP-AUDIO: guard=%d installed=%d observed=%d requested=%ld get_called=%d get_hr=%08lX current=%ld set_called=%d set_hr=%08lX skipped=%d",
+  snprintf(line,sizeof(line),"STARTUP-AUDIO: guard=%d installed=%d observed=%d requested=%ld get_called=%d get_hr=%08lX current=%ld set_called=%d set_hr=%08lX skipped=%d reason=%s",
     startup_audio_guard,startup_audio_hook_installed,startup_audio_observed,(long)startup_audio_requested,
     startup_audio_get_called,(unsigned long)(uint32_t)startup_audio_get_hr,(long)startup_audio_value,
-    startup_audio_set_called,(unsigned long)(uint32_t)startup_audio_set_hr,startup_audio_skipped);
+    startup_audio_set_called,(unsigned long)(uint32_t)startup_audio_set_hr,startup_audio_skipped,
+    startup_audio_skipped?(startup_audio_guard==2?"retain-initial-unverified":"confirmed-redundant"):"native");
   log_line(line);
 #endif
   log_line("STARTUP-PROFILE: COMPLETE (first decoded Bink frame submitted successfully; not display scanout)");
@@ -265,6 +268,9 @@ static void startup_profile_report(void) {
  * Control mode invokes original SetVolume unchanged. Guard mode queries
  * GetVolume on the same buffer and omits the write ONLY if DS_OK and both
  * volumes equal DSBVOLUME_MAX (0). Unknown or different values fall back.
+ * Explicit mode 2 keeps the new primary buffer's initial volume without
+ * querying or writing it; this is a diagnostic only, not a proof of
+ * equivalence on other systems. Both modes are first-call only.
  * No global gain, secondary buffer, Bink audio, device or INI changes. */
 typedef HRESULT (WINAPI *StartupDSSetVolume)(void *, LONG);
 typedef HRESULT (WINAPI *StartupDSGetVolume)(void *, LONG *);
@@ -280,7 +286,13 @@ startup_primary_volume(void *buffer, LONG requested) {
   }
   startup_audio_observed=1;
   startup_audio_requested=requested;
-  if(startup_audio_guard && requested==0 && vt[6]) {
+  if(startup_audio_guard==2 && requested==0) {
+    startup_audio_skipped=1;
+    startup_profile_mark(SP_DIRECTSOUND_PRIMARY_VOLUME_DONE);
+    SetLastError(before);
+    return 0;
+  }
+  if(startup_audio_guard==1 && requested==0 && vt[6]) {
     StartupDSGetVolume get=(StartupDSGetVolume)vt[6];
     LONG current=1; /* sentinel: a nonzero value cannot authorize skipping */
     startup_audio_get_called=1;
@@ -332,7 +344,8 @@ static void startup_audio_install(void) {
   startup_audio_hook_installed=1;
   if(!VirtualProtect(site,sizeof(patch),old,&ignored))
     log_line("STARTUP-AUDIO: WARNING primary volume protection restore failed");
-  log_line(startup_audio_guard?"STARTUP-AUDIO: guarded redundant-volume trial armed":"STARTUP-AUDIO: native volume timing control armed");
+  log_line(startup_audio_guard==2?"STARTUP-AUDIO: keep-initial-volume trial armed (no query; equivalence not assumed)":
+    startup_audio_guard==1?"STARTUP-AUDIO: guarded redundant-volume trial armed":"STARTUP-AUDIO: native volume timing control armed");
 }
 /* Markers at exact instruction boundaries: original arguments, registers,
  * EFLAGS, x87/MMX/XMM state and native callee ABI stay unchanged.
