@@ -1,4 +1,4 @@
-/* Opt-in native-Windows experiment: prime the default DirectSound endpoint
+/* Candidate native-Windows startup optimization (independent of Log): prime the default DirectSound endpoint
  * with a private, zero-filled PCM secondary buffer. Never touch the game's
  * DirectSound objects, primary gain, video clock, or audio data. The game
  * thread never waits for the worker. Failure leaves native playback intact.
@@ -10,11 +10,11 @@
 enum StartupWarmupPhase {
   SW_THREAD, SW_CREATE_BEGIN, SW_CREATE_END, SW_COOP_END,
   SW_BUFFER_END, SW_LOCK_END, SW_UNLOCK_END, SW_PLAY_BEGIN,
-  SW_PLAY_END, SW_CLEANUP_END, SW_COUNT
+  SW_PLAY_END, SW_STOP_END, SW_CLEANUP_END, SW_COUNT
 };
 static const char *const startup_warmup_names[SW_COUNT]={
   "thread_enter","create_begin","create_end","coop_end","buffer_end",
-  "lock_end","unlock_end","play_begin","play_end","cleanup_end"
+  "lock_end","unlock_end","play_begin","play_end","stop_end","cleanup_end"
 };
 struct StartupWarmupSample {
   LARGE_INTEGER tick;
@@ -24,6 +24,8 @@ struct StartupWarmupSample {
 static struct StartupWarmupSample startup_warmup_samples[SW_COUNT];
 static HANDLE startup_warmup_signal;
 static int startup_warmup_requested=0, startup_warmup_started=0;
+static int startup_warmup_reported=0,startup_warmup_cleanup_reported=0;
+static LARGE_INTEGER startup_warmup_origin,startup_warmup_frequency;
 static DWORD startup_warmup_error=0;
 static const char *startup_warmup_reason="off";
 struct StartupWarmupContext { HANDLE stop; HMODULE self; };
@@ -96,7 +98,10 @@ static DWORD WINAPI startup_warmup_worker(LPVOID arg) {
   }
 done:
   if(buffer) {
-    if(playing)buffer->lpVtbl->Stop(buffer);
+    if(playing) {
+      HRESULT stop_hr=buffer->lpVtbl->Stop(buffer);
+      startup_warmup_sample(SW_STOP_END,stop_hr);
+    }
     buffer->lpVtbl->Release(buffer);
   }
   if(ds)ds->lpVtbl->Release(ds);
@@ -108,14 +113,22 @@ done:
 
 static void startup_warmup_begin(void) {
   char opt[3]={0};
-  DWORD last=GetLastError();
+  DWORD last=GetLastError(),opt_len;
   HANDLE thread=NULL,worker_stop=NULL;
   HMODULE self=NULL,ntdll;
-  if(GetEnvironmentVariableA("SPIDERMAN2K1FIX_STARTUP_AUDIO_WARMUP",opt,sizeof(opt))!=1 || opt[0]!='1')goto out;
+  /* Candidate build default ON, but an explicit 0 or invalid value
+   * disables the experiment. No INI migration or diagnostic dependency. */
+  opt_len=GetEnvironmentVariableA("SPIDERMAN2K1FIX_STARTUP_AUDIO_WARMUP",opt,sizeof(opt));
+  if(opt_len && (opt_len!=1 || opt[0]!='1'))goto out;
   startup_warmup_requested=1;
   ntdll=GetModuleHandleA("ntdll.dll");
   if(ntdll && GetProcAddress(ntdll,"wine_get_version")) {
     startup_warmup_reason="native-windows-only";
+    goto out;
+  }
+  if(!QueryPerformanceFrequency(&startup_warmup_frequency) ||
+     startup_warmup_frequency.QuadPart<=0 || !QueryPerformanceCounter(&startup_warmup_origin)) {
+    startup_warmup_reason="clock-unavailable";
     goto out;
   }
   startup_warmup_reason="module-reference-failed";
@@ -145,29 +158,72 @@ out:
   SetLastError(last);
 }
 
-static void startup_warmup_report(void) {
+/* Use the profiler clock if active/previously recorded, otherwise the
+ * local warmup-request clock. Published samples are immutable. */
+static int startup_warmup_log_sample(unsigned i) {
+  char line[256];
+  struct StartupWarmupSample *s=&startup_warmup_samples[i];
+  int observed=InterlockedCompareExchange(&s->ready,0,0)!=0;
+  if(observed) {
+    LONGLONG origin=startup_warmup_origin.QuadPart;
+    LONGLONG freq=startup_warmup_frequency.QuadPart;
+    if(startup_profile_seen[SP_CORE_ENTRY] && startup_profile_frequency.QuadPart>0) {
+      origin=startup_profile_ticks[SP_CORE_ENTRY].QuadPart;
+      freq=startup_profile_frequency.QuadPart;
+    }
+    snprintf(line,sizeof(line),"STARTUP-WARMUP: phase=%s t_ms=%.3f hr=%08lX",
+      startup_warmup_names[i],1000.0*(double)(s->tick.QuadPart-origin)/(double)freq,
+      (unsigned long)(uint32_t)s->hr);
+  } else {
+    snprintf(line,sizeof(line),"STARTUP-WARMUP: phase=%s not_observed_at_report",startup_warmup_names[i]);
+  }
+  log_line(line);
+  return observed;
+}
+
+/* Call only after a successful actual primary presentation, not before.
+ * Never join or call an audio API here. Separate worker handle/module
+ * reference stay valid even if the driver is still inside Play/Stop.
+ * This path is independent of Log and the optional Bink instrumentation. */
+static void startup_warmup_presented(void) {
   unsigned i;
   char line[256];
-  if(!startup_warmup_requested)return;
-  /* Signal without joining: even a stalled audio driver cannot add a wait
-   * here. The worker's separate handle and module reference remain valid. */
+  DWORD last;
+  if(!startup_warmup_requested || startup_warmup_reported)return;
+  startup_warmup_reported=1;
+  last=GetLastError();
   if(startup_warmup_signal) {
     SetEvent(startup_warmup_signal);
     CloseHandle(startup_warmup_signal);
     startup_warmup_signal=NULL;
   }
-  snprintf(line,sizeof(line),"STARTUP-WARMUP: requested=1 started=%d reason=%s winerr=%lu [separate silent DS buffer; no main-thread wait]",
-    startup_warmup_started,startup_warmup_reason,(unsigned long)startup_warmup_error);
-  log_line(line);
-  for(i=0;i<SW_COUNT;++i) {
-    struct StartupWarmupSample *s=&startup_warmup_samples[i];
-    if(InterlockedCompareExchange(&s->ready,0,0)) {
-      double ms=1000.0*(double)(s->tick.QuadPart-startup_profile_ticks[SP_CORE_ENTRY].QuadPart)/(double)startup_profile_frequency.QuadPart;
-      snprintf(line,sizeof(line),"STARTUP-WARMUP: phase=%s t_ms=%.3f hr=%08lX",
-        startup_warmup_names[i],ms,(unsigned long)(uint32_t)s->hr);
-    } else {
-      snprintf(line,sizeof(line),"STARTUP-WARMUP: phase=%s not_observed_at_report",startup_warmup_names[i]);
-    }
+  if(debug_log_enabled) {
+    snprintf(line,sizeof(line),"STARTUP-WARMUP: requested=1 started=%d reason=%s winerr=%lu [separate silent DS buffer; no main-thread wait] clock=%s",
+      startup_warmup_started,startup_warmup_reason,(unsigned long)startup_warmup_error,
+      startup_profile_seen[SP_CORE_ENTRY]?"core-entry":"warmup-request");
     log_line(line);
+    if(startup_warmup_started) {
+      for(i=0;i<SW_CLEANUP_END;++i)startup_warmup_log_sample(i);
+      if(startup_warmup_log_sample(SW_CLEANUP_END)) {
+        startup_warmup_cleanup_reported=1;
+        log_line("STARTUP-WARMUP: private DirectSound interfaces released");
+      }
+    }
   }
+  SetLastError(last);
+}
+
+/* If cleanup is not yet complete at first presentation, report it once
+ * on a later game-frame boundary. Never touch the worker's interfaces. */
+static void startup_warmup_poll_cleanup(void) {
+  DWORD last;
+  if(!debug_log_enabled || !startup_warmup_started ||
+     !startup_warmup_reported || startup_warmup_cleanup_reported ||
+     !InterlockedCompareExchange(&startup_warmup_samples[SW_CLEANUP_END].ready,0,0))return;
+  last=GetLastError();
+  startup_warmup_cleanup_reported=1;
+  startup_warmup_log_sample(SW_STOP_END);
+  startup_warmup_log_sample(SW_CLEANUP_END);
+  log_line("STARTUP-WARMUP: private DirectSound interfaces released");
+  SetLastError(last);
 }

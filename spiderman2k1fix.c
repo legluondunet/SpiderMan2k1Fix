@@ -4425,6 +4425,10 @@ static HRESULT WINAPI hooked_blt(void *self, LPRECT dest, IDirectDrawSurface7 *s
     startup_profile_mark(SP_FIRST_BINK_PRESENT_DONE);
     startup_profile_report();
   }
+#ifdef SPIDER_UNIFIED_FIX
+  if(SUCCEEDED(hr) && self==(void*)borderless_primary && f9_movie_present && source)
+    startup_warmup_presented();
+#endif
   if(startup_profile_active && SUCCEEDED(hr) && self==(void*)borderless_primary &&
      !source && (flags&DDBLT_COLORFILL)) {
     startup_profile_mark(SP_FIRST_PRIMARY_FILL);
@@ -5583,6 +5587,9 @@ static int pacing_limiter_gameplay_ready(void) {
 static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD flags) {
   HRESULT hr; LONG count=InterlockedIncrement(&flip_count);
   startup_profile_mark(SP_FIRST_FLIP_ENTER);
+#ifdef SPIDER_UNIFIED_FIX
+  startup_warmup_poll_cleanup();
+#endif
   SpiderPacingFrame pacing=spider_pacing_begin(count,(spider_pacing.enabled || spider_pacing.native_wait_enabled) && pacing_gameplay(count));
   if(render_perf_enabled)
     render_perf_on_flip(count,
@@ -5812,6 +5819,9 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
           startup_profile_report();
         }
       }
+#ifdef SPIDER_UNIFIED_FIX
+      if(SUCCEEDED(hr))startup_warmup_presented();
+#endif
       if(FAILED(hr)) {
         LONG failures=InterlockedIncrement(&borderless_present_failed);
         if(failures<=12) {
@@ -6312,6 +6322,9 @@ static DWORD initialize_body(LPVOID unused) {
     return 0;
   }
   startup_profile_mark(SP_EXE_VERIFIED);
+#ifdef SPIDER_UNIFIED_FIX
+  startup_warmup_begin(); /* Optional bypass independent of Log and profiler. */
+#endif
   log_line("OK: supported SpideyPC.exe SHA-256 verified");
   SpiderCfg_InstallAudioDefaults(log_line);
   if(focus_timeline_enabled)

@@ -4,7 +4,7 @@
  * presentation. No game-thread waits, clock writes or assets. Optional primary-volume
  * experiment alone may omit the native initial volume request (mode 1
  * verifies redundancy; mode 2 explicitly retains the initial unknown volume).
- * A separate opt-in Windows-only silent-buffer warmup can run in parallel.
+ * The Windows-only silent-buffer warmup runs independently of this profiler.
  * Checkpoint calls preserve all registers, flags, FP/SIMD and LastError,
  * then tail-transfer to the exact original native target or replay a MOV.
  */
@@ -183,9 +183,6 @@ __attribute__((used,noinline)) static void __cdecl startup_profile_mark(unsigned
     startup_profile_log_snapshot[event]=startup_profile_log_ticks;
     startup_profile_log_call_snapshot[event]=startup_profile_log_calls;
     startup_profile_seen[event]=1;
-#ifdef SPIDER_UNIFIED_FIX
-    if(event==SP_EXE_VERIFIED)startup_warmup_begin();
-#endif
   }
   SetLastError(last);
 }
@@ -266,7 +263,6 @@ static void startup_profile_report(void) {
     startup_audio_skipped?(startup_audio_guard==2?"retain-initial-unverified":"confirmed-redundant"):"native");
   log_line(line);
   startup_bink_report();
-  startup_warmup_report();
 #endif
   log_line("STARTUP-PROFILE: COMPLETE (first decoded Bink frame submitted successfully; not display scanout)");
 }
