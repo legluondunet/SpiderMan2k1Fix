@@ -141,6 +141,7 @@ static BOOL CALLBACK game_log_prepare_session(
 }
 static void log_line(const char *s);
 #include "startup_phase_profile.h"
+#include "native_rumble_trace.h"
 static void log_line(const char *s) {
   FILE *f;
   LARGE_INTEGER profile_log_start;
@@ -5629,6 +5630,7 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
    * controller's synthetic keys after a Start ownership switch. Actual
    * native DI handoff remains AFTER unplug guard installation below. */
   SpiderSDL3Probe_OnFlip(count,game_hwnd);
+  spider_rumble_trace_on_flip(count);
   startup_profile_mark(SP_FIRST_FLIP_SDL_DONE);
   SpiderSDL3Universal_BeforeUI(game_hwnd); /* release keys before focus pause */
   SpiderGamepadUI_OnFlip(game_hwnd,
@@ -6326,6 +6328,7 @@ static DWORD initialize_body(LPVOID unused) {
   startup_warmup_begin(); /* Optional bypass independent of Log and profiler. */
 #endif
   log_line("OK: supported SpideyPC.exe SHA-256 verified");
+  spider_rumble_trace_install(debug_log_enabled);
   SpiderCfg_InstallAudioDefaults(log_line);
   if(focus_timeline_enabled)
     log_line("FOCUS-TIMELINE: ENABLED read-only Blt/Flip samples + local wall-clock timestamps; requires separate FOCUS_PASSIVE=1 for WndProc events");
