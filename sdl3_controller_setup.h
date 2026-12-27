@@ -17,6 +17,7 @@ int SpiderSDL3ControllerSetup_VibrationSaveFailed(void);
 void SpiderSDL3ControllerSetup_RefreshGuide(void);
 unsigned SpiderSDL3ControllerSetup_GuideFamily(void);
 const char *SpiderSDL3ControllerSetup_GuideButton(unsigned position);
+COLORREF SpiderSDL3ControllerSetup_GuideButtonColor(unsigned position);
 int SpiderSDL3ControllerSetup_DrawToSurface(
     IDirectDrawSurface7 *surface,const RECT *content);
 /* Deprecated ABI kept nonoperational to avoid an accidental popup. */

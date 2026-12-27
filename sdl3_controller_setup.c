@@ -36,6 +36,13 @@ const char *SpiderSDL3ControllerSetup_GuideButton(unsigned position) {
   return guide_labels[position] && guide_labels[position]<=8?
     names[guide_labels[position]]:positions[position];
 }
+COLORREF SpiderSDL3ControllerSetup_GuideButtonColor(unsigned position) {
+  static const COLORREF colors[]={RGB(196,203,216),RGB(111,225,139),
+    RGB(250,113,127),RGB(125,179,255),RGB(255,214,106),
+    RGB(139,190,255),RGB(250,125,140),RGB(243,166,226),RGB(106,232,181)};
+  const unsigned glyph=position<4?guide_labels[position]:0;
+  return colors[glyph<=8?glyph:0];
+}
 void SpiderSDL3ControllerSetup_RefreshGuide(void) {
   static const unsigned ps[4]={5,6,7,8},xb[4]={1,2,3,4};
   unsigned labels[4]={0},family=0,i;
@@ -212,15 +219,12 @@ static void stick(HDC dc,int x,int y) {
 }
 /* Original vector letter/symbol strokes, independent of retail font. */
 static void face_button(HDC dc,int x,int y,unsigned pos) {
-  static const COLORREF colors[]={RGB(196,203,216),RGB(111,225,139),
-    RGB(250,113,127),RGB(125,179,255),RGB(255,214,106),
-    RGB(139,190,255),RGB(250,125,140),RGB(243,166,226),RGB(106,232,181)};
   unsigned glyph=guide_labels[pos];
   HGDIOBJ old;
   HPEN pen;
   disc(dc,x,y,10,RGB(52,60,80),RGB(135,146,165));
   disc(dc,x,y,9,RGB(29,35,52),RGB(44,51,69));
-  pen=CreatePen(PS_SOLID,2,colors[glyph<=8?glyph:0]);
+  pen=CreatePen(PS_SOLID,2,SpiderSDL3ControllerSetup_GuideButtonColor(pos));
   if(!pen)return;
   old=SelectObject(dc,pen);
   switch(glyph) {

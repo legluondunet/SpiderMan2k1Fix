@@ -19,6 +19,7 @@
 #include "sdl3_controller_setup.h"
 #include "virtual_spidey_cfg.h"
 #include "sdl3_gamepad_probe.h"
+#include "controller_guide_footer.h"
 
 static void (*ps1_menu_logger)(const char *)=NULL;
 /* The native machine-code patch is immutable during this process.
@@ -62,6 +63,38 @@ typedef unsigned char (__cdecl *SpiderGuideTriggers)(unsigned,int,int);
 static int __cdecl spider_guide_menu_text(int x,int y,const char *s,int a,unsigned b) {
   if(guide_hide_rows)return 0;
   return ((SpiderGuideText)(uintptr_t)0x00458700u)(x,y,s,a,b);
+}
+static void spider_guide_footer_button(int x,int y,unsigned position,const char *label) {
+  const COLORREF color=SpiderSDL3ControllerSetup_GuideButtonColor(position);
+  const unsigned char r=GetRValue(color),g=GetGValue(color),b=GetBValue(color);
+  ((void (__cdecl *)(unsigned char,unsigned char,unsigned char,int))
+      (uintptr_t)0x00458640u)(r,g,b,0);
+  ((void (__cdecl *)(unsigned char,unsigned char,unsigned char))
+      (uintptr_t)0x00458670u)(r*3/4,g*3/4,b*3/4);
+  ((SpiderGuideText)(uintptr_t)0x00458700u)(x,y,label,0,0x1000u);
+  ((void (__cdecl *)(unsigned char,unsigned char,unsigned char,int))
+      (uintptr_t)0x00458640u)(255,255,255,0);
+  ((void (__cdecl *)(unsigned char,unsigned char,unsigned char))
+      (uintptr_t)0x00458670u)(190,185,255);
+}
+static void spider_guide_footer(const char *toggle,const char *back) {
+  int (__cdecl *width)(const char *)=(void *)(uintptr_t)0x004586C0u;
+  const char *south=SpiderSDL3ControllerSetup_GuideButton(0);
+  const char *east=SpiderSDL3ControllerSetup_GuideButton(1);
+  SpiderGuideFooterLayout layout;
+  if(spider_guide_footer_layout(width(south),width("TOGGLE"),width(east),
+                                width("RETURN"),width(" "),&layout)) {
+    ((void (__cdecl *)(unsigned char))(uintptr_t)0x00458610u)(1);
+    spider_guide_footer_button(layout.toggle_button,210,0,south);
+    ((SpiderGuideText)(uintptr_t)0x00458700u)(layout.toggle_action,210,"TOGGLE",0,0x1000u);
+    spider_guide_footer_button(layout.return_button,210,1,east);
+    ((SpiderGuideText)(uintptr_t)0x00458700u)(layout.return_action,210,"RETURN",0,0x1000u);
+  } else {
+    /* Keep a readable single line if native font metrics are unavailable. */
+    ((void (__cdecl *)(unsigned char))(uintptr_t)0x00458610u)(0);
+    ((SpiderGuideText)(uintptr_t)0x00458700u)(128,210,toggle,0,0x1000u);
+    ((SpiderGuideText)(uintptr_t)0x00458700u)(384,210,back,0,0x1000u);
+  }
 }
 static void spider_guide_native_labels(void) {
   /* One immutable action map, presentation only. The selected SDL
@@ -113,7 +146,7 @@ static void spider_guide_native_labels(void) {
   /* Retail Mess_SetJustification(0) selects centered text: the underlying
    * font renderer subtracts half the actual glyph advance from x.
    * Center at x=256 on its original 512-unit canvas, not by guessing
-   * character widths for different button labels. Only the status is green. */
+   * character widths for different button labels. */
   ((void (__cdecl *)(unsigned char))(uintptr_t)0x00458610u)(0);
   if(vibration_on) {
     ((void (__cdecl *)(unsigned char,unsigned char,unsigned char,int))
@@ -129,8 +162,7 @@ static void spider_guide_native_labels(void) {
       (uintptr_t)0x00458670u)(190,185,255);
   if(SpiderSDL3ControllerSetup_VibrationSaveFailed())
     ((SpiderGuideText)(uintptr_t)0x00458700u)(256,192,"SAVE FAILED",0,0x1000u);
-  ((SpiderGuideText)(uintptr_t)0x00458700u)(256,202,toggle,0,0x1000u);
-  ((SpiderGuideText)(uintptr_t)0x00458700u)(256,218,back,0,0x1000u);
+  spider_guide_footer(toggle,back);
   /* Leave the native font in exactly the original guide's final state. */
   ((void (__cdecl *)(unsigned char))(uintptr_t)0x00458610u)(1);
   ((void (__cdecl *)(int))(uintptr_t)0x00458620u)(256);

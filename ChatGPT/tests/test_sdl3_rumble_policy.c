@@ -1,3 +1,4 @@
+#include "../../controller_guide_footer.h"
 #include <assert.h>
 #include <stdio.h>
 #include "../../sdl3_rumble_policy.h"
@@ -118,6 +119,25 @@ int main(void) {
   assert(!spider_rumble_menu_pulse_boundary(&confirmation,3,1,59u));
   assert(spider_rumble_menu_pulse_boundary(&confirmation,3,1,60u)==3);
   assert(!s.owner || !s.wanted);
+  /* Measure each family independently; button labels need not have the same width. */
+  SpiderGuideFooterLayout footer;
+  const int samples[][5]={{8,60,8,62,5},{50,60,59,62,5},
+                          {8,60,9,62,5},{50,60,38,62,0}};
+  for(unsigned i=0;i<sizeof(samples)/sizeof(samples[0]);++i) {
+    const int *m=samples[i];
+    int space=m[4]<4?4:m[4];
+    assert(spider_guide_footer_layout(m[0],m[1],m[2],m[3],m[4],&footer));
+    assert(footer.toggle_action-footer.toggle_button==m[0]+space);
+    assert(footer.return_button-footer.toggle_action==m[1]+48);
+    assert(footer.return_action-footer.return_button==m[2]+space);
+    assert(footer.toggle_button>=24);
+    assert(512-footer.toggle_button-footer.return_action-m[3]>=0);
+    assert(512-footer.toggle_button-footer.return_action-m[3]<=1);
+  }
+  assert(!spider_guide_footer_layout(0,60,8,62,5,&footer));
+  assert(!spider_guide_footer_layout(240,60,200,62,5,&footer));
+  assert(!spider_guide_footer_layout(8,60,8,62,33,&footer));
+  assert(!spider_guide_footer_layout(8,60,8,62,5,0));
   puts("SDL3 rumble policy: native expiry, refresh, ownership, focus reset, failed API OK");
   return 0;
 }

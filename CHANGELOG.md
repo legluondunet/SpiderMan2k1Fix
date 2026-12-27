@@ -7,8 +7,8 @@
   feedback (20% on both motors, maintainer-validated). Enable by default;
   `[Features] Vibrations=0` or the Options > Joystick toggle disables both
   sources without affecting gameplay. The in-game toggle persists the INI.
-  Center the ON/OFF status and adaptive Toggle/Return prompts in the native
-  guide; enabling from the menu plays a single 120 ms confirmation pulse.
+  Center the ON/OFF status and place adaptive Toggle/Return prompts on one line in the native
+  guide, with button colors matching the diagram; enabling plays a single 120 ms confirmation pulse.
 
 - Fix the artificial 300-tick startup clock advance at its native source.
   Preserve the immediate local startup deadline and the original menu waits,

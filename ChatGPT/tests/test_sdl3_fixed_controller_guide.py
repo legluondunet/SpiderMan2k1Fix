@@ -107,7 +107,17 @@ def test_fixed_controller_guide_is_native_and_draws_all_actions():
     assert '"%s TOGGLE",SpiderSDL3ControllerSetup_GuideButton(0)' in native_labels
     assert "CONFIRM OR SKIP" not in native_labels and "/ ENTER" not in native_labels
     assert '256,181,vibration_on?"VIBRATION ON":"VIBRATION OFF"' in native_labels
-    assert "256,202,toggle" in native_labels and "256,218,back" in native_labels
+    assert "spider_guide_footer(toggle,back);" in native_labels
+    footer=route.split("static void spider_guide_footer(",1)[1].split("static void spider_guide_native_labels(",1)[0]
+    assert "0x004586C0u" in footer
+    assert "spider_guide_footer_layout(width(south)" in footer
+    assert "layout.toggle_button,210,0,south" in footer
+    assert 'layout.toggle_action,210,"TOGGLE"' in footer
+    assert "layout.return_button,210,1,east" in footer
+    assert 'layout.return_action,210,"RETURN"' in footer
+    assert "128,210,toggle" in footer and "384,210,back" in footer
+    assert "SpiderSDL3ControllerSetup_GuideButtonColor(position)" in route
+    assert "CreatePen(PS_SOLID,2,SpiderSDL3ControllerSetup_GuideButtonColor(pos))" in ui
     assert "(uintptr_t)0x00458610u)(0)" in native_labels
     assert "(uintptr_t)0x00458640u)(150,230,156,0)" in native_labels
     assert native_labels.rindex("(uintptr_t)0x00458640u)(255,255,255,0)") > native_labels.index('"VIBRATION OFF"')
