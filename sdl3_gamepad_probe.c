@@ -16,6 +16,7 @@
 #include "sdl3_activity_owner.h"
 #include "sdl3_gamepad_slots.h"
 #include "sdl3_rumble_policy.h"
+#include "virtual_spidey_cfg.h"
 #include "sdl3_gamepad_identity.h"
 #include "sdl3_controller_profile.h"
 #include "sdl3_universal_actions.h"
@@ -451,6 +452,7 @@ void SpiderSDL3Probe_RumbleReset(void) {
 }
 void SpiderSDL3Probe_RumbleEvent(int start) {
   if(!sdl3_game_thread || sdl3_game_thread!=GetCurrentThreadId())return;
+  if(!SpiderCfg_VibrationsEnabled()) {SpiderSDL3Probe_RumbleReset();return;}
   if(start)
     spider_rumble_policy_request(&rumble_policy,generic_selected_id);
   else
@@ -458,7 +460,7 @@ void SpiderSDL3Probe_RumbleEvent(int start) {
 }
 int SpiderSDL3Probe_RumbleDamage(void) {
   if(!sdl3_game_thread || sdl3_game_thread!=GetCurrentThreadId() ||
-     !rumble_handle(generic_selected_id))return 0;
+     !SpiderCfg_VibrationsEnabled() || !rumble_handle(generic_selected_id))return 0;
   return spider_rumble_policy_damage(&rumble_policy,generic_selected_id,GetTickCount());
 }
 void SpiderSDL3Probe_RumbleOnFlip(uint32_t owner,int native_live) {
@@ -467,6 +469,7 @@ void SpiderSDL3Probe_RumbleOnFlip(uint32_t owner,int native_live) {
   void *handle;
   int ok,first;
   if(!sdl3_game_thread || sdl3_game_thread!=GetCurrentThreadId())return;
+  if(!SpiderCfg_VibrationsEnabled()) {SpiderSDL3Probe_RumbleReset();return;}
   if(owner && !sdl_rumble && !rumble_api_missing_reported) {
     rumble_api_missing_reported=1;
     say("SDL3-RUMBLE: SDL_RumbleGamepad unavailable; input unaffected");
@@ -478,15 +481,15 @@ void SpiderSDL3Probe_RumbleOnFlip(uint32_t owner,int native_live) {
   if(!a.send)return;
   handle=rumble_handle(a.send);
   first=!rumble_policy.output_owner;
-  ok=handle && sdl_rumble(handle,SPIDER_RUMBLE_TEST_MAGNITUDE,
-                         SPIDER_RUMBLE_TEST_MAGNITUDE,SPIDER_RUMBLE_LEASE_MS);
+  ok=handle && sdl_rumble(handle,SPIDER_RUMBLE_MAGNITUDE,
+                         SPIDER_RUMBLE_MAGNITUDE,SPIDER_RUMBLE_LEASE_MS);
   spider_rumble_policy_sent(&rumble_policy,a.send,now,ok);
   if((first || !ok) && rumble_reports++<100u) {
     char line[260];
     const char *error=(!ok && sdl_error)?sdl_error():NULL;
     snprintf(line,sizeof(line),"SDL3-RUMBLE: %s owner=%lu low=%u high=%u lease-ms=%u ok=%d%s%.120s",
       first?"START":"RENEW FAILED",(unsigned long)a.send,
-      SPIDER_RUMBLE_TEST_MAGNITUDE,SPIDER_RUMBLE_TEST_MAGNITUDE,
+      SPIDER_RUMBLE_MAGNITUDE,SPIDER_RUMBLE_MAGNITUDE,
       SPIDER_RUMBLE_LEASE_MS,ok,ok?"":" error=",
       ok?"":(error?error:"unavailable"));
     say(line);

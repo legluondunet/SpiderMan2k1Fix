@@ -7,7 +7,7 @@
 #define SPIDER_RUMBLE_LEASE_MS 150u
 #define SPIDER_RUMBLE_RENEW_MS 70u
 #define SPIDER_RUMBLE_DAMAGE_MS 180u
-#define SPIDER_RUMBLE_TEST_MAGNITUDE 13107u /* provisional 20% each motor */
+#define SPIDER_RUMBLE_MAGNITUDE 13107u /* validated 20% each motor */
 typedef struct {
   uint32_t owner,output_owner,last_send,damage_start;
   unsigned wanted,failed,damage_pending;

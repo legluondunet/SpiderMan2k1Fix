@@ -17,6 +17,7 @@
 #include <string.h>
 #include "ps1_joystick_readonly_menu.h"
 #include "sdl3_controller_setup.h"
+#include "virtual_spidey_cfg.h"
 #include "sdl3_gamepad_probe.h"
 
 static void (*ps1_menu_logger)(const char *)=NULL;
@@ -66,14 +67,14 @@ static void spider_guide_native_labels(void) {
   /* One immutable action map, presentation only. The selected SDL
    * controller supplies the physical face labels for this exact frame. */
   unsigned family,i;
-  char punch[32],web[32],kick[32],jump[32],confirm[48],back[48];
+  char punch[32],web[32],kick[32],jump[32],confirm[48],back[48],vibration[64];
   struct {int x,y; const char *s;} labels[]={
     {25,80,"AIM"},
     {390,64,"SWING"}, {390,80,"ZIPLINE"},
     {25,112,"D PAD MOVE"}, {25,134,"STICK MOVE"},
     {186,56,"BACK PAUSE"},
     {390,97,web}, {390,113,kick}, {390,129,jump}, {390,144,punch},
-    {171,202,confirm}, {172,218,back}
+    {171,202,confirm}, {172,218,back}, {112,181,vibration}
   };
   SpiderSDL3ControllerSetup_RefreshGuide();
   family=SpiderSDL3ControllerSetup_GuideFamily();
@@ -99,6 +100,10 @@ static void spider_guide_native_labels(void) {
   snprintf(jump,sizeof(jump),"%s JUMP",SpiderSDL3ControllerSetup_GuideButton(0));
   snprintf(confirm,sizeof(confirm),"%s CONFIRM OR SKIP",SpiderSDL3ControllerSetup_GuideButton(0));
   snprintf(back,sizeof(back),"%s RETURN",SpiderSDL3ControllerSetup_GuideButton(1));
+  if(SpiderSDL3ControllerSetup_VibrationSaveFailed())
+    snprintf(vibration,sizeof(vibration),"VIBRATION SAVE FAILED");
+  else snprintf(vibration,sizeof(vibration),"VIBRATION %s - %s / ENTER",
+    SpiderCfg_VibrationsEnabled()?"ON":"OFF",SpiderSDL3ControllerSetup_GuideButton(0));
   ((void (__cdecl *)(void))(uintptr_t)0x0047A370u)(); /* PShell_NormalFont */
   ((void (__cdecl *)(unsigned char))(uintptr_t)0x00458610u)(1);
   ((void (__cdecl *)(int))(uintptr_t)0x00458620u)(140);
@@ -131,7 +136,10 @@ static void __fastcall spider_guide_update(void *menu,void *unused) {
     ((SpiderGuideMenuMethod)(uintptr_t)0x00440600u)(menu);
 }
 static unsigned char __cdecl spider_guide_confirm(unsigned mask,int a,int b) {
-  if(SpiderSDL3ControllerSetup_IsNativeActive())return 0;
+  if(SpiderSDL3ControllerSetup_IsNativeActive()) {
+    SpiderSDL3ControllerSetup_PollVibration();
+    return 0; /* keep the original action editor blocked */
+  }
   return ((SpiderGuideTriggers)(uintptr_t)0x0050C180u)(mask,a,b);
 }
 static void __cdecl spider_sdl3_direct_controller_menu(int native_mode) {

@@ -40,7 +40,7 @@ int SpiderSDL3Probe_SelectedRT(int *normalized_rt);
  * Reject disconnected or ambiguous generic devices without fallback. */
 /* Fresh, validated activity edge on this game Flip; never a held Start. */
 int SpiderSDL3Probe_FreshActivityClaim(uint32_t instance_id);
-/* Native vibration pilot: exact selected owner, finite leases, game thread. */
+/* Native vibration bridge: exact selected owner, finite leases, game thread. */
 void SpiderSDL3Probe_RumbleReset(void);
 void SpiderSDL3Probe_RumbleEvent(int start);
 int SpiderSDL3Probe_RumbleDamage(void);

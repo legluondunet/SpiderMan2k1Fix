@@ -29,6 +29,8 @@ def test_generated_example_factory_consistency():
     assert config['Debug']['Log'] == '0'
     assert config['Features']['F10SkipCinematics'] == '0'
     assert config['Features']['EnhancedShadows'] == '1'
+    assert config['Features']['Vibrations'] == '1'
+    assert '"Vibrations=1\\r\\n"' in virtual
     assert '"EnhancedShadows=1\\r\\n"' in virtual
     assert '"F10SkipCinematics=0\\r\\n"' in virtual
     for key in ('F10Shortcut','F10TestMode','F10Auto3DScripts','F10GameplayExit'):

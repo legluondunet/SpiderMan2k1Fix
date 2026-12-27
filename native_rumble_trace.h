@@ -1,7 +1,7 @@
 #ifndef SPIDER_NATIVE_RUMBLE_TRACE_H
 #define SPIDER_NATIVE_RUMBLE_TRACE_H
 /*
- * Diagnostic and opt-in output bridge. Observe the retail event dispatcher before the original
+ * Native event output bridge and optional diagnostics. Observe the retail event dispatcher before the original
  * DirectInput capability/ownership gates and the final native adapter after
  * those gates. Do not set native vibration flags, alter durations,
  * or introduce a second gamepad owner.
@@ -83,7 +83,7 @@ static unsigned __cdecl spider_rumble_request(unsigned a,unsigned b,unsigned c,u
    * whether a legacy DirectInput controller/port passes the lower adapter. */
   if((a&255u)==0u) {
     ++spider_rumble_request_generation;
-    if(spider_rumble_bridge_active)SpiderSDL3Probe_RumbleEvent(1);
+    if(spider_rumble_bridge_active && SpiderCfg_VibrationsEnabled())SpiderSDL3Probe_RumbleEvent(1);
   }
   spider_rumble_trace_event("request",(DWORD)(uintptr_t)__builtin_return_address(0)-5u,
     a&255u,b&65535u,c&255u,d&255u,before,spider_rumble_trace_state());
@@ -102,7 +102,10 @@ static unsigned __cdecl spider_rumble_native_start(unsigned controller,const BYT
   unsigned before=spider_rumble_trace_state();
   /* At the verified caller, data always points to the native 5-byte request. */
   unsigned a=data[2],b=data[3],c=data[4];
-  unsigned result=((unsigned (__cdecl *)(unsigned,const BYTE *))(uintptr_t)0x505970u)(controller,data);
+  /* Retail adapter always returns zero. Suppress only hardware start when OFF;
+   * native request scheduling and all native stop calls remain untouched. */
+  unsigned result=SpiderCfg_VibrationsEnabled()?
+    ((unsigned (__cdecl *)(unsigned,const BYTE *))(uintptr_t)0x505970u)(controller,data):0u;
   spider_rumble_trace_event("native-start",(DWORD)(uintptr_t)__builtin_return_address(0)-5u,
     controller,a,b,c,before,spider_rumble_trace_state());
   return result;
@@ -150,12 +153,14 @@ static int spider_damage_health(void *self,int *health) {
 static int SPIDER_DAMAGE_THISCALL spider_damage_receiver(void *self,const void *message) {
   int before=0,after=0,valid,accepted,fallback=0;
   unsigned generation=spider_rumble_request_generation,native_requests;
+  if(!SpiderCfg_VibrationsEnabled() && !spider_rumble_trace_requested)
+    return ((SpiderDamageReceiver)(uintptr_t)SPIDER_DAMAGE_TARGET)(self,message);
   valid=spider_damage_health(self,&before);
   accepted=((SpiderDamageReceiver)(uintptr_t)SPIDER_DAMAGE_TARGET)(self,message);
   if(!valid || !spider_damage_health(self,&after))return accepted;
   native_requests=spider_rumble_request_generation-generation;
   if(accepted && before>0 && after<before && !native_requests &&
-     spider_rumble_damage_enabled && (spider_rumble_trace_state()&1u))
+     spider_rumble_damage_enabled && SpiderCfg_VibrationsEnabled() && (spider_rumble_trace_state()&1u))
     fallback=SpiderSDL3Probe_RumbleDamage();
   if(spider_rumble_damage_lines<96u && (before!=after || accepted)) {
     char line[200];
@@ -169,11 +174,8 @@ static int SPIDER_DAMAGE_THISCALL spider_damage_receiver(void *self,const void *
   return accepted;
 }
 static void spider_rumble_damage_install(int bridge_requested) {
-  char opt[3]={0};
   DWORD old,ignored;
-  int supplement=bridge_requested &&
-    GetEnvironmentVariableA("SPIDERMAN2K1FIX_RUMBLE_DAMAGE",opt,sizeof(opt))==1 &&
-    opt[0]=='1';
+  int supplement=bridge_requested;
   if(!supplement && !spider_rumble_trace_requested)return;
   /* Known PE32 only. Guard both virtual method identity and the independent
    * class destructor entry. No trampoline or modification of the method. */
@@ -218,10 +220,9 @@ static void spider_rumble_trace_install(int debug_enabled) {
   spider_rumble_trace_requested=debug_enabled &&
      GetEnvironmentVariableA("SPIDERMAN2K1FIX_RUMBLE_TRACE",opt,sizeof(opt))==1 &&
      opt[0]=='1';
-  opt[0]=0;
-  bridge_requested=GetEnvironmentVariableA("SPIDERMAN2K1FIX_RUMBLE_BRIDGE",opt,sizeof(opt))==1 &&
-     opt[0]=='1';
-  if(!spider_rumble_trace_requested && !bridge_requested)return;
+  /* Always install the guarded bridge so the menu can enable it live.
+   * The shared INI preference gates all output, independent of Debug Log. */
+  bridge_requested=1;
   if((uintptr_t)GetModuleHandleA(NULL)!=0x400000u)return;
   for(i=0;i<SPIDER_RUMBLE_CALL_COUNT;i++){
     const SpiderRumbleTraceCall *c=&spider_rumble_calls[i];
@@ -253,7 +254,7 @@ static void spider_rumble_trace_install(int debug_enabled) {
   }
   if(spider_rumble_trace_active)spider_rumble_damage_install(spider_rumble_bridge_active);
   if(spider_rumble_bridge_active)
-    log_line("SDL3-RUMBLE: pilot armed; player-zero native requests/stops, 20% both motors, finite leases");
+    log_line("SDL3-RUMBLE: bridge armed; player-zero native requests/stops, 20% both motors, finite leases");
   log_line(spider_rumble_trace_active?
     "RUMBLE-TRACE: armed 18 requests, 8 cancels, 1 native start, 3 native stops; original calls retained; state bits: 1=event-gate 2=DI-FF-capable 4=DI-device 8=DI-effect":
     "RUMBLE-TRACE: writable preflight failed; no changes");

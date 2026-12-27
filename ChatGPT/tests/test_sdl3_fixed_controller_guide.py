@@ -189,7 +189,8 @@ def test_guide_reuses_original_joystick_menu_without_focus_takeover():
     assert "SpiderSDL3ControllerSetup_OnNativeFrame();" in route
     assert "if(guide_hide_rows)return 0;" in route
     assert "if(!SpiderSDL3ControllerSetup_IsNativeActive())" in route
-    assert "if(SpiderSDL3ControllerSetup_IsNativeActive())return 0;" in route
+    assert "SpiderSDL3ControllerSetup_PollVibration();" in route
+    assert "return 0; /* keep the original action editor blocked */" in route
     for callsite in ("0x0050CFBFu", "0x0050CFCAu", "0x00440486u",
                      "0x0050D338u", "0x0050D3DBu"):
         assert callsite in route

@@ -2,6 +2,12 @@
 
 ## Unreleased — development
 
+- Restore controller feedback via SDL3 using the original rumble requests and
+  a generic 180 ms impulse for accepted player health loss without native
+  feedback (20% on both motors, maintainer-validated). Enable by default;
+  `[Features] Vibrations=0` or the Options > Joystick toggle disables both
+  sources without affecting gameplay. The in-game toggle persists the INI.
+
 - Fix the artificial 300-tick startup clock advance at its native source.
   Preserve the immediate local startup deadline and the original menu waits,
   without writing either global clock or adding a delay. The fix is built in,

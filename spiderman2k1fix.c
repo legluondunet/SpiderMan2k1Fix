@@ -6330,7 +6330,6 @@ static DWORD initialize_body(LPVOID unused) {
   startup_warmup_begin(); /* Optional bypass independent of Log and profiler. */
 #endif
   log_line("OK: supported SpideyPC.exe SHA-256 verified");
-  spider_rumble_trace_install(debug_log_enabled);
   SpiderCfg_InstallAudioDefaults(log_line);
   if(focus_timeline_enabled)
     log_line("FOCUS-TIMELINE: ENABLED read-only Blt/Flip samples + local wall-clock timestamps; requires separate FOCUS_PASSIVE=1 for WndProc events");
@@ -6343,6 +6342,8 @@ static DWORD initialize_body(LPVOID unused) {
   /* A repaired INI can change Log. Honor the effective setting before
    * initializing optional diagnostics; retain first-process log latch. */
   debug_log_load_setting();
+  SpiderCfg_InitVibrations(log_line);
+  spider_rumble_trace_install(debug_log_enabled);
   /* Main image and static native queue are already SHA-verified.
    * One debug-only A/B switch retains the exact previous read path. */
   {

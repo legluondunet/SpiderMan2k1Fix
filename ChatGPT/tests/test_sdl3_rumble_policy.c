@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include "../../sdl3_rumble_policy.h"
+#include "../../rumble_menu_policy.h"
 int main(void) {
   SpiderRumblePolicy s={0};
   SpiderRumbleAction a;
@@ -68,6 +69,34 @@ int main(void) {
   a=spider_rumble_policy_boundary(&s,0,0,1252);
   assert(a.stop==1 && !a.send && !s.damage_pending);
   assert(SPIDER_RUMBLE_RENEW_MS<SPIDER_RUMBLE_LEASE_MS);
+  /* Disabling clears both sources and cannot restart an old event. */
+  spider_rumble_policy_boundary(&s,1,1,2000);
+  assert(spider_rumble_policy_damage(&s,1,2001));
+  a=spider_rumble_policy_boundary(&s,1,1,2002);
+  spider_rumble_policy_sent(&s,a.send,2002,1);
+  assert(spider_rumble_policy_reset(&s)==1 && !s.damage_pending && !s.wanted);
+  assert(!spider_rumble_policy_boundary(&s,1,1,2010).send);
+  assert(!spider_rumble_policy_boundary(&s,1,1,2200).send);
+  /* Entry press is ignored, a held confirm toggles once, delayed synthetic
+   * keyboard release cannot arm again before 80ms neutral. */
+  SpiderRumbleMenuEdge edge={0};
+  assert(!spider_rumble_menu_edge(&edge,7,1,1,0));
+  assert(!spider_rumble_menu_edge(&edge,7,1,1,100));
+  assert(!spider_rumble_menu_edge(&edge,7,1,0,110));
+  assert(!spider_rumble_menu_edge(&edge,7,1,0,190));
+  assert(spider_rumble_menu_edge(&edge,7,1,1,200));
+  assert(!spider_rumble_menu_edge(&edge,7,1,1,300));
+  assert(!spider_rumble_menu_edge(&edge,7,1,0,310));
+  assert(!spider_rumble_menu_edge(&edge,7,1,1,320));
+  assert(!spider_rumble_menu_edge(&edge,7,1,0,330));
+  assert(!spider_rumble_menu_edge(&edge,7,1,0,410));
+  assert(spider_rumble_menu_edge(&edge,7,1,1,420));
+  assert(!spider_rumble_menu_edge(&edge,7,0,1,430));
+  assert(!spider_rumble_menu_edge(&edge,7,1,1,440));
+  assert(!spider_rumble_menu_edge(&edge,8,1,1,450));
+  assert(!spider_rumble_menu_edge(&edge,8,1,0,460));
+  assert(!spider_rumble_menu_edge(&edge,8,1,0,540));
+  assert(spider_rumble_menu_edge(&edge,8,1,1,550));
   puts("SDL3 rumble policy: native expiry, refresh, ownership, focus reset, failed API OK");
   return 0;
 }

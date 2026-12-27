@@ -53,7 +53,7 @@ static const char *const spider_ini_sections[]={"Debug","Features","System","Dis
 /* F10 is the hotkey. F12-named keys are legacy INI aliases ONLY. */
 /* ExperimentalAudioLoaderTail is a hidden manual override. WAV repair defaults
  * ON; recognize pre-existing values without adding it to generated INIs. */
-static const char *const spider_ini_features[]={"F10SkipCinematics","EnhancedShadows"};
+static const char *const spider_ini_features[]={"F10SkipCinematics","EnhancedShadows","Vibrations"};
 /* Accept retired NewYorkShadow* and WorldDepthPrecisionTrial keys to
  * avoid rejecting existing diagnostic INIs; those keys are now no-ops.
  * WorldPerspectiveDepthTrial and WorldCutoutTrial remain debug A/B controls. */
