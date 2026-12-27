@@ -17,7 +17,9 @@
 #include <string.h>
 #include "ps1_joystick_readonly_menu.h"
 #include "sdl3_controller_setup.h"
+#include "virtual_spidey_cfg.h"
 #include "sdl3_gamepad_probe.h"
+#include "controller_guide_footer.h"
 
 static void (*ps1_menu_logger)(const char *)=NULL;
 /* The native machine-code patch is immutable during this process.
@@ -62,18 +64,50 @@ static int __cdecl spider_guide_menu_text(int x,int y,const char *s,int a,unsign
   if(guide_hide_rows)return 0;
   return ((SpiderGuideText)(uintptr_t)0x00458700u)(x,y,s,a,b);
 }
+static void spider_guide_footer_button(int x,int y,unsigned position,const char *label) {
+  const COLORREF color=SpiderSDL3ControllerSetup_GuideButtonColor(position);
+  const unsigned char r=GetRValue(color),g=GetGValue(color),b=GetBValue(color);
+  ((void (__cdecl *)(unsigned char,unsigned char,unsigned char,int))
+      (uintptr_t)0x00458640u)(r,g,b,0);
+  ((void (__cdecl *)(unsigned char,unsigned char,unsigned char))
+      (uintptr_t)0x00458670u)(r*3/4,g*3/4,b*3/4);
+  ((SpiderGuideText)(uintptr_t)0x00458700u)(x,y,label,0,0x1000u);
+  ((void (__cdecl *)(unsigned char,unsigned char,unsigned char,int))
+      (uintptr_t)0x00458640u)(255,255,255,0);
+  ((void (__cdecl *)(unsigned char,unsigned char,unsigned char))
+      (uintptr_t)0x00458670u)(190,185,255);
+}
+static void spider_guide_footer(const char *toggle,const char *back) {
+  int (__cdecl *width)(const char *)=(void *)(uintptr_t)0x004586C0u;
+  const char *south=SpiderSDL3ControllerSetup_GuideButton(0);
+  const char *east=SpiderSDL3ControllerSetup_GuideButton(1);
+  SpiderGuideFooterLayout layout;
+  if(spider_guide_footer_layout(width(south),width("TOGGLE"),width(east),
+                                width("RETURN"),width(" "),&layout)) {
+    ((void (__cdecl *)(unsigned char))(uintptr_t)0x00458610u)(1);
+    spider_guide_footer_button(layout.toggle_button,210,0,south);
+    ((SpiderGuideText)(uintptr_t)0x00458700u)(layout.toggle_action,210,"TOGGLE",0,0x1000u);
+    spider_guide_footer_button(layout.return_button,210,1,east);
+    ((SpiderGuideText)(uintptr_t)0x00458700u)(layout.return_action,210,"RETURN",0,0x1000u);
+  } else {
+    /* Keep a readable single line if native font metrics are unavailable. */
+    ((void (__cdecl *)(unsigned char))(uintptr_t)0x00458610u)(0);
+    ((SpiderGuideText)(uintptr_t)0x00458700u)(128,210,toggle,0,0x1000u);
+    ((SpiderGuideText)(uintptr_t)0x00458700u)(384,210,back,0,0x1000u);
+  }
+}
 static void spider_guide_native_labels(void) {
   /* One immutable action map, presentation only. The selected SDL
    * controller supplies the physical face labels for this exact frame. */
   unsigned family,i;
-  char punch[32],web[32],kick[32],jump[32],confirm[48],back[48];
+  char punch[32],web[32],kick[32],jump[32],toggle[48],back[48];
+  const int vibration_on=SpiderCfg_VibrationsEnabled();
   struct {int x,y; const char *s;} labels[]={
     {25,80,"AIM"},
     {390,64,"SWING"}, {390,80,"ZIPLINE"},
     {25,112,"D PAD MOVE"}, {25,134,"STICK MOVE"},
     {186,56,"BACK PAUSE"},
-    {390,97,web}, {390,113,kick}, {390,129,jump}, {390,144,punch},
-    {171,202,confirm}, {172,218,back}
+    {390,97,web}, {390,113,kick}, {390,129,jump}, {390,144,punch}
   };
   SpiderSDL3ControllerSetup_RefreshGuide();
   family=SpiderSDL3ControllerSetup_GuideFamily();
@@ -97,7 +131,7 @@ static void spider_guide_native_labels(void) {
   snprintf(web,sizeof(web),"%s WEB",SpiderSDL3ControllerSetup_GuideButton(3));
   snprintf(kick,sizeof(kick),"%s KICK",SpiderSDL3ControllerSetup_GuideButton(1));
   snprintf(jump,sizeof(jump),"%s JUMP",SpiderSDL3ControllerSetup_GuideButton(0));
-  snprintf(confirm,sizeof(confirm),"%s CONFIRM OR SKIP",SpiderSDL3ControllerSetup_GuideButton(0));
+  snprintf(toggle,sizeof(toggle),"%s TOGGLE",SpiderSDL3ControllerSetup_GuideButton(0));
   snprintf(back,sizeof(back),"%s RETURN",SpiderSDL3ControllerSetup_GuideButton(1));
   ((void (__cdecl *)(void))(uintptr_t)0x0047A370u)(); /* PShell_NormalFont */
   ((void (__cdecl *)(unsigned char))(uintptr_t)0x00458610u)(1);
@@ -109,6 +143,28 @@ static void spider_guide_native_labels(void) {
   for(i=0;i<sizeof(labels)/sizeof(labels[0]);++i)
     ((SpiderGuideText)(uintptr_t)0x00458700u)(
        labels[i].x,labels[i].y,labels[i].s,0,0x1000u);
+  /* Retail Mess_SetJustification(0) selects centered text: the underlying
+   * font renderer subtracts half the actual glyph advance from x.
+   * Center at x=256 on its original 512-unit canvas, not by guessing
+   * character widths for different button labels. */
+  ((void (__cdecl *)(unsigned char))(uintptr_t)0x00458610u)(0);
+  if(vibration_on) {
+    ((void (__cdecl *)(unsigned char,unsigned char,unsigned char,int))
+      (uintptr_t)0x00458640u)(150,230,156,0);
+    ((void (__cdecl *)(unsigned char,unsigned char,unsigned char))
+      (uintptr_t)0x00458670u)(105,185,121);
+  }
+  ((SpiderGuideText)(uintptr_t)0x00458700u)(
+      256,181,vibration_on?"VIBRATION ON":"VIBRATION OFF",0,0x1000u);
+  ((void (__cdecl *)(unsigned char,unsigned char,unsigned char,int))
+      (uintptr_t)0x00458640u)(255,255,255,0);
+  ((void (__cdecl *)(unsigned char,unsigned char,unsigned char))
+      (uintptr_t)0x00458670u)(190,185,255);
+  if(SpiderSDL3ControllerSetup_VibrationSaveFailed())
+    ((SpiderGuideText)(uintptr_t)0x00458700u)(256,192,"SAVE FAILED",0,0x1000u);
+  spider_guide_footer(toggle,back);
+  /* Leave the native font in exactly the original guide's final state. */
+  ((void (__cdecl *)(unsigned char))(uintptr_t)0x00458610u)(1);
   ((void (__cdecl *)(int))(uintptr_t)0x00458620u)(256);
 }
 static void __fastcall spider_guide_display_left(void *menu,void *unused) {
@@ -131,7 +187,10 @@ static void __fastcall spider_guide_update(void *menu,void *unused) {
     ((SpiderGuideMenuMethod)(uintptr_t)0x00440600u)(menu);
 }
 static unsigned char __cdecl spider_guide_confirm(unsigned mask,int a,int b) {
-  if(SpiderSDL3ControllerSetup_IsNativeActive())return 0;
+  if(SpiderSDL3ControllerSetup_IsNativeActive()) {
+    SpiderSDL3ControllerSetup_PollVibration();
+    return 0; /* keep the original action editor blocked */
+  }
   return ((SpiderGuideTriggers)(uintptr_t)0x0050C180u)(mask,a,b);
 }
 static void __cdecl spider_sdl3_direct_controller_menu(int native_mode) {

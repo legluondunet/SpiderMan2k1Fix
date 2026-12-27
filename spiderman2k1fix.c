@@ -141,6 +141,7 @@ static BOOL CALLBACK game_log_prepare_session(
 }
 static void log_line(const char *s);
 #include "startup_phase_profile.h"
+#include "native_rumble_trace.h"
 static void log_line(const char *s) {
   FILE *f;
   LARGE_INTEGER profile_log_start;
@@ -5629,6 +5630,7 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
    * controller's synthetic keys after a Start ownership switch. Actual
    * native DI handoff remains AFTER unplug guard installation below. */
   SpiderSDL3Probe_OnFlip(count,game_hwnd);
+  spider_rumble_trace_on_flip(count);
   startup_profile_mark(SP_FIRST_FLIP_SDL_DONE);
   SpiderSDL3Universal_BeforeUI(game_hwnd); /* release keys before focus pause */
   SpiderGamepadUI_OnFlip(game_hwnd,
@@ -5706,6 +5708,8 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
       native_pause_source_visible_near_flip(count) ||
       InterlockedCompareExchange(&pause_latched,0,0)==1 ||
       InterlockedCompareExchange(&pause_in_progress,0,0)==1));
+  spider_rumble_bridge_on_flip(pacing_gameplay(count)?
+    SpiderSDL3Universal_RumbleOwner():0u);
   /* Passive, bounded post-hotplug heartbeat: menu -> 3D -> menu. */
   SpiderNativeReconnect_ObserveMode(count,
     InterlockedCompareExchange(&menu_upscale_active,0,0)==1,
@@ -6338,6 +6342,8 @@ static DWORD initialize_body(LPVOID unused) {
   /* A repaired INI can change Log. Honor the effective setting before
    * initializing optional diagnostics; retain first-process log latch. */
   debug_log_load_setting();
+  SpiderCfg_InitVibrations(log_line);
+  spider_rumble_trace_install(debug_log_enabled);
   /* Main image and static native queue are already SHA-verified.
    * One debug-only A/B switch retains the exact previous read path. */
   {

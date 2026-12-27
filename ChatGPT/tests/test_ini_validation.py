@@ -316,3 +316,9 @@ def test_retired_script_wait_cadence_trial_requires_migration(runner,tmp_path,va
     # Unknown keys are warnings; startup repair handles warnings as well as errors.
     assert result==(0,1,1),detail
     assert "Unknown key [Debug] ScriptWaitCadenceTrial" in detail
+
+
+@pytest.mark.parametrize("value,valid",[("0",True),("1",True),("2",False),("-1",False),("on",False)])
+def test_vibrations_feature_is_boolean(runner,tmp_path,value,valid):
+    result,_=validate(runner,tmp_path,f"[Features]\nVibrations={value}\n")
+    assert (result==(0,0,1)) if valid else (result[0]>=1 and result[2]==0)

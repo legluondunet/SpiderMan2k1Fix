@@ -9,6 +9,8 @@ int SpiderSDL3Universal_Enabled(void);
 /* True while the game-owned native joystick pointer is safely suspended,
  * so native reconnection cannot race against its temporary NULL slot. */
 int SpiderSDL3Universal_SuppressesNative(void);
+/* Exact active owner, same game thread; never the unclaimed DI guard. */
+uint32_t SpiderSDL3Universal_RumbleOwner(void);
 /* Display-only: authenticated active gamepad owner, not a passive pad. */
 int SpiderSDL3Universal_HintLabels(unsigned labels[4],uint16_t *vendor);
 /* Before UI/focus pause, releases held synthetic keys on any lost focus. */

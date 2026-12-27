@@ -11,6 +11,9 @@ int SpiderCfg_InstallModernKeyboardDefaults(void);
 /* Patch only the verified native audio INITIAL SETTINGS constants. */
 int SpiderCfg_InstallAudioDefaults(void (*logger)(const char *));
 void SpiderCfg_ValidateCurrentIni(void (*logger)(const char *));
+void SpiderCfg_InitVibrations(void (*logger)(const char *));
+int SpiderCfg_VibrationsEnabled(void);
+int SpiderCfg_SetVibrations(int enabled);
 unsigned SpiderCfg_Install(const char *ini_path,void (*logger)(const char *));
 void SpiderCfg_ObserveNativeMonitor(unsigned width,unsigned height);
 /* One-time game-thread reload after verifying a real virtual CRT read. */
