@@ -43,6 +43,7 @@ int SpiderSDL3Probe_FreshActivityClaim(uint32_t instance_id);
 /* Native vibration pilot: exact selected owner, finite leases, game thread. */
 void SpiderSDL3Probe_RumbleReset(void);
 void SpiderSDL3Probe_RumbleEvent(int start);
+int SpiderSDL3Probe_RumbleDamage(void);
 void SpiderSDL3Probe_RumbleOnFlip(uint32_t owner,int native_live);
 /* Display-only SDL face labels, in SOUTH/EAST/WEST/NORTH order. */
 int SpiderSDL3Probe_SelectedGuideLabels(unsigned labels[4],uint16_t *vid,

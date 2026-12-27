@@ -43,6 +43,30 @@ int main(void) {
   a=spider_rumble_policy_boundary(&s,2,1,250);
   spider_rumble_policy_sent(&s,a.send,250,1);
   assert(spider_rumble_policy_reset(&s)==2 && !s.owner && !s.wanted);
+  /* Actual accepted damage has a separate 180ms lifetime even if the
+   * native deadline is absent; the existing native path wins on overlap. */
+  spider_rumble_policy_boundary(&s,1,0,1000);
+  assert(!spider_rumble_policy_damage(&s,2,1001));
+  assert(spider_rumble_policy_damage(&s,1,1001));
+  a=spider_rumble_policy_boundary(&s,1,0,1002);
+  assert(a.send==1);
+  spider_rumble_policy_sent(&s,a.send,1002,1);
+  assert(!spider_rumble_policy_native_cancel(&s));
+  assert(s.damage_pending && s.output_owner==1);
+  a=spider_rumble_policy_boundary(&s,1,0,1181);
+  assert(a.stop==1 && !a.send && !s.damage_pending);
+  assert(spider_rumble_policy_damage(&s,1,1200));
+  spider_rumble_policy_request(&s,1);
+  assert(s.wanted && !s.damage_pending);
+  assert(!spider_rumble_policy_damage(&s,1,1210));
+  a=spider_rumble_policy_boundary(&s,1,1,1211);
+  spider_rumble_policy_sent(&s,a.send,1211,1);
+  assert(spider_rumble_policy_native_cancel(&s)==1);
+  assert(spider_rumble_policy_damage(&s,1,1250));
+  a=spider_rumble_policy_boundary(&s,1,0,1251);
+  spider_rumble_policy_sent(&s,a.send,1251,1);
+  a=spider_rumble_policy_boundary(&s,0,0,1252);
+  assert(a.stop==1 && !a.send && !s.damage_pending);
   assert(SPIDER_RUMBLE_RENEW_MS<SPIDER_RUMBLE_LEASE_MS);
   puts("SDL3 rumble policy: native expiry, refresh, ownership, focus reset, failed API OK");
   return 0;

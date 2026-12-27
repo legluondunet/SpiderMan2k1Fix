@@ -45,6 +45,9 @@ static const SpiderRumbleTraceCall spider_rumble_calls[]={
 #define SPIDER_RUMBLE_CALL_COUNT (sizeof(spider_rumble_calls)/sizeof(spider_rumble_calls[0]))
 static int spider_rumble_trace_active,spider_rumble_trace_requested;
 static int spider_rumble_bridge_active;
+static unsigned spider_rumble_request_generation;
+static int spider_rumble_damage_enabled;
+static unsigned spider_rumble_damage_lines;
 static LONG spider_rumble_trace_flip;
 static unsigned spider_rumble_trace_events,spider_rumble_trace_state_lines;
 static unsigned spider_rumble_trace_previous=UINT_MAX;
@@ -78,8 +81,10 @@ static unsigned __cdecl spider_rumble_request(unsigned a,unsigned b,unsigned c,u
   unsigned result=((unsigned (__cdecl *)(unsigned,unsigned,unsigned,unsigned))(uintptr_t)0x4794d0u)(a,b,c,d);
   /* Use the native player-zero event itself, rather than depending on
    * whether a legacy DirectInput controller/port passes the lower adapter. */
-  if(spider_rumble_bridge_active && (a&255u)==0u)
-    SpiderSDL3Probe_RumbleEvent(1);
+  if((a&255u)==0u) {
+    ++spider_rumble_request_generation;
+    if(spider_rumble_bridge_active)SpiderSDL3Probe_RumbleEvent(1);
+  }
   spider_rumble_trace_event("request",(DWORD)(uintptr_t)__builtin_return_address(0)-5u,
     a&255u,b&65535u,c&255u,d&255u,before,spider_rumble_trace_state());
   return result;
@@ -111,6 +116,84 @@ static unsigned __cdecl spider_rumble_native_stop(unsigned controller) {
     controller,0,0,0,before,spider_rumble_trace_state());
   return result;
 }
+/* Authenticated player vtable+0x0C -> damage receiver 0x4BD890.
+ * The native receiver applies damage to signed 16-bit health at +0xE2
+ * (or to the protective field at +0x5EC). Read before and after the
+ * original method; never write game health, shield, or timer state. */
+#define SPIDER_DAMAGE_SLOT 0x53c470u
+#define SPIDER_DAMAGE_TARGET 0x4bd890u
+#define SPIDER_DAMAGE_VTABLE 0x53c464u
+#define SPIDER_DAMAGE_PLAYER 0x6a9038u
+#if defined(__i386__)
+#define SPIDER_DAMAGE_THISCALL __attribute__((thiscall))
+#else
+#define SPIDER_DAMAGE_THISCALL
+#endif
+typedef int (SPIDER_DAMAGE_THISCALL *SpiderDamageReceiver)(void *,const void *);
+static int spider_damage_health(void *self,int *health) {
+  MEMORY_BASIC_INFORMATION mbi;
+  uintptr_t ptr=(uintptr_t)self,base;
+  int16_t value;
+  if(!self || *(void *const volatile *)(uintptr_t)SPIDER_DAMAGE_PLAYER!=self ||
+     ptr>UINTPTR_MAX-0xe4u ||
+     VirtualQuery(self,&mbi,sizeof(mbi))!=sizeof(mbi) ||
+     mbi.State!=MEM_COMMIT ||
+     (mbi.Protect&(PAGE_NOACCESS|PAGE_GUARD)))return 0;
+  base=(uintptr_t)mbi.BaseAddress;
+  if(ptr<base || ptr-base>=mbi.RegionSize ||
+     mbi.RegionSize-(ptr-base)<0xe4u ||
+     *(const volatile DWORD *)self!=SPIDER_DAMAGE_VTABLE)return 0;
+  memcpy(&value,(const BYTE *)self+0xe2u,sizeof(value));
+  *health=value;
+  return 1;
+}
+static int SPIDER_DAMAGE_THISCALL spider_damage_receiver(void *self,const void *message) {
+  int before=0,after=0,valid,accepted,fallback=0;
+  unsigned generation=spider_rumble_request_generation,native_requests;
+  valid=spider_damage_health(self,&before);
+  accepted=((SpiderDamageReceiver)(uintptr_t)SPIDER_DAMAGE_TARGET)(self,message);
+  if(!valid || !spider_damage_health(self,&after))return accepted;
+  native_requests=spider_rumble_request_generation-generation;
+  if(accepted && before>0 && after<before && !native_requests &&
+     spider_rumble_damage_enabled && (spider_rumble_trace_state()&1u))
+    fallback=SpiderSDL3Probe_RumbleDamage();
+  if(spider_rumble_damage_lines<96u && (before!=after || accepted)) {
+    char line[200];
+    ++spider_rumble_damage_lines;
+    snprintf(line,sizeof(line),
+      "RUMBLE-DAMAGE: flip=%ld ticks=%lu accepted=%d health=%d->%d native-requests=%u fallback=%d",
+      (long)spider_rumble_trace_flip,(unsigned long)spider_rumble_trace_ticks(),
+      accepted,before,after,native_requests,fallback);
+    log_line(line);
+  }
+  return accepted;
+}
+static void spider_rumble_damage_install(int bridge_requested) {
+  char opt[3]={0};
+  DWORD old,ignored;
+  int supplement=bridge_requested &&
+    GetEnvironmentVariableA("SPIDERMAN2K1FIX_RUMBLE_DAMAGE",opt,sizeof(opt))==1 &&
+    opt[0]=='1';
+  if(!supplement && !spider_rumble_trace_requested)return;
+  /* Known PE32 only. Guard both virtual method identity and the independent
+   * class destructor entry. No trampoline or modification of the method. */
+  if(sizeof(void*)!=4 ||
+     *(const volatile DWORD *)(uintptr_t)SPIDER_DAMAGE_SLOT!=SPIDER_DAMAGE_TARGET ||
+     *(const volatile DWORD *)(uintptr_t)SPIDER_DAMAGE_VTABLE!=0x4c9210u ||
+     !VirtualProtect((void *)(uintptr_t)SPIDER_DAMAGE_SLOT,4,PAGE_READWRITE,&old)) {
+    log_line("RUMBLE-DAMAGE: player damage vtable guard failed; unchanged");
+    return;
+  }
+  *(void *volatile *)(uintptr_t)SPIDER_DAMAGE_SLOT=(void *)&spider_damage_receiver;
+  if(!VirtualProtect((void *)(uintptr_t)SPIDER_DAMAGE_SLOT,4,old,&ignored))
+    log_line("RUMBLE-DAMAGE: warning restoring vtable protection");
+  spider_rumble_damage_enabled=supplement;
+  log_line(supplement?
+    "RUMBLE-DAMAGE: armed accepted health loss supplement, 180ms; native requests take priority":
+    "RUMBLE-DAMAGE: armed read-only health loss observer");
+}
+#undef SPIDER_DAMAGE_THISCALL
+
 static uintptr_t spider_rumble_trace_hook(SpiderRumbleTraceKind kind) {
   switch(kind) {
     case RUMBLE_REQUEST:return (uintptr_t)&spider_rumble_request;
@@ -168,6 +251,7 @@ static void spider_rumble_trace_install(int debug_enabled) {
                        5,old[writable],&ignored))
       log_line("RUMBLE-TRACE: warning restoring code-page protection");
   }
+  if(spider_rumble_trace_active)spider_rumble_damage_install(spider_rumble_bridge_active);
   if(spider_rumble_bridge_active)
     log_line("SDL3-RUMBLE: pilot armed; player-zero native requests/stops, 20% both motors, finite leases");
   log_line(spider_rumble_trace_active?
@@ -177,8 +261,9 @@ static void spider_rumble_trace_install(int debug_enabled) {
 static void spider_rumble_trace_on_flip(LONG flip) {
   unsigned state;
   char line[160];
-  if(!spider_rumble_trace_active || !spider_rumble_trace_requested)return;
+  if(!spider_rumble_trace_active)return;
   spider_rumble_trace_flip=flip;
+  if(!spider_rumble_trace_requested)return;
   state=spider_rumble_trace_state();
   if(state==spider_rumble_trace_previous)return;
   spider_rumble_trace_previous=state;
@@ -194,7 +279,7 @@ static void spider_rumble_bridge_on_flip(uint32_t owner) {
   if(!spider_rumble_bridge_active)return;
   deadline=*(const volatile DWORD *)(uintptr_t)0x6612b0u;
   now=spider_rumble_trace_ticks();
-  SpiderSDL3Probe_RumbleOnFlip(owner,deadline>1u && now<=deadline &&
-                              (spider_rumble_trace_state()&1u)!=0u);
+  if(!(spider_rumble_trace_state()&1u))owner=0;
+  SpiderSDL3Probe_RumbleOnFlip(owner,deadline>1u && now<=deadline);
 }
 #endif

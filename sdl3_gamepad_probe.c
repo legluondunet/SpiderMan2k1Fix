@@ -454,7 +454,12 @@ void SpiderSDL3Probe_RumbleEvent(int start) {
   if(start)
     spider_rumble_policy_request(&rumble_policy,generic_selected_id);
   else
-    rumble_stop_output(spider_rumble_policy_cancel(&rumble_policy));
+    rumble_stop_output(spider_rumble_policy_native_cancel(&rumble_policy));
+}
+int SpiderSDL3Probe_RumbleDamage(void) {
+  if(!sdl3_game_thread || sdl3_game_thread!=GetCurrentThreadId() ||
+     !rumble_handle(generic_selected_id))return 0;
+  return spider_rumble_policy_damage(&rumble_policy,generic_selected_id,GetTickCount());
 }
 void SpiderSDL3Probe_RumbleOnFlip(uint32_t owner,int native_live) {
   SpiderRumbleAction a;
