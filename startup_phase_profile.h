@@ -184,6 +184,9 @@ __attribute__((used,noinline)) static void __cdecl startup_profile_mark(unsigned
   }
   SetLastError(last);
 }
+#ifdef SPIDER_UNIFIED_FIX
+#include "startup_bink_profile.h"
+#endif
 static void startup_profile_begin(void) {
 #ifdef SPIDER_UNIFIED_FIX
   char opt[3]={0};
@@ -257,6 +260,7 @@ static void startup_profile_report(void) {
     startup_audio_set_called,(unsigned long)(uint32_t)startup_audio_set_hr,startup_audio_skipped,
     startup_audio_skipped?(startup_audio_guard==2?"retain-initial-unverified":"confirmed-redundant"):"native");
   log_line(line);
+  startup_bink_report();
 #endif
   log_line("STARTUP-PROFILE: COMPLETE (first decoded Bink frame submitted successfully; not display scanout)");
 }
@@ -487,6 +491,7 @@ static void startup_profile_install(void) {
     return;
   }
   startup_audio_install();
+  startup_bink_install();
   for(i=0;i<sizeof(startup_checkpoints)/sizeof(startup_checkpoints[0]);i++) {
     const StartupNativeCheckpoint *cp=&startup_checkpoints[i];
     BYTE *site=(BYTE*)cp->site, expected[6], replacement[6];
