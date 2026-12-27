@@ -1,10 +1,10 @@
 #ifndef SPIDER_NATIVE_RUMBLE_TRACE_H
 #define SPIDER_NATIVE_RUMBLE_TRACE_H
 /*
- * Diagnostic only. Observe the retail event dispatcher before the original
+ * Diagnostic and opt-in output bridge. Observe the retail event dispatcher before the original
  * DirectInput capability/ownership gates and the final native adapter after
- * those gates. Do not set native vibration flags, alter durations or motor
- * output, or introduce a second gamepad owner.
+ * those gates. Do not set native vibration flags, alter durations,
+ * or introduce a second gamepad owner.
  * The caller has already authenticated the retail executable SHA-256.
  */
 typedef enum { RUMBLE_REQUEST, RUMBLE_CANCEL, RUMBLE_NATIVE_START,
@@ -43,7 +43,8 @@ static const SpiderRumbleTraceCall spider_rumble_calls[]={
   {0x4796c8u,0x505990u,RUMBLE_NATIVE_STOP},
 };
 #define SPIDER_RUMBLE_CALL_COUNT (sizeof(spider_rumble_calls)/sizeof(spider_rumble_calls[0]))
-static int spider_rumble_trace_active;
+static int spider_rumble_trace_active,spider_rumble_trace_requested;
+static int spider_rumble_bridge_active;
 static LONG spider_rumble_trace_flip;
 static unsigned spider_rumble_trace_events,spider_rumble_trace_state_lines;
 static unsigned spider_rumble_trace_previous=UINT_MAX;
@@ -62,7 +63,7 @@ static DWORD spider_rumble_trace_ticks(void) {
 static void spider_rumble_trace_event(const char *event,DWORD site,
     unsigned a,unsigned b,unsigned c,unsigned d,unsigned before,unsigned after) {
   char line[256];
-  if(spider_rumble_trace_events>=160u)return;
+  if(!spider_rumble_trace_requested || spider_rumble_trace_events>=160u)return;
   ++spider_rumble_trace_events;
   snprintf(line,sizeof(line),
     "RUMBLE-TRACE: %s site=%08lX flip=%ld ticks=%lu args=%u,%u,%u,%u state=0x%X->0x%X",
@@ -75,6 +76,10 @@ static void spider_rumble_trace_event(const char *event,DWORD site,
 static unsigned __cdecl spider_rumble_request(unsigned a,unsigned b,unsigned c,unsigned d) {
   unsigned before=spider_rumble_trace_state();
   unsigned result=((unsigned (__cdecl *)(unsigned,unsigned,unsigned,unsigned))(uintptr_t)0x4794d0u)(a,b,c,d);
+  /* Use the native player-zero event itself, rather than depending on
+   * whether a legacy DirectInput controller/port passes the lower adapter. */
+  if(spider_rumble_bridge_active && (a&255u)==0u)
+    SpiderSDL3Probe_RumbleEvent(1);
   spider_rumble_trace_event("request",(DWORD)(uintptr_t)__builtin_return_address(0)-5u,
     a&255u,b&65535u,c&255u,d&255u,before,spider_rumble_trace_state());
   return result;
@@ -82,6 +87,8 @@ static unsigned __cdecl spider_rumble_request(unsigned a,unsigned b,unsigned c,u
 static DWORD __cdecl spider_rumble_cancel(unsigned a) {
   unsigned before=spider_rumble_trace_state();
   DWORD result=((DWORD (__cdecl *)(unsigned))(uintptr_t)0x479520u)(a);
+  if(spider_rumble_bridge_active && (a&255u)==0u)
+    SpiderSDL3Probe_RumbleEvent(0);
   spider_rumble_trace_event("cancel",(DWORD)(uintptr_t)__builtin_return_address(0)-5u,
     a&255u,0,0,0,before,spider_rumble_trace_state());
   return result;
@@ -98,6 +105,8 @@ static unsigned __cdecl spider_rumble_native_start(unsigned controller,const BYT
 static unsigned __cdecl spider_rumble_native_stop(unsigned controller) {
   unsigned before=spider_rumble_trace_state();
   unsigned result=((unsigned (__cdecl *)(unsigned))(uintptr_t)0x505990u)(controller);
+  if(spider_rumble_bridge_active && (controller==1u || controller==2u))
+    SpiderSDL3Probe_RumbleEvent(0);
   spider_rumble_trace_event("native-stop",(DWORD)(uintptr_t)__builtin_return_address(0)-5u,
     controller,0,0,0,before,spider_rumble_trace_state());
   return result;
@@ -122,9 +131,14 @@ static void spider_rumble_trace_install(int debug_enabled) {
   char opt[3]={0};
   DWORD old[SPIDER_RUMBLE_CALL_COUNT],ignored;
   unsigned i,writable=0;
-  if(!debug_enabled ||
-     GetEnvironmentVariableA("SPIDERMAN2K1FIX_RUMBLE_TRACE",opt,sizeof(opt))!=1 ||
-     opt[0]!='1')return;
+  int bridge_requested;
+  spider_rumble_trace_requested=debug_enabled &&
+     GetEnvironmentVariableA("SPIDERMAN2K1FIX_RUMBLE_TRACE",opt,sizeof(opt))==1 &&
+     opt[0]=='1';
+  opt[0]=0;
+  bridge_requested=GetEnvironmentVariableA("SPIDERMAN2K1FIX_RUMBLE_BRIDGE",opt,sizeof(opt))==1 &&
+     opt[0]=='1';
+  if(!spider_rumble_trace_requested && !bridge_requested)return;
   if((uintptr_t)GetModuleHandleA(NULL)!=0x400000u)return;
   for(i=0;i<SPIDER_RUMBLE_CALL_COUNT;i++){
     const SpiderRumbleTraceCall *c=&spider_rumble_calls[i];
@@ -146,6 +160,7 @@ static void spider_rumble_trace_install(int debug_enabled) {
       FlushInstructionCache(GetCurrentProcess(),(void *)(uintptr_t)c->site,5);
     }
     spider_rumble_trace_active=1;
+    spider_rumble_bridge_active=bridge_requested;
   }
   while(writable) {
     --writable;
@@ -153,14 +168,16 @@ static void spider_rumble_trace_install(int debug_enabled) {
                        5,old[writable],&ignored))
       log_line("RUMBLE-TRACE: warning restoring code-page protection");
   }
+  if(spider_rumble_bridge_active)
+    log_line("SDL3-RUMBLE: pilot armed; player-zero native requests/stops, 20% both motors, finite leases");
   log_line(spider_rumble_trace_active?
-    "RUMBLE-TRACE: armed 18 requests, 8 cancels, 1 native start, 3 native stops; observation only; state bits: 1=event-gate 2=DI-FF-capable 4=DI-device 8=DI-effect":
+    "RUMBLE-TRACE: armed 18 requests, 8 cancels, 1 native start, 3 native stops; original calls retained; state bits: 1=event-gate 2=DI-FF-capable 4=DI-device 8=DI-effect":
     "RUMBLE-TRACE: writable preflight failed; no changes");
 }
 static void spider_rumble_trace_on_flip(LONG flip) {
   unsigned state;
   char line[160];
-  if(!spider_rumble_trace_active)return;
+  if(!spider_rumble_trace_active || !spider_rumble_trace_requested)return;
   spider_rumble_trace_flip=flip;
   state=spider_rumble_trace_state();
   if(state==spider_rumble_trace_previous)return;
@@ -169,5 +186,15 @@ static void spider_rumble_trace_on_flip(LONG flip) {
   snprintf(line,sizeof(line),"RUMBLE-TRACE: state flip=%ld ticks=%lu flags=0x%X",
      (long)flip,(unsigned long)spider_rumble_trace_ticks(),state);
   log_line(line);
+}
+/* Player-zero deadline is read, never rewritten. The native stop routine
+ * expires on now>deadline; finite SDL leases bound stalls/focus transitions. */
+static void spider_rumble_bridge_on_flip(uint32_t owner) {
+  DWORD deadline,now;
+  if(!spider_rumble_bridge_active)return;
+  deadline=*(const volatile DWORD *)(uintptr_t)0x6612b0u;
+  now=spider_rumble_trace_ticks();
+  SpiderSDL3Probe_RumbleOnFlip(owner,deadline>1u && now<=deadline &&
+                              (spider_rumble_trace_state()&1u)!=0u);
 }
 #endif

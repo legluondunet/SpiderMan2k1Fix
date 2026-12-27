@@ -5708,6 +5708,8 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
       native_pause_source_visible_near_flip(count) ||
       InterlockedCompareExchange(&pause_latched,0,0)==1 ||
       InterlockedCompareExchange(&pause_in_progress,0,0)==1));
+  spider_rumble_bridge_on_flip(pacing_gameplay(count)?
+    SpiderSDL3Universal_RumbleOwner():0u);
   /* Passive, bounded post-hotplug heartbeat: menu -> 3D -> menu. */
   SpiderNativeReconnect_ObserveMode(count,
     InterlockedCompareExchange(&menu_upscale_active,0,0)==1,
