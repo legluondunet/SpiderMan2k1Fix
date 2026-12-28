@@ -300,3 +300,30 @@ a native receiver or a failed projection as native fallback, not
 permission to create another shadow. No gameplay or timing code is
 touched. As with other render replacements, validate the actual
 cinematic in game; no appearance change to pickup masks in this phase.
+
+## Phase 9 — a directional silhouette for floating pickups
+
+Build 540: user validated Black Cat; all 20 sampled appearances resolve
+a single native receiver with 18/18 decoded parts. Keep the character
+projection, receiver ownership and 30/60 Hz clock logic unchanged.
+
+Only the already authenticated pickup class 53bc5c uses light rays
+tilted 25 degrees from game-down (+Y), with equal world X/Z components,
+on near-horizontal native receiver planes. An upright pickup therefore
+has a visible silhouette instead of a thin top-down strip. The ray is
+independent of camera and receiver winding; walls and steep slopes
+retain orthogonal projection. Fit expansion remains bounded at four
+times the native receiver size. An invalid result retains the native
+shadow and no second mask or quad is created.
+
+For pickups only, use a five-texel triangular feather and peak alpha 80
+(instead of four texels and 96 for characters), with an 8% margin.
+This uses a single 128x128 coverage mask and the existing separable
+rolling filter, upload/cache and per-frame actor/pickup/work caps.
+Cache identity includes the pickup style. SHADOW-PICKUP-STYLE counts
+successful regenerated oblique and orthogonal masks and projection
+fallbacks independently, not presentations. Native shadow opacity
+modulation still applies. These are experimental artistic defaults:
+verify the question mark, web and health pickups in game, including
+rotation and disappearance on collection, and compare the frame rate
+on the same route. No claimed FPS improvement from this change.

@@ -9,7 +9,7 @@ typedef struct {
   LONG flip;
   unsigned draws,cache_valid,alpha_valid;
   uintptr_t cached_owner,cached_quad;
-  unsigned nv,nt;
+  unsigned nv,nt,cached_pickup;
   int32_t corners[4][3];
   SAReceiverFit fit;
   SA3 vertices[SA_VERT_CAP];
@@ -23,6 +23,7 @@ static unsigned shadow_visual_used,shadow_visual_pickups,shadow_visual_work,shad
 static unsigned shadow_visual_frames,shadow_visual_prepared,shadow_visual_draws;
 static unsigned shadow_visual_refused,shadow_visual_failed,shadow_visual_unused,shadow_visual_budget,shadow_visual_pickup_budget;
 static unsigned shadow_visual_cache_hits,shadow_visual_upload_hits,shadow_visual_uploads;
+static unsigned shadow_visual_pickup_oblique,shadow_visual_pickup_ortho,shadow_visual_pickup_fallback;
 static unsigned shadow_visual_reason[5]; /* no owner, incomplete, packed/decoder, fit, alias */
 static uint64_t shadow_visual_stage_ticks[3]; /* project, feather, upload; sampled */
 static unsigned shadow_visual_stage_n[3];
@@ -61,6 +62,8 @@ static void shadow_visual_finish_frame(LONG next_flip){
       (long)(next_flip-1),shadow_visual_cache_hits,shadow_visual_upload_hits,shadow_visual_uploads,
       shadow_visual_reason[0],shadow_visual_reason[1],shadow_visual_reason[2],shadow_visual_reason[3],shadow_visual_reason[4],
       shadow_mesh_capture_us(),shadow_visual_us(0),shadow_visual_us(1),shadow_visual_us(2),shadow_mesh_capture_samples,shadow_visual_stage_n[0],shadow_visual_stage_n[1],shadow_visual_stage_n[2]);log_line(line);
+    snprintf(line,sizeof(line),"SHADOW-PICKUP-STYLE: flip=%ld oblique25=%u orthogonal=%u native-fallback=%u",
+      (long)(next_flip-1),shadow_visual_pickup_oblique,shadow_visual_pickup_ortho,shadow_visual_pickup_fallback);log_line(line);
   }
 }
 static void shadow_visual_reset_pool(IDirectDrawSurface7 *source){
@@ -169,16 +172,16 @@ static SAVisualSlot *shadow_visual_slot(uintptr_t quad,LONG flip){
   return old;
 }
 static int shadow_visual_same(const SAVisualSlot *s,uintptr_t quad,uintptr_t owner,
-    const SAGeometry *g,const int32_t corners[4][3]){
-  return s->cache_valid && s->alpha_valid && s->texture && s->cached_quad==quad && s->cached_owner==owner &&
+    const SAGeometry *g,const int32_t corners[4][3],unsigned pickup){
+  return s->cached_pickup==pickup && s->cache_valid && s->alpha_valid && s->texture && s->cached_quad==quad && s->cached_owner==owner &&
     s->nv==g->nv && s->nt==g->nt && !memcmp(s->corners,corners,sizeof(s->corners)) &&
     !memcmp(s->vertices,g->vertices,g->nv*sizeof(g->vertices[0])) &&
     !memcmp(s->triangles,g->triangles,g->nt*sizeof(g->triangles[0])) &&
     IDirectDrawSurface7_IsLost(s->texture)==DD_OK;
 }
 static void shadow_visual_remember(SAVisualSlot *s,uintptr_t quad,uintptr_t owner,
-    const SAGeometry *g,const int32_t corners[4][3],const SAReceiverFit *fit){
-  s->cache_valid=1;s->cached_quad=quad;s->cached_owner=owner;s->nv=g->nv;s->nt=g->nt;s->fit=*fit;
+    const SAGeometry *g,const int32_t corners[4][3],const SAReceiverFit *fit,unsigned pickup){
+  s->cached_pickup=pickup;s->cache_valid=1;s->cached_quad=quad;s->cached_owner=owner;s->nv=g->nv;s->nt=g->nt;s->fit=*fit;
   memcpy(s->corners,corners,sizeof(s->corners));
   memcpy(s->vertices,g->vertices,g->nv*sizeof(g->vertices[0]));
   memcpy(s->triangles,g->triangles,g->nt*sizeof(g->triangles[0]));
@@ -228,17 +231,19 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
   if(!slot){++shadow_visual_budget;return original;}
   const SAGeometry *geometry=&shadow_projection_mesh[index];
   uintptr_t owner=shadow_mesh_actors[index].owner;
-  if(shadow_visual_same(slot,original,owner,geometry,corners)){
+  if(shadow_visual_same(slot,original,owner,geometry,corners,pickup)){
     fit=slot->fit;++shadow_visual_cache_hits;
   }else{
     uint64_t t=shadow_visual_clock(flip);
-    int ok=sa_project_expanded(geometry,corners,shadow_projection_mask,&p,&fit);
+    int ok=pickup?sa_project_pickup(geometry,corners,shadow_projection_mask,&p,&fit):
+      sa_project_expanded(geometry,corners,shadow_projection_mask,&p,&fit);
     shadow_visual_time(0,t,flip);
     shadow_visual_work+=p.work;
-    if(!ok){++shadow_visual_reason[3];++shadow_visual_refused;return original;}
+    if(!ok){shadow_visual_pickup_fallback+=pickup;++shadow_visual_reason[3];++shadow_visual_refused;return original;}
     if(shadow_visual_work>SA_VISUAL_FRAME_WORK){++shadow_visual_budget;return original;}
     t=shadow_visual_clock(flip);
-    sa_feather(shadow_projection_mask,shadow_projection_alpha);
+    if(pickup)sa_feather_pickup(shadow_projection_mask,shadow_projection_alpha);
+    else sa_feather(shadow_projection_mask,shadow_projection_alpha);
     shadow_visual_time(1,t,flip);
     t=shadow_visual_clock(flip);
     ok=shadow_visual_upload(slot,source,shadow_projection_alpha);
@@ -247,7 +252,8 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
       slot->cache_valid=0;++shadow_visual_failed;shadow_visual_disabled=1;
       log_line("SHADOW-VISUAL: mask upload failed; no further expanded quads");return original;
     }
-    shadow_visual_remember(slot,original,owner,geometry,corners,&fit);
+    if(pickup){if(p.oblique)++shadow_visual_pickup_oblique;else ++shadow_visual_pickup_ortho;}
+    shadow_visual_remember(slot,original,owner,geometry,corners,&fit,pickup);
   }
   slot->quad=original;slot->flip=flip;slot->draws=0;
   ++shadow_visual_used;shadow_visual_pickups+=pickup;++shadow_visual_prepared;

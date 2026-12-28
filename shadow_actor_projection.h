@@ -16,7 +16,7 @@ typedef struct {
   unsigned nv,nt,ne,parts,failed,refs,flags_refused,face_refused,degenerate,disabled;
 } SAGeometry;
 typedef struct {
-  unsigned triangles,clipped,degenerate,covered,border,work,budget;
+  unsigned triangles,clipped,degenerate,covered,border,work,budget,oblique;
   float umin,vmin,umax,vmax,plane_error;
 } SAProjection;
 typedef struct {float u0,v0,u1,v1;int32_t corners[4][3];} SAReceiverFit;
@@ -169,8 +169,9 @@ static inline int sa_raster_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remain
  * Gram system (no axis-alignment assumption), projecting orthogonally
  * onto the exact receiver plane. Retain the native quad, report clipping. */
 static inline int sa_project_internal(const SAGeometry *g,const int32_t corners[4][3],
-    uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o,SAReceiverFit *fit){
-  SA3 c[4],u,v,d;
+    uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o,SAReceiverFit *fit,unsigned pickup){
+  SA3 c[4],u,v,d,normal={0.f,0.f,0.f};
+  float light_u=0.f,light_v=0.f;
   SA2 uv[SA_VERT_CAP];
   float uu,uv0,vv,den;
   unsigned remaining=SA_MASK_WORK_CAP;
@@ -183,9 +184,26 @@ static inline int sa_project_internal(const SAGeometry *g,const int32_t corners[
   o->plane_error=sqrtf(sa_dot(d,d));
   if(uu<1.f||vv<1.f||den<uu*vv*.01f||!isfinite(den)||
      o->plane_error>sa_max(2.f,.03f*sqrtf(sa_max(uu,vv))))return 0;
+  /* Only floating pickups use a world-space light tilted 25 degrees
+   * from game-down (+Y), with equal X/Z components. Restrict the ray
+   * projection to near-horizontal receivers, independent of winding.
+   * Walls and steep slopes retain the orthogonal projection. */
+  if(pickup){
+    const SA3 light={.32973f,1.f,.32973f};
+    normal=(SA3){u.y*v.z-u.z*v.y,u.z*v.x-u.x*v.z,u.x*v.y-u.y*v.x};
+    float nn=sa_dot(normal,normal),nl=sa_dot(normal,light);
+    if(isfinite(nn)&&isfinite(nl)&&nn>0.f&&normal.y*normal.y>=.7225f*nn&&nl*nl>.25f*nn){
+      light_u=sa_dot(light,u)/nl;light_v=sa_dot(light,v)/nl;
+      o->oblique=1;
+    }
+  }
   for(unsigned i=0;i<g->nv;++i){
     float du,dv;
     d=sa_sub(g->vertices[i],c[0]);du=sa_dot(d,u);dv=sa_dot(d,v);
+    if(o->oblique){
+      float depth=sa_dot(d,normal);
+      du-=depth*light_u;dv-=depth*light_v;
+    }
     uv[i]=(SA2){(du*vv-dv*uv0)/den,(dv*uu-du*uv0)/den};
     if(!isfinite(uv[i].u)||!isfinite(uv[i].v)||fabsf(uv[i].u)>1000.f||fabsf(uv[i].v)>1000.f)return 0;
   }
@@ -204,7 +222,8 @@ static inline int sa_project_internal(const SAGeometry *g,const int32_t corners[
   if(fit){
     float u0=sa_min(0.f,o->umin),u1=sa_max(1.f,o->umax);
     float v0=sa_min(0.f,o->vmin),v1=sa_max(1.f,o->vmax);
-    float upad=(u1-u0)*.06f,vpad=(v1-v0)*.06f;
+    float pad=pickup?.08f:.06f;
+    float upad=(u1-u0)*pad,vpad=(v1-v0)*pad;
     u0-=upad;u1+=upad;v0-=vpad;v1+=vpad;
     if(u1-u0>4.f||v1-v0>4.f)return 0;
     fit->u0=u0;fit->v0=v0;fit->u1=u1;fit->v1=v1;
@@ -240,40 +259,51 @@ static inline int sa_project_internal(const SAGeometry *g,const int32_t corners[
 }
 static inline int sa_project(const SAGeometry *g,const int32_t corners[4][3],
     uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o){
-  return sa_project_internal(g,corners,mask,o,NULL);
+  return sa_project_internal(g,corners,mask,o,NULL,0);
 }
 static inline int sa_project_expanded(const SAGeometry *g,const int32_t corners[4][3],
     uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o,SAReceiverFit *fit){
-  return fit && sa_project_internal(g,corners,mask,o,fit) && !o->clipped && !o->border;
+  return fit && sa_project_internal(g,corners,mask,o,fit,0) && !o->clipped && !o->border;
+}
+static inline int sa_project_pickup(const SAGeometry *g,const int32_t corners[4][3],
+    uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o,SAReceiverFit *fit){
+  return fit && sa_project_internal(g,corners,mask,o,fit,1) && !o->clipped && !o->border;
 }
 /* Same opacity and four-texel triangular feather as the maintained
  * 2002 fix. Separable, coverage union first; no opacity accumulation. */
 /* A triangular nine-tap filter can be evaluated via rolling sums, exactly
  * (integer arithmetic, same zero padding and rounding as phase D). */
-static inline void sa_feather(const uint8_t *mask,uint8_t *alpha){
+static inline void sa_feather_style(const uint8_t *mask,uint8_t *alpha,int radius,int peak){
+  const int w=radius+1,den=w*w*w*w;
   unsigned short temp[SA_MASK_SIZE*SA_MASK_SIZE];
   for(int y=0;y<SA_MASK_SIZE;++y){
     const uint8_t *row=mask+y*SA_MASK_SIZE;
-    int left=row[0]!=0,right=0,sum=5*left;
-    for(int k=1;k<=5;++k){int v=row[k]!=0;right+=v;sum+=(5-k)*v;}
+    int left=row[0]!=0,right=0,sum=w*left;
+    for(int k=1;k<=w;++k){int v=row[k]!=0;right+=v;sum+=(w-k)*v;}
     for(int x=0;x<SA_MASK_SIZE;++x){
       temp[y*SA_MASK_SIZE+x]=(unsigned short)sum;
       sum+=right-left;
       int next=x+1<SA_MASK_SIZE && row[x+1]!=0;
-      left+=next-(x>=4 && row[x-4]!=0);
-      right+=(x+6<SA_MASK_SIZE && row[x+6]!=0)-next;
+      left+=next-(x>=radius && row[x-radius]!=0);
+      right+=(x+w+1<SA_MASK_SIZE && row[x+w+1]!=0)-next;
     }
   }
   for(int x=0;x<SA_MASK_SIZE;++x){
-    int left=temp[x],right=0,sum=5*left;
-    for(int k=1;k<=5;++k){int v=temp[k*SA_MASK_SIZE+x];right+=v;sum+=(5-k)*v;}
+    int left=temp[x],right=0,sum=w*left;
+    for(int k=1;k<=w;++k){int v=temp[k*SA_MASK_SIZE+x];right+=v;sum+=(w-k)*v;}
     for(int y=0;y<SA_MASK_SIZE;++y){
-      alpha[y*SA_MASK_SIZE+x]=(uint8_t)((96*sum+312)/625);
+      alpha[y*SA_MASK_SIZE+x]=(uint8_t)((peak*sum+den/2)/den);
       sum+=right-left;
       int next=y+1<SA_MASK_SIZE?temp[(y+1)*SA_MASK_SIZE+x]:0;
-      left+=next-(y>=4?temp[(y-4)*SA_MASK_SIZE+x]:0);
-      right+=(y+6<SA_MASK_SIZE?temp[(y+6)*SA_MASK_SIZE+x]:0)-next;
+      left+=next-(y>=radius?temp[(y-radius)*SA_MASK_SIZE+x]:0);
+      right+=(y+w+1<SA_MASK_SIZE?temp[(y+w+1)*SA_MASK_SIZE+x]:0)-next;
     }
   }
+}
+static inline void sa_feather(const uint8_t *mask,uint8_t *alpha){
+  sa_feather_style(mask,alpha,4,96);
+}
+static inline void sa_feather_pickup(const uint8_t *mask,uint8_t *alpha){
+  sa_feather_style(mask,alpha,5,80);
 }
 #endif

@@ -7,19 +7,20 @@ static void vertex(unsigned char *p,float x,float y,float z,uint32_t flags){
 static void face(unsigned char *p,uint16_t a,uint16_t b,uint16_t c,uint16_t d){
   uint16_t q[4]={a,b,c,d};memcpy(p+12,q,8);
 }
-static void reference_feather(const uint8_t *mask,uint8_t *alpha){
+static void reference_feather(const uint8_t *mask,uint8_t *alpha,int radius,unsigned peak){
+  const unsigned w=radius+1,den=w*w*w*w;
   unsigned short tmp[SA_MASK_SIZE*SA_MASK_SIZE];
   for(int y=0;y<SA_MASK_SIZE;++y)for(int x=0;x<SA_MASK_SIZE;++x){
     unsigned sum=0;
-    for(int k=-4;k<=4;++k)if(x+k>=0&&x+k<SA_MASK_SIZE)
-      sum+=(unsigned)(5-(k<0?-k:k))*(mask[y*SA_MASK_SIZE+x+k]!=0);
+    for(int k=-radius;k<=radius;++k)if(x+k>=0&&x+k<SA_MASK_SIZE)
+      sum+=(unsigned)(w-(k<0?-k:k))*(mask[y*SA_MASK_SIZE+x+k]!=0);
     tmp[y*SA_MASK_SIZE+x]=(unsigned short)sum;
   }
   for(int y=0;y<SA_MASK_SIZE;++y)for(int x=0;x<SA_MASK_SIZE;++x){
     unsigned sum=0;
-    for(int k=-4;k<=4;++k)if(y+k>=0&&y+k<SA_MASK_SIZE)
-      sum+=(unsigned)(5-(k<0?-k:k))*tmp[(y+k)*SA_MASK_SIZE+x];
-    alpha[y*SA_MASK_SIZE+x]=(uint8_t)((96u*sum+312u)/625u);
+    for(int k=-radius;k<=radius;++k)if(y+k>=0&&y+k<SA_MASK_SIZE)
+      sum+=(unsigned)(w-(k<0?-k:k))*tmp[(y+k)*SA_MASK_SIZE+x];
+    alpha[y*SA_MASK_SIZE+x]=(uint8_t)((peak*sum+den/2u)/den);
   }
 }
 static void check_feather(void){
@@ -30,7 +31,8 @@ static void check_feather(void){
       rng=rng*1664525u+1013904223u;
       mask[i]=(uint8_t)(test==0?0:test==1?255:(rng>>24)>test*16u?255:0);
     }
-    reference_feather(mask,a);sa_feather(mask,b);assert(!memcmp(a,b,sizeof(a)));
+    reference_feather(mask,a,4,96);sa_feather(mask,b);assert(!memcmp(a,b,sizeof(a)));
+    reference_feather(mask,a,5,80);sa_feather_pickup(mask,b);assert(!memcmp(a,b,sizeof(a)));
   }
 }
 static void reference_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c){
@@ -60,8 +62,41 @@ static void check_raster(void){
     assert(!memcmp(a,b,sizeof(a)));
   }
 }
+static void check_pickup(void){
+  static SAGeometry g;
+  uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],alpha[sizeof(mask)];
+  SAProjection p;
+  SAReceiverFit fit;
+  const int32_t floor[4][3]={{0,0,0},{100*4096,0,0},{0,0,100*4096},{100*4096,0,100*4096}};
+  const int32_t reversed[4][3]={{0,0,100*4096},{0,0,0},{100*4096,0,100*4096},{100*4096,0,0}};
+  const int32_t wall[4][3]={{0,-100*4096,0},{100*4096,-100*4096,0},{0,0,0},{100*4096,0,0}};
+  /* A floating, upright mesh has no area in a vertical projection. */
+  g.nv=4;g.nt=2;
+  g.vertices[0]=(SA3){30,-60,40};g.vertices[1]=(SA3){50,-60,40};
+  g.vertices[2]=(SA3){30,-20,40};g.vertices[3]=(SA3){50,-20,40};
+  g.triangles[0]=(SATri){0,1,2};g.triangles[1]=(SATri){2,1,3};
+  assert(!sa_project_expanded(&g,floor,mask,&p,&fit));
+  assert(sa_project_pickup(&g,floor,mask,&p,&fit)&&p.oblique&&p.covered>0&&!p.border);
+  assert(fabsf(p.umin-(30+20*.32973f)/100)<1e-5f);
+  assert(fabsf(p.umax-(50+60*.32973f)/100)<1e-5f);
+  assert(fabsf(p.vmin-(40+20*.32973f)/100)<1e-5f);
+  assert(fabsf(p.vmax-(40+60*.32973f)/100)<1e-5f);
+  sa_feather_pickup(mask,alpha);
+  unsigned max=0;for(unsigned i=0;i<sizeof(alpha);++i)if(alpha[i]>max)max=alpha[i];
+  assert(max==80u && alpha[0]==0u);
+  /* Changing receiver orientation/winding changes UV, not the world light. */
+  float min_u=p.umin,max_u=p.umax,min_v=p.vmin,max_v=p.vmax;
+  assert(sa_project_pickup(&g,reversed,mask,&p,&fit)&&p.oblique);
+  assert(fabsf(p.umin-(1-max_v))<1e-5f&&fabsf(p.umax-(1-min_v))<1e-5f);
+  assert(fabsf(p.vmin-min_u)<1e-5f&&fabsf(p.vmax-max_u)<1e-5f);
+  assert(sa_project_pickup(&g,wall,mask,&p,&fit)&&!p.oblique);
+  assert(fabsf(p.umin-.3f)<1e-5f&&fabsf(p.umax-.5f)<1e-5f);
+  /* No extrapolation beyond the bounded receiver fit. */
+  g.vertices[0].y=-1600.f;
+  assert(!sa_project_pickup(&g,floor,mask,&p,&fit));
+}
 int main(void){
-  check_feather();check_raster();
+  check_feather();check_raster();check_pickup();
   static SAGeometry g;
   uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],alpha[SA_MASK_SIZE*SA_MASK_SIZE];
   SAProjection p;
