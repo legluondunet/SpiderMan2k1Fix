@@ -62,5 +62,9 @@ int main(void){
   assert(shadow_mesh_count==1 && shadow_mesh_actors[0].owner==owner);
   assert(shadow_mesh_actors[0].direct==1 && shadow_mesh_actors[0].expected==1);
   assert(shadow_mesh_actors[0].receivers[0]==0x17000 && shadow_mesh_actors[0].valid_stream==1);
+  flip_count=182;put(owner,0x53bc5c);put(owner+0x38,8);
+  shadow_actor_mesh_observe(s);
+  assert(shadow_mesh_count==1 && shadow_mesh_actors[0].vtable==0x53bc5c && shadow_mesh_actors[0].type==8);
+  assert(shadow_mesh_actors[0].receivers[0]==0x17000 && shadow_mesh_actors[0].valid_stream==1);
   puts("shadow actor mesh dispatch: OK");
 }

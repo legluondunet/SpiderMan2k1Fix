@@ -4,7 +4,7 @@
 enum { SHADOW_MESH_ACTORS=32, SHADOW_MESH_MAX_VERTS=1024 };
 typedef struct {
   uint32_t owner,resource,vtable,receivers[2];
-  unsigned direct,expected,excluded;
+  unsigned direct,expected,excluded,type;
   uint64_t parts;
   unsigned calls,path[2],vertices,faces,plain,derived,reference,refused,duplicate;
   unsigned finite_matrix,valid_stream;
@@ -58,12 +58,20 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
     if(shadow_projection_mode==2u){
       if(vtable==0x53c464u){
         if(!shadow_trace_read(owner+0xac0u,receivers,sizeof(receivers)))return;
-      }else if(vtable!=0x53bc5cu && (body[0x46]&8u))receivers[0]=spider_shadow_u32(body+0xcc);
-      if(!receivers[0]&&!receivers[1]){shadow_mesh_skip(owner);return;}
+      }else if(body[0x46]&8u)receivers[0]=spider_shadow_u32(body+0xcc);
+      if(!receivers[0]&&!receivers[1]){
+        if(vtable==0x53b448u && flip%120==119){
+          char line[180];
+          snprintf(line,sizeof(line),"SHADOW-BLACKCAT: no native receiver flip=%ld owner=%08lX flags=%02X resource=%u",(long)flip,(unsigned long)owner,body[0x46],body[0x1f]);
+          log_line(line);
+        }
+        shadow_mesh_skip(owner);return;
+      }
     }
     if(i==SHADOW_MESH_ACTORS){++shadow_mesh_overflow;return;}
     a=&shadow_mesh_actors[shadow_mesh_count++];a->owner=owner;a->resource=body[0x1f];
     a->direct=direct;a->vtable=vtable;
+    if(shadow_projection_mode==2u)a->type=(unsigned)body[0x38]|((unsigned)body[0x39]<<8);
     if(shadow_projection_mode==2u){
       memcpy(a->receivers,receivers,sizeof(receivers));
       a->expected=direct?1u:spider_shadow_parts(shadow_mesh_read,a->resource);
@@ -187,7 +195,9 @@ static int shadow_mesh_install_direct(void){
   static const BYTE matrix[]={0xdb,0x46,0x08,0x39,0x1d,0x98,0x0f,0x66,0x00};
   const uintptr_t first=0x474724u,second=0x474737u;
   DWORD old,ignored;uint32_t rel;int ok;
-  if(!shadow_trace_signature(0x474718u,ctx,sizeof(ctx)) ||
+  /* The signature helper deliberately accepts at most 32 bytes. */
+  if(!shadow_trace_signature(0x474718u,ctx,19u) ||
+     !shadow_trace_signature(0x47472bu,ctx+19u,sizeof(ctx)-19u) ||
      !shadow_trace_signature(0x473d9eu,branch,sizeof(branch)) ||
      !shadow_trace_signature(0x4746a9u,matrix,sizeof(matrix)))return 0;
   if(!VirtualProtect((void*)first,second+5u-first,PAGE_EXECUTE_READWRITE,&old))return 0;
@@ -202,6 +212,7 @@ static int shadow_mesh_install_direct(void){
   return ok;
 }
 
+#include "shadow_actor_blackcat.inc"
 #endif
 static void shadow_mesh_arm(void){
   char mode[8];
@@ -236,6 +247,9 @@ static void shadow_mesh_arm(void){
   if(shadow_projection_mode==2u){
     log_line("SHADOW-VISUAL: opt-in continuous runtime silhouettes; native receiver copies only");
     log_line(shadow_mesh_direct_installed?"SHADOW-MESH: additional unsplit body dispatch armed":"SHADOW-MESH: unsplit body dispatch refused; original path preserved");
+#if defined(__i386__)
+    if(shadow_hd_enabled)log_line(shadow_blackcat_install()?"SHADOW-BLACKCAT: native receiver assistance armed":"SHADOW-BLACKCAT: receiver assistance refused; native path unchanged");
+#endif
   }
 }
 static void shadow_mesh_report(LONG flip,const SpiderShadowInventory *r){
@@ -255,8 +269,8 @@ static void shadow_mesh_report(LONG flip,const SpiderShadowInventory *r){
   if(shadow_projection_mode==2u)for(i=0;i<shadow_mesh_count;++i){
     const ShadowMeshActor *a=&shadow_mesh_actors[i];
     const SAGeometry *g=&shadow_projection_mesh[i];
-    snprintf(line,sizeof(line),"SHADOW-MESH-CASTER: flip=%ld owner=%08lX class=%08lX resource=%u receivers=%08lX/%08lX direct=%u expected=%u valid=%u paths=%u/%u refused=%u decoded=%u failed=%u flags=%u faces=%u",
-      (long)flip,(unsigned long)a->owner,(unsigned long)a->vtable,a->resource,
+    snprintf(line,sizeof(line),"SHADOW-MESH-CASTER: flip=%ld owner=%08lX class=%08lX resource=%u type=%u receivers=%08lX/%08lX direct=%u expected=%u valid=%u paths=%u/%u refused=%u decoded=%u failed=%u flags=%u faces=%u",
+      (long)flip,(unsigned long)a->owner,(unsigned long)a->vtable,a->resource,a->type,
       (unsigned long)a->receivers[0],(unsigned long)a->receivers[1],a->direct,a->expected,a->valid_stream,
       a->path[0],a->path[1],a->refused,g->parts,g->failed,g->flags_refused,g->face_refused);
     log_line(line);

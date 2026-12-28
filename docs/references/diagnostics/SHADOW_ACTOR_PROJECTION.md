@@ -213,3 +213,45 @@ projection, feather and upload time separately. Frame samples
 continue through longer movies; non-expanded queue mapping is
 sampled once every 120 flips. Budget and native fallbacks remain.
 Repeat the same route and movie at 60 FPS before merging.
+
+## Phase 6 — pickup casters, Black Cat receiver and live FPS
+
+Build 537 log 20261228-060553: resource=1/context=0x12 sample windows
+65, median 56.90 FPS, minimum 34.13, 17 below 50 (different route
+from build 536). Last visual timing: average capture call 31 us,
+projection 846 us, feather 47 us, texture upload 430 us. Direct
+whole-body preflight was refused because the 39-byte context exceeded
+the signature helper's 32-byte maximum, not because the target
+was absent. Verify both contiguous windows (19 + 20 bytes) instead.
+
+The exact native pickup class 53bc5c now participates in the same
+geometry/ownership/material rules. Inventory retains its sample and
+caster type; keep up to three pickup masks while reserving five
+slots for characters and retain the same frame work cap. Excess,
+packed, incomplete, unbound, or non-Shadow2 cases retain their native
+appearance. A true packed geometry decoder is not implemented yet.
+Small triangles use the original pixel predicate rather than the
+scanline setup, preserving exact sampled coverage.
+
+Black Cat's original class 53b448/type 0x13f constructor never
+enables the generic CBody shadow flag. The optional silhouette
+trial authenticates the post-actor-update native shadow gate
+461132, the class constructor, floor query and receiver update.
+For this exact visible class without a script-owned receiver,
+query the native ground below her; temporarily lend the native
+update a floor vector and bounded humanoid radius/height, then
+restore those fields. The original receiver lifecycle remains
+responsible for allocation, updates and cleanup. If the floor
+is absent, out of range, or the actor is hidden, an assisted
+receiver is removed by the native update. A script-owned receiver
+is never seized. The generic mesh capture and material gates still
+apply for silhouettes. This is a separate guarded correction for an
+otherwise missing caster, not a confirmed visual result; report
+SHADOW-BLACKCAT evidence and test the two rooftop 3D cinematics.
+
+The independent [Display] ShowFPS=0/1 option counts successful
+3D backbuffer-to-primary presentations over 500 ms intervals,
+resets on gaps, and draws one small opaque cached surface top-right.
+The text surface is redrawn only as the measured value changes; no
+game-backbuffer GetDC. The switch is valid with Log=0 and off by
+default. Video/menu presentations do not count.

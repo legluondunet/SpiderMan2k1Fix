@@ -39,3 +39,16 @@ def test_shadow_actor_projection_synthetic(tmp_path):
     subprocess.run(["gcc","-std=gnu11","-Wall","-Wextra","-Werror",
         str(ROOT/"ChatGPT/tests/test_shadow_actor_projection.c"),"-lm","-o",str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
+
+def test_whole_body_signature_windows_fit_native_reader():
+    import re
+    mesh=(ROOT/"shadow_actor_mesh.inc").read_text()
+    direct=mesh.split("static int shadow_mesh_install_direct(void)",1)[1]
+    ctx=re.search(r"BYTE ctx\[\]=\{([^}]+)\}",direct)
+    assert ctx
+    original=bytes(int(v,16) for v in ctx[1].split(","))
+    assert len(original)==39
+    assert len(original[:19])<=32 and len(original[19:])<=32
+    assert "shadow_trace_signature(0x474718u,ctx,19u)" in direct
+    assert "shadow_trace_signature(0x47472bu,ctx+19u,sizeof(ctx)-19u)" in direct
+    assert original[12]==original[31]==0xe8

@@ -5585,6 +5585,7 @@ static int pacing_limiter_gameplay_ready(void) {
   return g_frame_limiter_ready && g_frame_limiter.active && g_frame_limiter.max_fps==60u &&
       spider_pacing.previous.flip==count && pacing_gameplay(count);
 }
+#include "fps_counter_display.inc"
 static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD flags) {
   HRESULT hr; LONG count=InterlockedIncrement(&flip_count);
   startup_profile_mark(SP_FIRST_FLIP_ENTER);
@@ -5801,6 +5802,16 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
       RECT rc={borderless_monitor_x,borderless_monitor_y,
         borderless_monitor_x+(LONG)desktop_w,borderless_monitor_y+(LONG)desktop_h};
       IDirectDrawSurface7 *present_source=borderless_back;
+      const int fps_visible=spider_fps_show && !menu_active &&
+        InterlockedCompareExchange(&fov_game_height,0,0)>0 &&
+        !(*(const volatile DWORD *)(uintptr_t)0x006151F8u) &&
+        game_hwnd && GetForegroundWindow()==game_hwnd;
+      if(fps_visible){
+        /* Discard stale values after a paused or background frame. */
+        if(spider_fps_counter.active && GetTickCount64()-spider_fps_counter.last>1500u)
+          spider_fps_counter_reset(&spider_fps_counter);
+        spider_fps_display(borderless_back,(unsigned)desktop_w,(unsigned)desktop_h);
+      }else if(spider_fps_show)spider_fps_counter_reset(&spider_fps_counter);
       if(InterlockedCompareExchange(&f9_native_png_enabled,0,0)==1) {
         IDirectDrawSurface7 *composite=
           SpiderF9Toast_CompositeFrame(borderless_back,game_hwnd,desktop_w,desktop_h);
@@ -5816,6 +5827,7 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
         hr=original_blt(self,&rc,borderless_back,NULL,DDBLT_WAIT,NULL);
       }
       spider_pacing_mark(&pacing,&pacing.complete);
+      if(fps_visible && SUCCEEDED(hr))spider_fps_counter_present(&spider_fps_counter,GetTickCount64());
       if(startup_profile_active && SUCCEEDED(hr)) {
         startup_profile_mark(SP_FIRST_SUCCESSFUL_FLIP);
         if(startup_profile_seen[SP_FIRST_BINK_DECODED_BEFORE_FLIP]) {
@@ -6382,6 +6394,8 @@ static DWORD initialize_body(LPVOID unused) {
     char escape_ini[MAX_PATH];
     if(spider_path_ini_a(escape_ini,sizeof(escape_ini))) {
       int feature,legacy_hd;
+      spider_fps_show=GetPrivateProfileIntA("Display","ShowFPS",0,escape_ini)==1;
+      if(spider_fps_show)log_line("SHOW-FPS: enabled, completed 3D presentations over 500ms windows");
       if(debug_log_enabled){
         SpiderDI8Retry_RequestEscapeBatchTrace(
           GetPrivateProfileIntA("Debug","EscapeBatchTrace",0,escape_ini)==1);

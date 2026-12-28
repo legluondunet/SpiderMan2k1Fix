@@ -39,10 +39,11 @@ int main(void){
   spider_shadow_inventory(read_mem,desc,&r);
   assert(r.quads==5 && r.named==4);
   assert(r.player_direct==1 && r.player_alt==1 && r.generic==1 && r.pickup==1 && r.unmatched==1);
-  assert(!r.aliases && !r.quad_incomplete && !r.body_incomplete && r.count==3);
+  assert(!r.aliases && !r.quad_incomplete && !r.body_incomplete && r.count==4);
   assert(r.samples[0].kind==1 && r.samples[0].named && r.samples[0].corners[3][0]==78);
   assert(r.samples[1].kind==2 && !r.samples[1].named);
   assert(r.samples[2].owner==enemy);
+  assert(r.samples[3].kind==4 && r.samples[3].owner==pickup && r.samples[3].named);
   /* Never attribute a non-Shadow2 quad to an arbitrary body. */
   put(enemy,0xcc,b);spider_shadow_inventory(read_mem,desc,&r);
   assert(!r.generic && r.player_alt==1 && r.unmatched==2 && !r.aliases);

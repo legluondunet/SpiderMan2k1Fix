@@ -43,7 +43,7 @@ static inline void spider_shadow_inventory_claim(
     q[i].owner=owner;q[i].vtable=spider_shadow_u32(body);
     q[i].kind=kind;q[i].resource=body[0x1f];
     memcpy(q[i].position,body+8,12);
-    if(kind!=4)q[i].parts=spider_shadow_parts(read,q[i].resource);
+    q[i].parts=spider_shadow_parts(read,q[i].resource);
     return;
   }
 }
@@ -102,12 +102,12 @@ static inline void spider_shadow_inventory(SpiderShadowInventoryRead read,uint32
       prev=p;p=spider_shadow_u32(data+0x20);
     }
   }
-  /* Count and report player first, then generic actors; pickups remain native. */
+  /* Count and report player first, then generic actors and exact named pickups. */
   for(i=0;i<nq;++i)switch(q[i].kind){
     case 1:++r->player_direct;break;case 2:++r->player_alt;break;
     case 3:++r->generic;break;case 4:++r->pickup;break;default:r->unmatched+=q[i].named;break;
   }
-  for(j=1;j<=3u;++j)for(i=0;i<nq;++i)
+  for(j=1;j<=4u;++j)for(i=0;i<nq;++i)
     if(q[i].kind==j && r->count<SPIDER_SHADOW_SAMPLE_ACTORS)
       r->samples[r->count++]=q[i];
 }

@@ -156,6 +156,7 @@ The INI file also provides additional settings specific to SpiderMan2k1Fix:
 | `AspectRatio=Auto` | Automatically adapts 3D gameplay to the monitor's aspect ratio. |
 | `AspectRatio=4:3` | Uses the original 4:3 aspect ratio with centered pillarboxing. |
 | `FPSLimit=30` | Limits gameplay to 30 FPS by default. Set to `20` for timing-sensitive sections or `0` to disable the limiter. |
+| `ShowFPS=0` | Set to `1` for the live 3D frame-rate counter (works with logging disabled). |
 | `KeyboardLayout=Auto / Off` | `Auto` automatically detects and uses the active keyboard layout. `Off` disables automatic detection and preserves the original QWERTY mapping. |
 | `Log=1` | Enables diagnostic logging to `SpiderMan2k1Fix.log`. |
 

@@ -498,6 +498,8 @@ static int SpiderCfg_WriteDefaultIniAt(const char *ini,int allow_existing,void (
     "Brightness=4\r\n"
     "; FPSLimit: target frames per second, 0 = unlimited (default 30).\r\n"
     "FPSLimit=30\r\n"
+    "; ShowFPS: small live frame-rate counter during 3D rendering (default 0).\r\n"
+    "ShowFPS=0\r\n"
     "\r\n"
     "[Input]\r\n"
     "; Auto = OS keyboard layout; Off = original physical QWERTY positions.\r\n"

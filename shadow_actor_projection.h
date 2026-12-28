@@ -109,6 +109,16 @@ static inline int sa_raster_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remain
   unsigned work=(unsigned)(x1-x0)*(unsigned)(y1-y0);
   if(work>*remaining)return -1;
   *remaining-=work;
+  /* Tiny projected faces: avoid three double divisions and interval setup.
+   * For at most 32 texels the original center-sample predicate is cheaper. */
+  if(work<=32u){
+    for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x){
+      SA2 p={(x+.5f)/n,(y+.5f)/n};
+      if(sa_edge(a,b,p)>=-1e-8f && sa_edge(b,c,p)>=-1e-8f && sa_edge(c,a,p)>=-1e-8f)
+        mask[y*SA_MASK_SIZE+x]=255;
+    }
+    return 1;
+  }
   /* Convex triangles occupy one contiguous span per scanline. Convert
    * the three native center-sample edge constraints into x limits.
    * Endpoints are verified with the original float predicate, so the

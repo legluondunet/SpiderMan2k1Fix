@@ -2,7 +2,7 @@
  * copy; each texture belongs to one exact quad and render epoch. No game
  * object, collision plane, model resource, or original texture is modified. */
 #if defined(__i386__)
-enum { SA_VISUAL_CAP=8, SA_VISUAL_FRAME_WORK=1600000 };
+enum { SA_VISUAL_CAP=8, SA_VISUAL_PICKUP_CAP=3, SA_VISUAL_FRAME_WORK=1600000 };
 typedef struct {
   IDirectDrawSurface7 *texture;
   uintptr_t quad;
@@ -19,9 +19,9 @@ typedef struct {
 static SAVisualSlot shadow_visual_slots[SA_VISUAL_CAP];
 static IDirectDrawSurface7 *shadow_visual_source;
 static LONG shadow_visual_flip=-1;
-static unsigned shadow_visual_used,shadow_visual_work,shadow_visual_disabled;
+static unsigned shadow_visual_used,shadow_visual_pickups,shadow_visual_work,shadow_visual_disabled;
 static unsigned shadow_visual_frames,shadow_visual_prepared,shadow_visual_draws;
-static unsigned shadow_visual_refused,shadow_visual_failed,shadow_visual_unused,shadow_visual_budget;
+static unsigned shadow_visual_refused,shadow_visual_failed,shadow_visual_unused,shadow_visual_budget,shadow_visual_pickup_budget;
 static unsigned shadow_visual_cache_hits,shadow_visual_upload_hits,shadow_visual_uploads;
 static unsigned shadow_visual_reason[5]; /* no owner, incomplete, packed/decoder, fit, alias */
 static uint64_t shadow_visual_stage_ticks[3]; /* project, feather, upload; sampled */
@@ -53,8 +53,8 @@ static void shadow_visual_finish_frame(LONG next_flip){
   ++shadow_visual_frames;
   if(shadow_visual_frames<=8u || shadow_visual_frames%120u==0u){
     char line[520];
-    snprintf(line,sizeof(line),"SHADOW-VISUAL: flip=%ld actors=%u raster-work=%u frames=%u prepared=%u draws=%u no-draw=%u refused=%u budget=%u failure=%u disabled=%u",
-      (long)(next_flip-1),shadow_visual_used,shadow_visual_work,shadow_visual_frames,
+    snprintf(line,sizeof(line),"SHADOW-VISUAL: flip=%ld actors=%u pickups=%u pickup-budget=%u raster-work=%u frames=%u prepared=%u draws=%u no-draw=%u refused=%u budget=%u failure=%u disabled=%u",
+      (long)(next_flip-1),shadow_visual_used,shadow_visual_pickups,shadow_visual_pickup_budget,shadow_visual_work,shadow_visual_frames,
       shadow_visual_prepared,shadow_visual_draws,shadow_visual_unused,shadow_visual_refused,
       shadow_visual_budget,shadow_visual_failed,shadow_visual_disabled);log_line(line);
     snprintf(line,sizeof(line),"SHADOW-VISUAL-PERF: flip=%ld cache-project=%u cache-upload=%u uploads=%u reject(no-owner/incomplete/decode/fit/alias)=%u/%u/%u/%u/%u sampled-us(capture-call/project/feather/upload)=%u/%u/%u/%u n=%u/%u/%u/%u",
@@ -126,7 +126,7 @@ static int shadow_visual_upload(SAVisualSlot *slot,IDirectDrawSurface7 *source,c
 }
 /* Resolve from the live captured actor, not a texture/size heuristic. The
  * exact owner fields were authenticated by the inventory and queue tests.
- * Reject aliases, pickups, incomplete parts and alternate materials. */
+ * Reject aliases, incomplete parts and alternate materials. */
 static unsigned shadow_visual_owner(uintptr_t quad){
   unsigned match=SHADOW_MESH_ACTORS;
   for(unsigned i=0;i<shadow_mesh_count;++i){
@@ -206,12 +206,16 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
      !spider_shadow_addr((uint32_t)original,sizeof(quad)) ||
      !shadow_trace_read(original,quad,sizeof(quad)) || quad[0]!=0x53b35cu)return original;
   if(shadow_visual_flip!=flip){
-    shadow_visual_flip=flip;shadow_visual_used=shadow_visual_work=0;
+    shadow_visual_flip=flip;shadow_visual_used=shadow_visual_pickups=shadow_visual_work=0;
   }
   named=shadow_hd_registry_surface(flip);
   if(!named || quad[0x60u/4u]!=shadow_hd_registry.descriptor)return original;
   index=shadow_visual_owner(original);
   if(index==SHADOW_MESH_ACTORS){++shadow_visual_refused;return original;}
+  unsigned pickup=shadow_mesh_actors[index].vtable==0x53bc5cu;
+  /* Reserve five of the eight slots for real characters. Excess pickups
+   * keep their native oval; never starve Spider-Man of an actor slot. */
+  if(pickup && shadow_visual_pickups>=SA_VISUAL_PICKUP_CAP){++shadow_visual_pickup_budget;return original;}
   if(shadow_visual_used>=SA_VISUAL_CAP || shadow_visual_work>=SA_VISUAL_FRAME_WORK){++shadow_visual_budget;return original;}
   for(unsigned i=0;i<4u;++i)memcpy(corners[i],(const BYTE*)quad+offsets[i],12);
   source=(IDirectDrawSurface7*)(uintptr_t)named;
@@ -246,7 +250,7 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
     shadow_visual_remember(slot,original,owner,geometry,corners,&fit);
   }
   slot->quad=original;slot->flip=flip;slot->draws=0;
-  ++shadow_visual_used;++shadow_visual_prepared;
+  ++shadow_visual_used;shadow_visual_pickups+=pickup;++shadow_visual_prepared;
   memcpy(shadow_visual_quad_copy,quad,sizeof(quad));
   for(unsigned i=0;i<4u;++i)memcpy((BYTE*)shadow_visual_quad_copy+offsets[i],fit.corners[i],12);
   shadow_visual_original_quad=original;shadow_visual_quad_flip=flip;
