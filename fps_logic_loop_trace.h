@@ -32,6 +32,7 @@ typedef struct FPSLogicWindow {
     FPSAnimStats anim[2][FPS_ANIM_SITES+1u]; /* final bucket: player only */
     unsigned anim_samples,anim_dropped;
     unsigned opportunities,skipped,cam_run,cam_skip,cam_refused,missed_steps;
+    unsigned present_regular,present_adjusted,present_hist[7];
 } FPSLogicWindow;
 static FPSLogicWindow fps_logic_stats;
 static FPSLogicSample fps_logic_prev;
@@ -51,6 +52,51 @@ static int fps_fixed_step(FPSFixedClock *c,unsigned elapsed,unsigned *missed){
     c->credit=total%2u;
     if(steps>1u)*missed+=steps-1u;
     return steps!=0u;
+}
+/* Trial: quantized native tick sampling may alternate 0/2 even when
+ * consecutive successful presentations are one 60Hz interval apart.
+ * Prefer one tick in that case, but keep the exact cumulative native
+ * tick budget within +/- one tick. Never smooth a slow/nonconsecutive
+ * presentation; never write native counters. */
+typedef struct FPSPresentClock {
+    int debt;
+    uint32_t flip;
+    int64_t end;
+    unsigned valid;
+} FPSPresentClock;
+static FPSPresentClock fps_present_clock;
+static unsigned fps_present_trial;
+static unsigned fps_present_ticks(FPSPresentClock *c,unsigned native,int regular){
+    int balance,wanted=1;
+    if(!regular || native>2u)return native;
+    balance=c->debt+(int)native;
+    if(balance-wanted>1)wanted=balance-1;
+    if(balance-wanted<-1)wanted=balance+1;
+    c->debt=balance-wanted;
+    return (unsigned)wanted;
+}
+/* Use the preceding successful foreground Flip timestamp, independent
+ * of logging. Require consecutive distinct Flip serials and an active
+ * authenticated 60 FPS limiter. Baseline/failed samples cannot smooth. */
+static int fps_present_regular(FPSPresentClock *c){
+#ifdef SPIDER_FPS_PACING_TRACE_H
+    uint32_t flip=(uint32_t)spider_pacing.previous.flip;
+    int64_t end=spider_pacing.previous.end,freq=spider_pacing.frequency,elapsed;
+    int regular=0;
+    if(freq<=0 || end<=0 || !spider_pacing.limiter_gameplay_ready ||
+       !spider_pacing.limiter_gameplay_ready() ||
+       spider_pacing.thread!=(LONG)GetCurrentThreadId()){
+        c->valid=0;return 0;
+    }
+    if(c->valid && flip-c->flip==1u && end>c->end){
+        elapsed=end-c->end;
+        regular=elapsed>=freq/75 && elapsed<=freq/50;
+    }
+    c->flip=flip;c->end=end;c->valid=1;
+    return regular;
+#else
+    (void)c;return 0;
+#endif
 }
 typedef struct FPSFixedSample {
     FPSLogicSample logic;
@@ -1555,6 +1601,7 @@ static void fps_fixed_reset(void){
     fps_interp_reset();
     if(fps_fixed_valid)fps_logic_reset();
     fps_fixed_valid=0;fps_fixed_clock.credit=0;fps_fixed_skip_camera=0;
+    memset(&fps_present_clock,0,sizeof(fps_present_clock));
 }
 static void fps_fixed_report(void){
     const FPSLogicWindow *w=&fps_logic_stats;
@@ -1566,6 +1613,13 @@ static void fps_fixed_report(void){
         w->missed_steps,fps_fixed_clock.credit,w->delta_hist[0],w->delta_hist[1],w->delta_hist[2],
         w->delta_hist[3],w->delta_hist[4],w->delta_hist[5],w->delta_hist[6]);
     fps_timing_log(line);if(fps_anim_installed)fps_anim_report();
+    if(fps_present_trial){
+        snprintf(line,sizeof(line),"FPS-PRESENT-CLOCK-WINDOW: epoch=%u opportunities=%u regular=%u adjusted=%u debt=%d effective_hist=%u,%u,%u,%u,%u,%u,%u; native tick budget bounded to one tick",
+            fps_logic_epoch,w->opportunities,w->present_regular,w->present_adjusted,fps_present_clock.debt,
+            w->present_hist[0],w->present_hist[1],w->present_hist[2],w->present_hist[3],
+            w->present_hist[4],w->present_hist[5],w->present_hist[6]);
+        fps_timing_log(line);
+    }
     fps_interp_bench_report();fps_interp_report();fps_interp_bench_next();++fps_logic_windows;
 }
 /* Returns 1 iff the opportunity was handled by the fixed-logic trial.
@@ -1573,8 +1627,8 @@ static void fps_fixed_report(void){
  * original update. No skipped updates during paused/special states. */
 static int fps_fixed_update(void){
     FPSFixedSample a={0},b={0};
-    unsigned delta=0,q,missed=0,cap;
-    int stable,run=1,watch;
+    unsigned delta=0,q,missed=0,cap,effective;
+    int stable,run=1,watch,regular=0;
     fps_fixed_skip_camera=0;
     if(!fps_fixed_camera_installed || fps_timing_script_cap!=60u ||
        !fps_timing_fixed60 || !fps_logic_eligible || !fps_fixed_sample(&a)){
@@ -1590,8 +1644,15 @@ static int fps_fixed_update(void){
         fps_fixed_valid=1;fps_fixed_clock.credit=0;
     }
     if(!fps_fixed_announced){
+        char mode[8];
         fps_fixed_announced=1;
+#ifdef SPIDER_FPS_PACING_TRACE_H
+        fps_present_trial=GetEnvironmentVariableA("SPIDERMAN2K1FIX_PRESENT_CLOCK",mode,sizeof(mode))==1u && mode[0]=='1';
+#else
+        (void)mode;
+#endif
         fps_timing_log("FPS-FIXED-LOGIC: built-in ACTIVE; 30Hz simulation, 60 FPS presentation; guarded interpolation");
+        if(fps_present_trial)fps_timing_log("FPS-PRESENT-CLOCK: ACTIVE consecutive successful 60 FPS presentations; native tick budget bounded to one tick");
         if(fps_logic_pacing_watch())
             fps_timing_log("FPS-INTERP-TRACE: bounded 120-opportunity fixed logic, player transform and bone census enabled by pacing trace");
     }
@@ -1599,7 +1660,12 @@ static int fps_fixed_update(void){
         fps_fixed_report();memset(&fps_logic_stats,0,sizeof(fps_logic_stats));
     }
     watch=stable && fps_logic_watch();
-    if(stable)run=fps_fixed_step(&fps_fixed_clock,delta,&missed);
+    effective=delta;
+    if(fps_present_trial){
+        regular=fps_present_regular(&fps_present_clock);
+        if(stable)effective=fps_present_ticks(&fps_present_clock,delta,regular);
+    }
+    if(stable)run=fps_fixed_step(&fps_fixed_clock,effective,&missed);
     fps_logic_pending_render=0;
     q=fps_logic_stats.queue_calls;
     if(run){
@@ -1625,6 +1691,11 @@ static int fps_fixed_update(void){
     if(watch){
         ++fps_logic_stats.opportunities;
         fps_logic_stats.ticks+=delta;++fps_logic_stats.delta_hist[delta];
+        if(fps_present_trial){
+            fps_logic_stats.present_regular+=regular;
+            fps_logic_stats.present_adjusted+=effective!=delta;
+            ++fps_logic_stats.present_hist[effective];
+        }
         fps_logic_stats.missed_steps+=missed;
         if(run){
             ++fps_logic_stats.updates;
