@@ -357,3 +357,28 @@ If necessary, repeat with Log=1 and SPIDERMAN2K1FIX_PACING_TRACE=1
 for quiet timing windows. These changes do not alter the projection,
 feather, mask resolution, upload policy or render pose and animation
 clocks. The actual performance gain still requires an in-game test.
+
+## Phase 11 — exact bounded feather
+
+No gameplay benchmark of build 542 has been supplied yet. Keep that
+build as the Log=0 comparison reference. In the 541 log the sampled
+full feather averaged 64 us per regenerated mask; projection and
+texture upload are still larger costs. Do not trade quality for speed.
+
+The visual mask is a union of binary 0/255 texels. Find its actual
+nonzero bounding rectangle and expand by the original filter radius.
+Only pixels inside that rectangle can have nonzero filtered alpha.
+Use the same separable triangular rolling sums, integer normalization
+and rounding as the full mask, with zeros elsewhere. Preserve radius
+4/peak 96 for actors, radius 5/peak 80 for pickups. Use the existing
+full filter when the expanded rectangle exceeds 5/8 of the mask.
+No raster, geometry, projection, surface, animation or timing change.
+The SHADOW-VISUAL-PERF line reports cropped/full filter counts.
+
+Synthetic comparisons test 160 sparse/random/edge-aligned regions,
+empty and full masks, both styles, against the old full filter
+byte-for-byte. An interleaved local x87-math host microbenchmark
+showed a material improvement for sparse masks (roughly 60-85% less
+filter time for 36-64 texel square source bounds), not a whole-game
+FPS prediction. An earlier covered-row raster shortcut showed
+inconsistent timing and was not retained.

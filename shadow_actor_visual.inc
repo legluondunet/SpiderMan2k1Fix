@@ -24,6 +24,7 @@ static unsigned shadow_visual_frames,shadow_visual_prepared,shadow_visual_draws;
 static unsigned shadow_visual_refused,shadow_visual_failed,shadow_visual_unused,shadow_visual_budget,shadow_visual_pickup_budget;
 static unsigned shadow_visual_cache_hits,shadow_visual_upload_hits,shadow_visual_uploads;
 static unsigned shadow_visual_pickup_oblique,shadow_visual_pickup_ortho,shadow_visual_pickup_fallback;
+static unsigned shadow_visual_feather_crop,shadow_visual_feather_full;
 static unsigned shadow_visual_reason[5]; /* no owner, incomplete, packed/decoder, fit, alias */
 static uint64_t shadow_visual_stage_ticks[3]; /* project, feather, upload; sampled */
 static unsigned shadow_visual_stage_n[3];
@@ -58,10 +59,10 @@ static void shadow_visual_finish_frame(LONG next_flip){
       (long)(next_flip-1),shadow_visual_used,shadow_visual_pickups,shadow_visual_pickup_budget,shadow_visual_work,shadow_visual_frames,
       shadow_visual_prepared,shadow_visual_draws,shadow_visual_unused,shadow_visual_refused,
       shadow_visual_budget,shadow_visual_failed,shadow_visual_disabled);log_line(line);
-    snprintf(line,sizeof(line),"SHADOW-VISUAL-PERF: flip=%ld cache-project=%u cache-upload=%u uploads=%u reject(no-owner/incomplete/decode/fit/alias)=%u/%u/%u/%u/%u sampled-us(capture-call/project/feather/upload)=%u/%u/%u/%u n=%u/%u/%u/%u",
+    snprintf(line,sizeof(line),"SHADOW-VISUAL-PERF: flip=%ld cache-project=%u cache-upload=%u uploads=%u reject(no-owner/incomplete/decode/fit/alias)=%u/%u/%u/%u/%u sampled-us(capture-call/project/feather/upload)=%u/%u/%u/%u n=%u/%u/%u/%u feather(crop/full)=%u/%u",
       (long)(next_flip-1),shadow_visual_cache_hits,shadow_visual_upload_hits,shadow_visual_uploads,
       shadow_visual_reason[0],shadow_visual_reason[1],shadow_visual_reason[2],shadow_visual_reason[3],shadow_visual_reason[4],
-      shadow_mesh_capture_us(),shadow_visual_us(0),shadow_visual_us(1),shadow_visual_us(2),shadow_mesh_capture_samples,shadow_visual_stage_n[0],shadow_visual_stage_n[1],shadow_visual_stage_n[2]);log_line(line);
+      shadow_mesh_capture_us(),shadow_visual_us(0),shadow_visual_us(1),shadow_visual_us(2),shadow_mesh_capture_samples,shadow_visual_stage_n[0],shadow_visual_stage_n[1],shadow_visual_stage_n[2],shadow_visual_feather_crop,shadow_visual_feather_full);log_line(line);
     snprintf(line,sizeof(line),"SHADOW-PICKUP-STYLE: flip=%ld oblique25=%u orthogonal=%u native-fallback=%u",
       (long)(next_flip-1),shadow_visual_pickup_oblique,shadow_visual_pickup_ortho,shadow_visual_pickup_fallback);log_line(line);
   }
@@ -246,8 +247,10 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
     if(!ok){shadow_visual_pickup_fallback+=pickup;++shadow_visual_reason[3];++shadow_visual_refused;return original;}
     if(shadow_visual_work>SA_VISUAL_FRAME_WORK){++shadow_visual_budget;return original;}
     t=shadow_visual_clock(flip);
-    if(pickup)sa_feather_pickup(shadow_projection_mask,shadow_projection_alpha);
-    else sa_feather(shadow_projection_mask,shadow_projection_alpha);
+    unsigned cropped=pickup?
+      sa_feather_cropped(shadow_projection_mask,shadow_projection_alpha,5,80):
+      sa_feather_cropped(shadow_projection_mask,shadow_projection_alpha,4,96);
+    shadow_visual_feather_crop+=cropped;shadow_visual_feather_full+=!cropped;
     shadow_visual_time(1,t,flip);
     t=shadow_visual_clock(flip);
     ok=shadow_visual_upload(slot,source,shadow_projection_alpha);

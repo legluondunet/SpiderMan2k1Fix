@@ -300,6 +300,69 @@ static inline void sa_feather_style(const uint8_t *mask,uint8_t *alpha,int radiu
     }
   }
 }
+/* Visual masks are unions of binary 0/255 texels. Limit the exact
+ * separable filter to the nonzero bounding rectangle plus its radius.
+ * Outside the rectangle both passes are identically zero. */
+static inline unsigned sa_feather_cropped(const uint8_t *mask,uint8_t *alpha,int radius,int peak){
+  const int w=radius+1,den=w*w*w*w;
+  int minx=SA_MASK_SIZE,miny=SA_MASK_SIZE,maxx=0,maxy=0;
+  for(int y=0;y<SA_MASK_SIZE;++y){
+    const uint8_t *row=mask+y*SA_MASK_SIZE,*first=memchr(row,255,SA_MASK_SIZE);
+    if(!first)continue;
+    int x=(int)(first-row);
+    if(x<minx)minx=x;
+    if(miny==SA_MASK_SIZE)miny=y;
+    maxy=y+1;
+    if(maxx<SA_MASK_SIZE && memchr(row+maxx,255,(size_t)(SA_MASK_SIZE-maxx))){
+      int end=SA_MASK_SIZE;
+      while(!row[end-1])--end;
+      maxx=end;
+    }
+  }
+  if(miny==SA_MASK_SIZE){memset(alpha,0,SA_MASK_SIZE*SA_MASK_SIZE);return 1;}
+  int x0=minx>=radius?minx-radius:0,y0=miny>=radius?miny-radius:0;
+  int x1=maxx+radius<SA_MASK_SIZE?maxx+radius:SA_MASK_SIZE;
+  int y1=maxy+radius<SA_MASK_SIZE?maxy+radius:SA_MASK_SIZE;
+  /* Dense masks take the existing full path rather than paying for crop
+   * bookkeeping. No change in alpha or quality for either case. */
+  if((x1-x0)*(y1-y0)>SA_MASK_SIZE*SA_MASK_SIZE*5/8){
+    sa_feather_style(mask,alpha,radius,peak);return 0;
+  }
+  unsigned short temp[SA_MASK_SIZE*SA_MASK_SIZE];
+  memset(alpha,0,SA_MASK_SIZE*SA_MASK_SIZE);
+  for(int y=miny;y<maxy;++y){
+    const uint8_t *row=mask+y*SA_MASK_SIZE;
+    int left=0,right=0,sum=0;
+    for(int k=-radius;k<=w;++k){
+      int x=x0+k,v=x>=0&&x<SA_MASK_SIZE&&row[x]!=0;
+      if(k<=0)left+=v;else right+=v;
+      sum+=(w-(k<0?-k:k))*v;
+    }
+    for(int x=x0;x<x1;++x){
+      temp[y*SA_MASK_SIZE+x]=(unsigned short)sum;
+      sum+=right-left;
+      int next=x+1<SA_MASK_SIZE && row[x+1]!=0;
+      left+=next-(x>=radius && row[x-radius]!=0);
+      right+=(x+w+1<SA_MASK_SIZE && row[x+w+1]!=0)-next;
+    }
+  }
+  for(int x=x0;x<x1;++x){
+    int left=0,right=0,sum=0;
+    for(int k=-radius;k<=w;++k){
+      int y=y0+k,v=y>=miny&&y<maxy?temp[y*SA_MASK_SIZE+x]:0;
+      if(k<=0)left+=v;else right+=v;
+      sum+=(w-(k<0?-k:k))*v;
+    }
+    for(int y=y0;y<y1;++y){
+      alpha[y*SA_MASK_SIZE+x]=(uint8_t)((peak*sum+den/2)/den);
+      sum+=right-left;
+      int next=y+1>=miny&&y+1<maxy?temp[(y+1)*SA_MASK_SIZE+x]:0;
+      left+=next-(y-radius>=miny&&y-radius<maxy?temp[(y-radius)*SA_MASK_SIZE+x]:0);
+      right+=(y+w+1>=miny&&y+w+1<maxy?temp[(y+w+1)*SA_MASK_SIZE+x]:0)-next;
+    }
+  }
+  return 1;
+}
 static inline void sa_feather(const uint8_t *mask,uint8_t *alpha){
   sa_feather_style(mask,alpha,4,96);
 }

@@ -35,6 +35,29 @@ static void check_feather(void){
     reference_feather(mask,a,5,80);sa_feather_pickup(mask,b);assert(!memcmp(a,b,sizeof(a)));
   }
 }
+static void check_cropped_feather(void){
+  static uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],a[sizeof(mask)],b[sizeof(mask)];
+  uint32_t rng=516;
+  for(unsigned test=0;test<160;++test){
+    unsigned x0=(test%5u==0)?0u:(test*23u)%SA_MASK_SIZE;
+    unsigned y0=(test%7u==0)?0u:(test*37u)%SA_MASK_SIZE;
+    unsigned x1=x0+1u+(test*11u)%(SA_MASK_SIZE-x0);
+    unsigned y1=y0+1u+(test*13u)%(SA_MASK_SIZE-y0);
+    memset(mask,0,sizeof(mask));
+    for(unsigned y=y0;y<y1;++y)for(unsigned x=x0;x<x1;++x){
+      rng=rng*1664525u+1013904223u;
+      mask[y*SA_MASK_SIZE+x]=test!=0&&(rng>>24)>55u?255:0;
+    }
+    for(int r=4;r<=5;++r){
+      int peak=r==4?96:80;
+      sa_feather_style(mask,a,r,peak);
+      sa_feather_cropped(mask,b,r,peak);
+      assert(!memcmp(a,b,sizeof(a)));
+    }
+  }
+  memset(mask,255,sizeof(mask));sa_feather(mask,a);sa_feather_cropped(mask,b,4,96);
+  assert(!memcmp(a,b,sizeof(a)));
+}
 static void reference_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c){
   float area=sa_edge(a,b,c);
   if(fabsf(area)<1e-8f)return;
@@ -96,7 +119,7 @@ static void check_pickup(void){
   assert(!sa_project_pickup(&g,floor,mask,&p,&fit));
 }
 int main(void){
-  check_feather();check_raster();check_pickup();
+  check_feather();check_cropped_feather();check_raster();check_pickup();
   static SAGeometry g;
   uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],alpha[SA_MASK_SIZE*SA_MASK_SIZE];
   SAProjection p;
