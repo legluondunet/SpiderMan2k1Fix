@@ -85,9 +85,14 @@ static int shadow_blackcat_install(void){
   static const BYTE cls[]={0xc7,0x06,0x48,0xb4,0x53,0x00};
   static const BYTE cast[]={0x81,0xec,0xa4,0x00,0x00,0x00,0x8b,0x84,0x24,0xa8,0x00,0x00,0x00};
   static const BYTE update[]={0x64,0xa1,0x00,0x00,0x00,0x00,0x6a,0xff,0x68,0xcb,0x7d,0x53,0x00};
-  BYTE patch[sizeof(original)]={0xe9};
-  void *site=(void*)(uintptr_t)0x461132u;
-  DWORD old,ignored;uint32_t rel=(uint32_t)((uintptr_t)shadow_blackcat_gate-0x461137u);int ok;
+  /* The 60 FPS simulation's body clock CALL at 461126 authenticates
+   * [461116,461136). Preserve the native TEST at 461132..461135.
+   * Begin at the following JNZ; the trampoline re-evaluates the TEST
+   * after the helper. The two features may install in either order. */
+  enum { shadow_gate_offset=4 };
+  BYTE patch[sizeof(original)-shadow_gate_offset]={0xe9};
+  void *site=(void*)(uintptr_t)0x461136u;
+  DWORD old,ignored;uint32_t rel=(uint32_t)((uintptr_t)shadow_blackcat_gate-0x46113bu);int ok;
   if(!shadow_trace_signature(0x461132u,original,sizeof(original)) ||
      !shadow_trace_signature(0x461140u,tail,sizeof(tail)) ||
      !shadow_trace_signature(0x4139cau,cls,sizeof(cls)) ||
@@ -96,7 +101,7 @@ static int shadow_blackcat_install(void){
   memset(patch+5,0x90,sizeof(patch)-5);memcpy(patch+1,&rel,4);
   if(!VirtualProtect(site,sizeof(patch),PAGE_EXECUTE_READWRITE,&old))return 0;
   memcpy(site,patch,sizeof(patch));ok=FlushInstructionCache(GetCurrentProcess(),site,sizeof(patch))!=0;
-  if(!ok){memcpy(site,original,sizeof(original));FlushInstructionCache(GetCurrentProcess(),site,sizeof(original));}
+  if(!ok){memcpy(site,original+shadow_gate_offset,sizeof(patch));FlushInstructionCache(GetCurrentProcess(),site,sizeof(patch));}
   if(!VirtualProtect(site,sizeof(patch),old,&ignored))log_line("SHADOW-BLACKCAT: protection restore warning");
   return ok;
 }

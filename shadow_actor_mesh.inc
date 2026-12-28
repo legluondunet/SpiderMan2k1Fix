@@ -51,6 +51,15 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
   if(i==shadow_mesh_count){
     /* Keep non-casters out of the bounded actor capture pool. */
     for(unsigned j=0;j<shadow_mesh_skip_count;++j)if(shadow_mesh_skipped[j]==owner)return;
+    /* The unsplit renderer also serves compact static-world records.
+     * ESI is not universally a CBody. Only the authenticated items
+     * class has receiver ownership in this experimental route. */
+    if(direct){
+      uint32_t cls;
+      if(!shadow_trace_read(owner,&cls,sizeof(cls)) || cls!=0x53bc5cu){
+        shadow_mesh_skip(owner);return;
+      }
+    }
     size_t body_size=shadow_projection_mode==2u?sizeof(body):0x20u;
     if(!shadow_trace_read(owner,body,body_size))return;
     if(direct && (body[4]&2u))return; /* authenticated unsplit branch */

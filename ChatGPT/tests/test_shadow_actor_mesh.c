@@ -56,15 +56,17 @@ int main(void){
   flip_count=180;s[1]=owner;s[2]=0;s[9]=0x474729;s[11]=material;s[12]=matrix;
   shadow_actor_mesh_observe(s);assert(shadow_mesh_count==0 && shadow_mesh_skip_count==1);
   shadow_actor_mesh_observe(s);assert(shadow_mesh_skip_count==1);
-  flip_count=181;memory[owner-0x10000+0x46]=8;
+  /* A compact world record accidentally carrying a nonzero value at
+   * +0xcc and bit 3 at +0x46 is not an authenticated receiver owner. */
+  flip_count=181;put(owner,0x53bbd0);memory[owner-0x10000+0x46]=8;
   put(owner+0xcc,0x17000);put(material+12,0);
+  shadow_actor_mesh_observe(s);
+  assert(shadow_mesh_count==0 && shadow_mesh_skip_count==1);
+  flip_count=182;put(owner,0x53bc5c);put(owner+0x38,8);
   shadow_actor_mesh_observe(s);
   assert(shadow_mesh_count==1 && shadow_mesh_actors[0].owner==owner);
   assert(shadow_mesh_actors[0].direct==1 && shadow_mesh_actors[0].expected==1);
-  assert(shadow_mesh_actors[0].receivers[0]==0x17000 && shadow_mesh_actors[0].valid_stream==1);
-  flip_count=182;put(owner,0x53bc5c);put(owner+0x38,8);
-  shadow_actor_mesh_observe(s);
-  assert(shadow_mesh_count==1 && shadow_mesh_actors[0].vtable==0x53bc5c && shadow_mesh_actors[0].type==8);
+  assert(shadow_mesh_actors[0].vtable==0x53bc5c && shadow_mesh_actors[0].type==8);
   assert(shadow_mesh_actors[0].receivers[0]==0x17000 && shadow_mesh_actors[0].valid_stream==1);
   puts("shadow actor mesh dispatch: OK");
 }

@@ -52,3 +52,39 @@ def test_whole_body_signature_windows_fit_native_reader():
     assert "shadow_trace_signature(0x474718u,ctx,19u)" in direct
     assert "shadow_trace_signature(0x47472bu,ctx+19u,sizeof(ctx)-19u)" in direct
     assert original[12]==original[31]==0xe8
+
+
+def test_blackcat_gate_preserves_body_clock_signatures():
+    """Both hooks may be installed in either order (regression in build 538)."""
+    import re
+    blackcat=(ROOT/"shadow_actor_blackcat.inc").read_text()
+    objects=(ROOT/"fps_object_timing_trace.h").read_text()
+    ctx=re.search(r"BYTE original\[\]=\{([^}]+)\}",blackcat)
+    assert ctx
+    native=bytes(int(v,16) for v in ctx[1].split(","))
+    preflight=int(re.search(r"shadow_trace_signature\((0x[0-9a-f]+)u,original",blackcat)[1],16)
+    offset=int(re.search(r"shadow_gate_offset=(\d+)",blackcat)[1])
+    patch=int(re.search(r"\*site=\(void\*\)\(uintptr_t\)(0x[0-9a-f]+)u",blackcat)[1],16)
+    assert patch==preflight+offset
+    assert native[:offset]==bytes.fromhex("f6 46 46 08")
+    assert "BYTE patch[sizeof(original)-shadow_gate_offset]" in blackcat
+    assert "memcpy(site,original+shadow_gate_offset,sizeof(patch))" in blackcat
+    end=patch+len(native)-offset
+    assert native[offset]==0x75 and end==0x461140
+    calls=re.search(r"fps_obj_site\[FPS_OBJ_SITES\]=\{([^}]+)\}",objects)[1]
+    sites=[int(n.strip().rstrip("u"),16) for n in calls.split(",")]
+    windows=re.search(r"fps_obj_context\[FPS_OBJ_SITES\]\[32\]=\{(.*?)\};",objects,re.S)[1]
+    for call,raw in zip(sites,re.findall(r"\{([^}]+)\}",windows),strict=True):
+        window=bytes(int(n,16) for n in raw.split(","))
+        assert len(window)==32
+        assert end<=call-16 or patch>=call-16+len(window)
+        # Reverse order: the Black Cat preflight does not include any
+        # of the five native CALLs altered by the body-clock installer.
+        assert call+5<=preflight or call>=preflight+len(native)
+
+
+def test_unsplit_route_rejects_non_body_before_receiver_access():
+    mesh=(ROOT/"shadow_actor_mesh.inc").read_text()
+    gate=mesh.index("cls!=0x53bc5cu")
+    assert gate<mesh.index("shadow_trace_read(owner,body,body_size)")
+    assert gate<mesh.index("spider_shadow_u32(body+0xcc)")

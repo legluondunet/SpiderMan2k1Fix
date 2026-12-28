@@ -255,3 +255,26 @@ resets on gaps, and draws one small opaque cached surface top-right.
 The text surface is redrawn only as the measured value changes; no
 game-backbuffer GetDC. The switch is valid with Log=0 and off by
 default. Video/menu presentations do not count.
+
+## Phase 7 — fix 60 FPS hook coexistence (build 538 regression)
+
+The 538 log 20261228-065615 confirms the whole-body hook, successful
+pickup masks (class 53bc5c, types 8/11/16), and native Black Cat
+receiver creation and 18 decoded parts. It also confirms a real
+regression: FPS-OBJECT refused its preflight; FPS-LOGIC was passive
+(120 updates in 120 presentations), without the fixed 30 Hz core or
+render-only interpolation. The shadow gate had overwritten the last
+four bytes of the body-clock site's original 32-byte context
+[461116,461136). Relocate the gate to [461136,461140), leaving the
+native TEST untouched and maintaining the same two continuations.
+No timing hook or timing signature is weakened. Test both
+installation orders by comparing native address ranges. Require
+FPS-FIXED-LOGIC ACTIVE and FPS-INTERP-LIVE ACTIVE in the next log.
+
+The newly observed unsplit renderer also iterates non-body world
+records (class 53bbd0, 583 sampled records interpreted as casters
+in 538); their apparent receiver offsets were unrelated to shadows.
+Reject all unsplit classes except the authenticated pickup class
+before reading the body/receiver structure. This avoids needless
+geometry decode and does not change pickup or character masks.
+Keep the visual projection unchanged for the regression retest.
