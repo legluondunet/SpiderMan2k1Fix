@@ -18,5 +18,6 @@ int SpiderFOV_InstallWideCulling(void);
 /* Native world-quad correction #147, authenticated submission only. */
 int SpiderFOV_InstallWorldQuadCorrection(void);
 /* Opt-in diagnostic observer; no mutation of the native queue. */
+int SpiderFOV_WorldQuadObserverReady(void);
 void SpiderFOV_SetWorldQuadObserver(void (*observer)(uintptr_t,uint32_t,uint32_t));
 #endif

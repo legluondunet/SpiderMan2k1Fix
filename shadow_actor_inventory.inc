@@ -19,7 +19,10 @@ static void shadow_actor_inventory_frame(LONG next_flip) {
     if(!debug_log_enabled)return;
     if(n!=1u || mode[0]!='1'){
       n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_PROJECTION_TRACE",mode,sizeof(mode));
-      if(n!=1u || mode[0]!='1')return;
+      if(n!=1u || mode[0]!='1'){
+        n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_SILHOUETTES",mode,sizeof(mode));
+        if(n!=1u || mode[0]!='1')return;
+      }
     }
     if(!shadow_trace_signature(0x40900bu,quad_list,sizeof(quad_list)) ||
        !shadow_trace_signature(0x4c2afbu,player,sizeof(player)) ||

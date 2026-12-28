@@ -19,6 +19,7 @@ typedef struct {
   unsigned triangles,clipped,degenerate,covered,border,work,budget;
   float umin,vmin,umax,vmax,plane_error;
 } SAProjection;
+typedef struct {float u0,v0,u1,v1;int32_t corners[4][3];} SAReceiverFit;
 static inline uint16_t sa_u16(const unsigned char *p){uint16_t n;memcpy(&n,p,2);return n;}
 static inline uint32_t sa_u32(const unsigned char *p){uint32_t n;memcpy(&n,p,4);return n;}
 static inline SA3 sa_sub(SA3 a,SA3 b){return (SA3){a.x-b.x,a.y-b.y,a.z-b.z};}
@@ -113,8 +114,8 @@ static inline int sa_raster_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remain
 /* Native receiver corners are in 20.12 fixed point. Solve the two-axis
  * Gram system (no axis-alignment assumption), projecting orthogonally
  * onto the exact receiver plane. Retain the native quad, report clipping. */
-static inline int sa_project(const SAGeometry *g,const int32_t corners[4][3],
-    uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o){
+static inline int sa_project_internal(const SAGeometry *g,const int32_t corners[4][3],
+    uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o,SAReceiverFit *fit){
   SA3 c[4],u,v,d;
   SA2 uv[SA_VERT_CAP];
   float uu,uv0,vv,den;
@@ -134,17 +135,43 @@ static inline int sa_project(const SAGeometry *g,const int32_t corners[4][3],
     uv[i]=(SA2){(du*vv-dv*uv0)/den,(dv*uu-du*uv0)/den};
     if(!isfinite(uv[i].u)||!isfinite(uv[i].v)||fabsf(uv[i].u)>1000.f||fabsf(uv[i].v)>1000.f)return 0;
   }
+  /* Measure the actual used triangles before rasterizing. In the visual
+   * trial, expand an independent receiver copy and rasterize in its basis. */
   for(unsigned i=0;i<g->nt;++i){
     SATri t=g->triangles[i];SA2 p[3];
     if(t.a>=g->nv||t.b>=g->nv||t.c>=g->nv)return 0;
     p[0]=uv[t.a];p[1]=uv[t.b];p[2]=uv[t.c];
     if(!i){o->umin=o->umax=p[0].u;o->vmin=o->vmax=p[0].v;}
-    unsigned outside=0;
     for(unsigned j=0;j<3;++j){
       o->umin=fminf(o->umin,p[j].u);o->vmin=fminf(o->vmin,p[j].v);
       o->umax=fmaxf(o->umax,p[j].u);o->vmax=fmaxf(o->vmax,p[j].v);
-      outside|=p[j].u<0.f||p[j].u>1.f||p[j].v<0.f||p[j].v>1.f;
     }
+  }
+  if(fit){
+    float u0=fminf(0.f,o->umin),u1=fmaxf(1.f,o->umax);
+    float v0=fminf(0.f,o->vmin),v1=fmaxf(1.f,o->vmax);
+    float upad=(u1-u0)*.06f,vpad=(v1-v0)*.06f;
+    u0-=upad;u1+=upad;v0-=vpad;v1+=vpad;
+    if(u1-u0>4.f||v1-v0>4.f)return 0;
+    fit->u0=u0;fit->v0=v0;fit->u1=u1;fit->v1=v1;
+    for(unsigned i=0;i<4u;++i){
+      double U=(i&1u)?u1:u0,V=(i&2u)?v1:v0;
+      for(unsigned j=0;j<3u;++j){
+        double x=corners[0][j]+U*((double)corners[1][j]-corners[0][j])
+            +V*((double)corners[2][j]-corners[0][j]);
+        if(!isfinite(x)||x<INT32_MIN+1.||x>INT32_MAX-1.)return 0;
+        fit->corners[i][j]=(int32_t)round(x);
+      }
+    }
+    for(unsigned i=0;i<g->nv;++i){
+      uv[i].u=(uv[i].u-u0)/(u1-u0);
+      uv[i].v=(uv[i].v-v0)/(v1-v0);
+    }
+  }
+  for(unsigned i=0;i<g->nt;++i){
+    SATri t=g->triangles[i];SA2 p[3]={uv[t.a],uv[t.b],uv[t.c]};
+    unsigned outside=0;
+    for(unsigned j=0;j<3;++j)outside|=p[j].u<0.f||p[j].u>1.f||p[j].v<0.f||p[j].v>1.f;
     o->clipped+=outside;
     int raster=sa_raster_tri(mask,p[0],p[1],p[2],&remaining);
     o->work=SA_MASK_WORK_CAP-remaining;
@@ -156,6 +183,14 @@ static inline int sa_project(const SAGeometry *g,const int32_t corners[4][3],
     if(i<SA_MASK_SIZE||i>=SA_MASK_SIZE*(SA_MASK_SIZE-1u)||i%SA_MASK_SIZE==0u||i%SA_MASK_SIZE==SA_MASK_SIZE-1u)++o->border;
   }
   return o->covered>0u;
+}
+static inline int sa_project(const SAGeometry *g,const int32_t corners[4][3],
+    uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o){
+  return sa_project_internal(g,corners,mask,o,NULL);
+}
+static inline int sa_project_expanded(const SAGeometry *g,const int32_t corners[4][3],
+    uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o,SAReceiverFit *fit){
+  return fit && sa_project_internal(g,corners,mask,o,fit) && !o->clipped && !o->border;
 }
 /* Same opacity and four-texel triangular feather as the maintained
  * 2002 fix. Separable, coverage union first; no opacity accumulation. */

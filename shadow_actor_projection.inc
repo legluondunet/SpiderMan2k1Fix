@@ -1,7 +1,16 @@
 /* Phase C: derive world-space triangles and a bounded runtime-only mask.
  * No texture replacement yet. No asset data in the diagnostic output. */
 #include "shadow_actor_projection.h"
-static unsigned shadow_projection_mode;
+static unsigned shadow_projection_mode; /* 1 sampled trace; 2 visual trial */
+static uintptr_t shadow_visual_original_quad;
+static uint32_t shadow_visual_quad_copy[0x84u/4u];
+static LONG shadow_visual_quad_flip=-1;
+static int shadow_projection_active_frame(LONG flip){
+  return shadow_projection_mode && flip>=0 && (shadow_projection_mode==2u || flip%60==59);
+}
+#if defined(__i386__)
+static int shadow_visual_install(void);
+#endif
 static SAGeometry shadow_projection_mesh[SHADOW_MESH_ACTORS];
 static uint8_t shadow_projection_mask[SA_MASK_SIZE*SA_MASK_SIZE],shadow_projection_alpha[SA_MASK_SIZE*SA_MASK_SIZE];
 enum { SA_QUEUE_CAP=0x3c00, SA_QUAD_CAP=128 };
@@ -29,7 +38,9 @@ static void shadow_projection_submit(uintptr_t quad,uint32_t first,uint32_t last
   LONG flip=InterlockedCompareExchange(&flip_count,0,0);
   uint32_t vtable,header[4];
   SAQuadEntry *q;
-  if(!shadow_projection_mode || flip<0 || flip%60!=59 ||
+  if(quad==(uintptr_t)shadow_visual_quad_copy && shadow_visual_quad_flip==flip)
+    quad=shadow_visual_original_quad;
+  if(!shadow_projection_active_frame(flip) ||
      GetCurrentThreadId()!=shadow_mesh_thread || last<=first || last-first>4u ||
      last>SA_QUEUE_CAP || !spider_shadow_addr((uint32_t)quad,4) ||
      !shadow_trace_read(quad,&vtable,4) || vtable!=0x53b35cu)return;
@@ -47,7 +58,7 @@ static void shadow_projection_submit(uintptr_t quad,uint32_t first,uint32_t last
 static void shadow_projection_draw(LONG flip,uint32_t idx,uint32_t material,uint32_t count){
   SAQueueEntry *e;
   SAQuadEntry *q;
-  if(!shadow_projection_mode || flip<0 || flip%60!=59 || idx>=SA_QUEUE_CAP)return;
+  if(!shadow_projection_active_frame(flip) || idx>=SA_QUEUE_CAP)return;
   shadow_projection_queue_epoch(flip);
   e=&shadow_projection_queue[idx];
   if(e->flip!=flip || !e->quad || e->material!=material || e->count!=count){++shadow_projection_draw_miss;return;}
@@ -70,7 +81,10 @@ static int shadow_projection_preflight(void){
 #endif
 static void shadow_projection_new_frame(void){
   if(shadow_projection_mode){
-    memset(shadow_projection_mesh,0,sizeof(shadow_projection_mesh));
+    for(unsigned i=0;i<SHADOW_MESH_ACTORS;++i){
+      SAGeometry *g=&shadow_projection_mesh[i];
+      memset(&g->nv,0,sizeof(*g)-offsetof(SAGeometry,nv));
+    }
     memset(shadow_projection_mesh_seq,0,sizeof(shadow_projection_mesh_seq));
   }
 }

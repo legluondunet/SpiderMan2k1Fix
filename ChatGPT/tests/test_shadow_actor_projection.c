@@ -39,6 +39,16 @@ int main(void){
   memset(&g,0,sizeof(g));m[13]=18.f;
   assert(sa_decode_part(&g,m,v,4,f,1,4));assert(sa_project(&g,wall,mask,&p));
   assert(p.covered==SA_MASK_SIZE*SA_MASK_SIZE&&p.border>0);
+  SAReceiverFit fit;
+  /* Expansion maintains world size and creates a transparent feather margin. */
+  g.vertices[0].x=8.f;g.vertices[2].x=8.f;g.vertices[1].x=15.f;g.vertices[3].x=15.f;
+  assert(sa_project(&g,wall,mask,&p)&&p.clipped>0);
+  assert(sa_project_expanded(&g,wall,mask,&p,&fit));
+  assert(p.clipped==0 && p.border==0 && fit.u0<-.5f && fit.u1>1.25f);
+  assert(fit.corners[0][0]<8*4096 && fit.corners[1][0]>15*4096);
+  assert(fit.corners[0][2]==30*4096 && fit.corners[3][2]==30*4096);
+  sa_feather(mask,alpha);assert(alpha[0]==0&&alpha[64*SA_MASK_SIZE+64]==96);
+  g.vertices[0].x=-100.f;assert(!sa_project_expanded(&g,wall,mask,&p,&fit));
   /* Explicitly reject unresolved refs rather than inventing a vertex. */
   memset(&g,0,sizeof(g));vertex(v,0,0,0,2);
   assert(!sa_decode_part(&g,m,v,4,f,1,4)&&g.failed&&g.flags_refused);

@@ -131,3 +131,58 @@ and unmatched draw count. A no-match is not evidence that the object
 did not render; this diagnostic does not authorize texture replacement
 until queue reuse and order have been established. Ordinary launches
 retain the original FOV hook path and unchanged shadows.
+
+## Phase 4 — bounded live silhouette trial
+
+Test C (build 534, c12ff97; log 20261228-052240): 66 sampled
+frames, 171 complete/masked projections (60 player, 111 generic),
+no failed parts, flags, faces, or raster budget overruns. 170
+matched owners each had four queue records submitted/drawn after
+mesh capture; one captured generic owner had no matching quad
+submission (flip 2399); no unmatched eligible draw records. All
+171 masks touched their original receiver edges and had out-of-
+bounds triangles, so texture-only replacement would truncate the
+animation. Native HD coverage at last report 84020/84020.
+
+Test D: **SPIDERMAN2K1FIX_SHADOW_SILHOUETTES=1** alone, Log=1,
+EnhancedShadows=1. The previous projection-only switch is still
+diagnostic. Do not persist the visual trial in the INI or merge
+until tested. The visual switch captures geometry every render
+epoch, with a bounded 32-owner capture, up to 8 silhouette
+textures and 1.6 million raster work units per frame (a single
+candidate may take its own bounded attempt before refusal).
+Relative receiver-plane bounds include the native domain and a
+6% margin for the four-texel feather; reject expansion beyond
+four times the original span or any nonplanar, clipped, invalid
+or incomplete result. No new physical collision surface is
+created. Native world receiver is approximated by its affine
+plane, so an expanded silhouette may extend past a ledge or
+cross a surface seam; verify visually, especially on walls.
+Direction remains orthogonal/provisional rather than a recovered
+light source.
+
+At 0x4098ae the native world-quad loop starts the four corner
+transforms. All ESI accesses in the loop are reads of the quad;
+0x40a36c follows +8 to the next original node. Authenticate
+both windows, substitute ESI only for a render-thread private
+0x84-byte copy after complete geometry, live Shadow2 ownership
+and successful texture upload. Retain the original link,
+material and color; do not write to the native object. The
+existing native submit path, per-vertex depth, clipping,
+widescreen correction and blend policy are retained. The known
+two submit sites map the private copy back to its exact original
+quad; eligible queue draw records authorize one texture binding.
+The private 128x128 A8R8G8B8 mask retains the original resource's
+RGB, uses peak alpha 96/255 and triangular feather, then restores
+the original stage-0 binding after the native draw. Do not replace
+pickup or unmatched/alternate material shadows. If preflight,
+capture, fit or upload fails, no expanded copy is submitted.
+If later bind/state/restore fails, stop expanding further quads;
+a previously submitted expanded quad can have a native oval for
+the remainder of that render epoch. This is a visual experiment,
+not the final production shadow implementation.
+
+Check the first visible silhouettes on the roof, with combat
+near enemies, bank wall/ceiling, and at ledges; observe animation,
+position, duplicate/fragmented shadows, loss of FPS. Supply a
+screenshot and log. No game assets leave the user's runtime.

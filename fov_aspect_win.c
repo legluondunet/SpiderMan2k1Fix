@@ -229,6 +229,8 @@ static SpiderQuadSubmit const quad_original=(SpiderQuadSubmit)(uintptr_t)0x00508
 static unsigned quad_logged,quad_refused;
 static void (*quad_observer)(uintptr_t,uint32_t,uint32_t);
 static uintptr_t quad_owner;
+static int quad_observed_ready;
+int SpiderFOV_WorldQuadObserverReady(void){return quad_observed_ready;}
 void SpiderFOV_SetWorldQuadObserver(void (*observer)(uintptr_t,uint32_t,uint32_t)){
   quad_observer=observer;
 }
@@ -341,6 +343,7 @@ int SpiderFOV_InstallWorldQuadCorrection(void) {
   {
     char trace[8];
     DWORD n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_PROJECTION_TRACE",trace,sizeof(trace));
+    if(n!=1u || trace[0]!='1')n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_SILHOUETTES",trace,sizeof(trace));
     if(n==1u && trace[0]=='1')target=(uintptr_t)quad_submit_observed;
   }
 #endif
@@ -359,6 +362,9 @@ int SpiderFOV_InstallWorldQuadCorrection(void) {
   if(!VirtualProtect(first,(SIZE_T)(second+5-first),old,&restored))
     say("WORLD-QUAD-FOV: warning: native page protection restoration failed");
   installed=1;
+#if defined(__i386__)
+  quad_observed_ready=(target==(uintptr_t)quad_submit_observed);
+#endif
   say("WORLD-QUAD-FOV: native world-quad projection correction installed; two exact calls, X only");
   return 1;
 }

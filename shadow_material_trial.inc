@@ -97,8 +97,12 @@ static int shadow_hd_registry_draw(void *self,D3DPRIMITIVETYPE type,DWORD fvf,
   ++shadow_hd_frame_candidates;++shadow_hd_total_candidates;
   shadow_projection_draw(flip,idx,material,record_count);
   if(SUCCEEDED(IDirect3DDevice7_GetTexture(device,0,&tex)) && tex &&
-     (uintptr_t)tex==(uintptr_t)named)
-    replaced=shadow_hd_draw(device,tex,type,fvf,drawn,count,flags,result);
+     (uintptr_t)tex==(uintptr_t)named){
+#if defined(__i386__)
+    replaced=shadow_visual_draw(flip,idx,material,record_count,device,tex,type,fvf,drawn,count,flags,result);
+#endif
+    if(!replaced)replaced=shadow_hd_draw(device,tex,type,fvf,drawn,count,flags,result);
+  }
   if(tex)IDirectDrawSurface7_Release(tex);
   if(replaced && SUCCEEDED(*result) && shadow_hd_enabled){
     ++shadow_hd_frame_draws;++shadow_hd_total_draws;

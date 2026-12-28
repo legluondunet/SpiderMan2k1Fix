@@ -25,9 +25,9 @@ static void __cdecl shadow_actor_mesh_observe(const uint32_t *s) {
   unsigned char body[0x20],head[28],records[SHADOW_MESH_MAX_VERTS*16u];
   ShadowMeshActor *a;
   LONG flip;
-  if(!shadow_mesh_installed || shadow_actor_inventory_count>=120u)return;
+  if(!shadow_mesh_installed || (shadow_projection_mode!=2u && shadow_actor_inventory_count>=120u))return;
   flip=InterlockedCompareExchange(&flip_count,0,0);
-  if(flip<0 || flip%60!=59 || GetCurrentThreadId()!=shadow_mesh_thread)return;
+  if(flip<0 || (shadow_projection_mode!=2u && flip%60!=59) || GetCurrentThreadId()!=shadow_mesh_thread)return;
   if(s[9]==0x475d83u){path=0;material=s[11];matrix=s[12];}
   else if(s[9]==0x475d9au){path=1;material=s[13];matrix=s[11];}
   else return;
@@ -130,6 +130,8 @@ static void shadow_mesh_arm(void){
   unsigned geometry=(n==1u && mode[0]=='1');
   n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_PROJECTION_TRACE",mode,sizeof(mode));
   shadow_projection_mode=(n==1u && mode[0]=='1');
+  n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_SILHOUETTES",mode,sizeof(mode));
+  if(n==1u && mode[0]=='1')shadow_projection_mode=2u;
   if(!geometry && !shadow_projection_mode)return;
 #if defined(__i386__)
   if(shadow_projection_mode && !shadow_projection_preflight()){
@@ -145,8 +147,13 @@ static void shadow_mesh_arm(void){
     "SHADOW-MESH: preflight refused; native render preserved");
 #if defined(__i386__)
   if(shadow_projection_mode && shadow_mesh_installed)SpiderFOV_SetWorldQuadObserver(shadow_projection_submit);
+  if(shadow_projection_mode==2u && (!shadow_mesh_installed || !SpiderFOV_WorldQuadObserverReady() || !shadow_visual_install())){
+    shadow_projection_mode=1u;
+    log_line("SHADOW-VISUAL: preflight refused; original rendering preserved");
+  }
 #endif
-  if(shadow_projection_mode)log_line("SHADOW-PROJECTION: runtime triangle decoding and receiver-plane mask diagnostic; no render changes");
+  if(shadow_projection_mode==1u)log_line("SHADOW-PROJECTION: runtime triangle decoding and receiver-plane mask diagnostic; no render changes");
+  if(shadow_projection_mode==2u)log_line("SHADOW-VISUAL: opt-in continuous runtime silhouettes; native receiver copies only");
 }
 static void shadow_mesh_report(LONG flip,const SpiderShadowInventory *r){
   unsigned i,j;
@@ -177,6 +184,6 @@ static void shadow_mesh_report(LONG flip,const SpiderShadowInventory *r){
       a->plain,a->derived,a->reference,a->refused,a->duplicate,
       a->origin_min[0],a->origin_min[1],a->origin_min[2],a->origin_max[0],a->origin_max[1],a->origin_max[2]);
     log_line(line);
-    shadow_projection_report(flip,s,a,(unsigned)(a-shadow_mesh_actors));
+    if(shadow_projection_mode!=2u)shadow_projection_report(flip,s,a,(unsigned)(a-shadow_mesh_actors));
   }
 }
