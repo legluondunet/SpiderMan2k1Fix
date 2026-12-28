@@ -382,3 +382,36 @@ showed a material improvement for sparse masks (roughly 60-85% less
 filter time for 36-64 texel square source bounds), not a whole-game
 FPS prediction. An earlier covered-row raster shortcut showed
 inconsistent timing and was not retained.
+
+## Phase 12 — bounded texture updates
+
+The last supplied gameplay log (541) averaged about 357 us for the
+sampled texture upload path. Builds 542/543 still await a controlled
+gameplay comparison. Do not equate bytes written with GPU time.
+
+For an already initialized, non-lost texture with identical RGB,
+compare the new alpha with the successfully uploaded alpha. A precise
+changed-pixel rectangle includes zeroed old pixels as well as new
+coverage. Align its sides outward to four texels and use a partial
+DirectDrawSurface7 Lock/Unlock with the same RECT when it covers at
+most 75% of the texture. Otherwise use the existing full upload.
+Identical alpha and RGB still require no transfer; a new/lost surface
+or changed RGB always gets a complete initialization. A partial lock
+refusal or invalid descriptor disables partial locks for the session
+and retries the full write; an unlock failure retains the existing
+safe visual failure path. The whole texture remains byte-identical
+to a full update; render pose, projection, feather, UVs and sampling
+are unchanged. Microsoft documents rectangle-scoped Lock and matching
+Unlock: https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-lock
+and https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-unlock
+
+The opt-in silhouette build defaults to the dirty-rectangle path.
+SPIDERMAN2K1FIX_SHADOW_UPLOAD=full forces the prior full-upload
+behavior for a same-build A/B comparison. SHADOW-TEXTURE-UPLOAD
+reports full/partial/refused counters and the total requested texels.
+These counters measure writes requested by this fix, not actual GPU
+bus traffic. The synthetic test compares complete resulting textures
+byte-for-byte, moving silhouettes, old-pixel clearing, RGB changes,
+dense/empty masks, 240 random changed regions and padded pitches.
+Actual driver compatibility and upload latency require gameplay
+validation; retain full mode if any discrepancy is observed.

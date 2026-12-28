@@ -87,3 +87,18 @@ def test_visual_mode_independent_of_log():
     mesh=(ROOT/"shadow_actor_mesh.inc").read_text()
     assert "shadow_trace_read(material,header,material_size)" in mesh
     assert "face_stream=header[1];prepared_nv=header[4];" in mesh
+
+@pytest.mark.skipif(not shutil.which("gcc"),reason="host C compiler unavailable")
+def test_shadow_actor_upload_rect(tmp_path):
+    exe=tmp_path/"upload"
+    subprocess.run(["gcc","-std=gnu11","-Wall","-Wextra","-Werror",
+        str(ROOT/"ChatGPT/tests/test_shadow_actor_upload.c"),"-lm","-o",str(exe)],check=True)
+    subprocess.run([str(exe)],check=True)
+
+def test_shadow_actor_partial_lock_fallback():
+    visual=(ROOT/"shadow_actor_visual.inc").read_text()
+    assert "IDirectDrawSurface7_Lock(slot->texture,region" in visual
+    assert "IDirectDrawSurface7_Unlock(slot->texture,region)" in visual
+    assert "plan=SA_UPLOAD_FULL;dirty=(SAUploadRect){0,0,SA_MASK_SIZE,SA_MASK_SIZE}" in visual
+    assert "slot->alpha_rgb==shadow_hd_rgb8" in visual
+    assert "SPIDERMAN2K1FIX_SHADOW_UPLOAD" in visual

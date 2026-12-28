@@ -2,6 +2,7 @@
  * copy; each texture belongs to one exact quad and render epoch. No game
  * object, collision plane, model resource, or original texture is modified. */
 #if defined(__i386__)
+#include "shadow_actor_upload.h"
 enum { SA_VISUAL_CAP=8, SA_VISUAL_PICKUP_CAP=3, SA_VISUAL_FRAME_WORK=1600000 };
 typedef struct {
   IDirectDrawSurface7 *texture;
@@ -10,6 +11,7 @@ typedef struct {
   unsigned draws,cache_valid,alpha_valid;
   uintptr_t cached_owner,cached_quad;
   unsigned nv,nt,cached_pickup;
+  uint32_t alpha_rgb;
   int32_t corners[4][3];
   SAReceiverFit fit;
   SA3 vertices[SA_VERT_CAP];
@@ -23,6 +25,9 @@ static unsigned shadow_visual_used,shadow_visual_pickups,shadow_visual_work,shad
 static unsigned shadow_visual_frames,shadow_visual_prepared,shadow_visual_draws;
 static unsigned shadow_visual_refused,shadow_visual_failed,shadow_visual_unused,shadow_visual_budget,shadow_visual_pickup_budget;
 static unsigned shadow_visual_cache_hits,shadow_visual_upload_hits,shadow_visual_uploads;
+static unsigned shadow_visual_partial_uploads,shadow_visual_full_uploads,shadow_visual_partial_refused;
+static unsigned shadow_visual_force_full;
+static uint64_t shadow_visual_uploaded_texels;
 static unsigned shadow_visual_pickup_oblique,shadow_visual_pickup_ortho,shadow_visual_pickup_fallback;
 static unsigned shadow_visual_feather_crop,shadow_visual_feather_full;
 static unsigned shadow_visual_reason[5]; /* no owner, incomplete, packed/decoder, fit, alias */
@@ -63,6 +68,9 @@ static void shadow_visual_finish_frame(LONG next_flip){
       (long)(next_flip-1),shadow_visual_cache_hits,shadow_visual_upload_hits,shadow_visual_uploads,
       shadow_visual_reason[0],shadow_visual_reason[1],shadow_visual_reason[2],shadow_visual_reason[3],shadow_visual_reason[4],
       shadow_mesh_capture_us(),shadow_visual_us(0),shadow_visual_us(1),shadow_visual_us(2),shadow_mesh_capture_samples,shadow_visual_stage_n[0],shadow_visual_stage_n[1],shadow_visual_stage_n[2],shadow_visual_feather_crop,shadow_visual_feather_full);log_line(line);
+    snprintf(line,sizeof(line),"SHADOW-TEXTURE-UPLOAD: flip=%ld mode=%s partial=%u full=%u refused=%u texels=%llu",
+      (long)(next_flip-1),shadow_visual_force_full?"full":"dirty",shadow_visual_partial_uploads,
+      shadow_visual_full_uploads,shadow_visual_partial_refused,(unsigned long long)shadow_visual_uploaded_texels);log_line(line);
     snprintf(line,sizeof(line),"SHADOW-PICKUP-STYLE: flip=%ld oblique25=%u orthogonal=%u native-fallback=%u",
       (long)(next_flip-1),shadow_visual_pickup_oblique,shadow_visual_pickup_ortho,shadow_visual_pickup_fallback);log_line(line);
   }
@@ -82,10 +90,14 @@ static int shadow_visual_upload(SAVisualSlot *slot,IDirectDrawSurface7 *source,c
   IDirectDraw7 *dd=NULL;
   IUnknown *owner=NULL;
   HRESULT hr;int ok;
+  SAUploadRect dirty;
+  unsigned plan;
   if(slot->texture && IDirectDrawSurface7_IsLost(slot->texture)!=DD_OK){
     IDirectDrawSurface7_Release(slot->texture);slot->texture=NULL;slot->alpha_valid=0;
   }
-  if(slot->texture && slot->alpha_valid && !memcmp(slot->alpha,alpha,sizeof(slot->alpha))){
+  plan=sa_upload_plan(slot->alpha,alpha,slot->texture && slot->alpha_valid,
+    slot->alpha_rgb==shadow_hd_rgb8,!shadow_visual_force_full && !shadow_visual_partial_refused,&dirty);
+  if(plan==SA_UPLOAD_NONE){
     ++shadow_visual_upload_hits;return 1;
   }
   if(!slot->texture){
@@ -113,20 +125,37 @@ static int shadow_visual_upload(SAVisualSlot *slot,IDirectDrawSurface7 *source,c
       slot->texture=NULL;return 0;
     }
   }
-  memset(&desc,0,sizeof(desc));desc.dwSize=sizeof(desc);
-  if(FAILED(IDirectDrawSurface7_Lock(slot->texture,NULL,&desc,DDLOCK_WAIT|DDLOCK_WRITEONLY,NULL)))return 0;
-  ok=desc.lpSurface && desc.lPitch>=SA_MASK_SIZE*4 && desc.lPitch<=65536 &&
-    desc.ddpfPixelFormat.dwRGBBitCount==32u && desc.ddpfPixelFormat.dwRGBAlphaBitMask==0xff000000u &&
-    desc.ddpfPixelFormat.dwRBitMask==0x00ff0000u && desc.ddpfPixelFormat.dwGBitMask==0x0000ff00u &&
-    desc.ddpfPixelFormat.dwBBitMask==0xffu;
-  if(ok)for(unsigned y=0;y<SA_MASK_SIZE;++y)for(unsigned x=0;x<SA_MASK_SIZE;++x){
-    DWORD pixel=((DWORD)alpha[y*SA_MASK_SIZE+x]<<24)|shadow_hd_rgb8;
-    memcpy((BYTE*)desc.lpSurface+(size_t)y*(size_t)desc.lPitch+x*4u,&pixel,4);
+  /* Partial locks are optional. A driver's refusal (or invalid lock
+   * descriptor) only disables this optimization; retry the full mask.
+   * Never reuse cached texels after a failed upload or on a new surface. */
+  slot->alpha_valid=0;
+  for(;;){
+    RECT rect={(LONG)dirty.x0,(LONG)dirty.y0,(LONG)dirty.x1,(LONG)dirty.y1};
+    RECT *region=plan==SA_UPLOAD_PARTIAL?&rect:NULL;
+    memset(&desc,0,sizeof(desc));desc.dwSize=sizeof(desc);
+    hr=IDirectDrawSurface7_Lock(slot->texture,region,&desc,DDLOCK_WAIT|DDLOCK_WRITEONLY,NULL);
+    if(SUCCEEDED(hr)){
+      ok=desc.lpSurface && desc.lPitch>=(LONG)((dirty.x1-dirty.x0)*4u) && desc.lPitch<=65536 &&
+        desc.ddpfPixelFormat.dwRGBBitCount==32u && desc.ddpfPixelFormat.dwRGBAlphaBitMask==0xff000000u &&
+        desc.ddpfPixelFormat.dwRBitMask==0x00ff0000u && desc.ddpfPixelFormat.dwGBitMask==0x0000ff00u &&
+        desc.ddpfPixelFormat.dwBBitMask==0xffu;
+      if(ok)sa_upload_write(desc.lpSurface,(size_t)desc.lPitch,alpha,shadow_hd_rgb8,dirty);
+      /* Unlock the exact same rectangle. An unlock failure invalidates
+       * this texture; do not retry an uncertain outstanding lock. */
+      if(FAILED(IDirectDrawSurface7_Unlock(slot->texture,region)))return 0;
+      if(ok){
+        slot->alpha_valid=1;slot->alpha_rgb=shadow_hd_rgb8;
+        memcpy(slot->alpha,alpha,sizeof(slot->alpha));++shadow_visual_uploads;
+        shadow_visual_uploaded_texels+=sa_upload_area(dirty);
+        if(plan==SA_UPLOAD_PARTIAL)++shadow_visual_partial_uploads;else ++shadow_visual_full_uploads;
+        return 1;
+      }
+    }
+    if(plan!=SA_UPLOAD_PARTIAL)return 0;
+    ++shadow_visual_partial_refused;
+    log_line("SHADOW-TEXTURE-UPLOAD: partial lock refused; retrying full texture updates");
+    plan=SA_UPLOAD_FULL;dirty=(SAUploadRect){0,0,SA_MASK_SIZE,SA_MASK_SIZE};
   }
-  if(FAILED(IDirectDrawSurface7_Unlock(slot->texture,NULL)))ok=0;
-  slot->alpha_valid=(unsigned)ok;
-  if(ok){memcpy(slot->alpha,alpha,sizeof(slot->alpha));++shadow_visual_uploads;}
-  return ok;
 }
 /* Resolve from the live captured actor, not a texture/size heuristic. The
  * exact owner fields were authenticated by the inventory and queue tests.
@@ -174,7 +203,7 @@ static SAVisualSlot *shadow_visual_slot(uintptr_t quad,LONG flip){
 }
 static int shadow_visual_same(const SAVisualSlot *s,uintptr_t quad,uintptr_t owner,
     const SAGeometry *g,const int32_t corners[4][3],unsigned pickup){
-  return s->cached_pickup==pickup && s->cache_valid && s->alpha_valid && s->texture && s->cached_quad==quad && s->cached_owner==owner &&
+  return s->cached_pickup==pickup && s->cache_valid && s->alpha_valid && s->alpha_rgb==shadow_hd_rgb8 && s->texture && s->cached_quad==quad && s->cached_owner==owner &&
     s->nv==g->nv && s->nt==g->nt && !memcmp(s->corners,corners,sizeof(s->corners)) &&
     !memcmp(s->vertices,g->vertices,g->nv*sizeof(g->vertices[0])) &&
     !memcmp(s->triangles,g->triangles,g->nt*sizeof(g->triangles[0])) &&
@@ -276,6 +305,9 @@ static void __attribute__((naked,noinline,used)) shadow_visual_quad_entry(void){
     "pushl $0x4098b7\n\tret");
 }
 static int shadow_visual_install(void){
+  char upload[8];
+  DWORD n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_UPLOAD",upload,sizeof(upload));
+  shadow_visual_force_full=n==4u && !memcmp(upload,"full",4);
   static const BYTE entry[]={0x8b,0x46,0x10,0x8b,0x56,0x18,0x8b,0x4e,0x14};
   static const BYTE next[]={0x8b,0x76,0x08,0x83,0xc4,0x60,0x85,0xf6,0x0f,0x85,0x2c,0xf5,0xff,0xff};
   BYTE patch[sizeof(entry)]={0xe9,0,0,0,0,0x90,0x90,0x90,0x90};
