@@ -43,5 +43,12 @@ int main(void){
   shadow_mesh_report(59,&r);shadow_mesh_report(60,&r);
   flip_count=119;s[4]=0;s[9]=0x475d9a;s[11]=matrix;s[13]=material;
   shadow_actor_mesh_observe(s);assert(shadow_mesh_actors[0].calls==1 && shadow_mesh_flip==119);
+  shadow_projection_mode=1;
+  shadow_projection_submit(owner,0,1); /* rejects wrong vtable */
+  shadow_projection_draw(119,1,7,3);assert(shadow_projection_draw_miss==1);
+  shadow_projection_queue[1]=(SAQueueEntry){owner,7,3,1,119};
+  shadow_projection_draw(119,1,7,3);
+  assert(shadow_projection_quad_count==1 && shadow_projection_quads[0].drawn==1);
+  shadow_projection_draw(179,1,7,3);assert(shadow_projection_draw_miss==1);
   puts("shadow actor mesh dispatch: OK");
 }

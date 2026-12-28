@@ -95,6 +95,7 @@ static int shadow_hd_registry_draw(void *self,D3DPRIMITIVETYPE type,DWORD fvf,
   if(!named || material!=named ||
      !SpiderShadowDraw_Eligible(path,type,fvf,count,record_count,material,named))return 0;
   ++shadow_hd_frame_candidates;++shadow_hd_total_candidates;
+  shadow_projection_draw(flip,idx,material,record_count);
   if(SUCCEEDED(IDirect3DDevice7_GetTexture(device,0,&tex)) && tex &&
      (uintptr_t)tex==(uintptr_t)named)
     replaced=shadow_hd_draw(device,tex,type,fvf,drawn,count,flags,result);

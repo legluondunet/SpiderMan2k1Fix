@@ -16,7 +16,11 @@ static void shadow_actor_inventory_frame(LONG next_flip) {
     static const BYTE generic[]={0x8b,0x86,0xcc,0x00,0x00,0x00,0x33,0xff};
     DWORD n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_ACTOR_TRACE",mode,sizeof(mode));
     shadow_actor_inventory_mode=-1;
-    if(!debug_log_enabled || n!=1u || mode[0]!='1')return;
+    if(!debug_log_enabled)return;
+    if(n!=1u || mode[0]!='1'){
+      n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_PROJECTION_TRACE",mode,sizeof(mode));
+      if(n!=1u || mode[0]!='1')return;
+    }
     if(!shadow_trace_signature(0x40900bu,quad_list,sizeof(quad_list)) ||
        !shadow_trace_signature(0x4c2afbu,player,sizeof(player)) ||
        !shadow_trace_signature(0x4c2d43u,alt,sizeof(alt)) ||

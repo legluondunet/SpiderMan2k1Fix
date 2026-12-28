@@ -80,3 +80,54 @@ model geometry, textures, or triangle arrays are written to the log.
 Calls can be declined by the inner renderer or culled; neither this
 diagnostic nor phase 1 is proof of visibility. Quad attribution, exact
 polygon decoding and world-space projection remain future work.
+
+## Phase 3 — private receiver-plane mask and queue provenance
+
+Build 533 (4ef8143), Windows native trace 20261228-001750: 81/81 matched
+sample frames, no overflow. All 78 player receiver samples (including
+one alternate receiver) matched 18/18 prepared part dispatches, 1161
+vertex records and 1980 face records each. Generic actors matched 121
+of 174 inventory entries, 15/15 parts and either 205/212 or 465/665
+vertices/faces. The 53 unassociated entries are not proof of a missed
+render: inventory includes actors outside actual dispatch. Zero stream
+or matrix refusals or duplicate parts in matching samples. All selected
+geometry used the prepared path; alternate packed path not proven.
+HD coverage 80658/80658. Matrix translations are consistent with
+actor position divided by 4096; absolute basis and projection still
+require runtime coverage validation.
+
+Set ONLY SPIDERMAN2K1FIX_SHADOW_PROJECTION_TRACE=1, with Log=1 and
+EnhancedShadows=1. It automatically enables phases 1 and 2. At sampled
+flips (unchanged cadence), reconstruct per-owner geometry on the
+verified prepared dispatch path. The row-vector float matrix consumes
+the native local XYZ; flag 1 exports an ordered vertex (native reverse
+slots 999 onward), flag 2 resolves the corresponding export ordinal,
+flag 16 requires an unsupported derived vertex and fails closed.
+Material +4 is the 56-byte face stream, +0x10 its prepared vertex
+count. For four face indices at +12, the native sequence at 0x477937
+creates two triangles (0,1,2) and (2,1,3); degenerate triangles are
+discarded. Reuse an extra UV-seam index only from the authenticated
+source byte and never silently invent missing references. Exclude the
+native disabled bit. Validate all native code anchors and bound every
+memory read, geometry array, and raster budget.
+
+Project the union of triangles orthogonally to the exact receiver
+plane, preserving the original quad size in this test. Gram basis
+supports slanted surfaces, but reject significant nonplanarity.
+Log unbounded UV extents, clipping/border, coverage, raster work and
+feathered alpha sum/peak. The private 128x128 binary union uses a
+four-texel triangular feather with 96/255 peak (the maintained
+SpiderMan2k2Fix visual policy). No mask data leaves memory. Normal
+projection is a provisional direction, not a recovered scene light.
+No visible shadow is changed yet.
+
+In the same opt-in, capture the exact ESI base quad at the already
+authenticated world-quad FOV submissions without modifying the
+existing X correction. Observe the queue cursor before/after the
+original 0x508550 submission and correlate new 240-byte records with
+eligible actual D3D7 draw calls using frame, index, material and count.
+Log per-quad queue submits, draws, first submit after last mesh,
+and unmatched draw count. A no-match is not evidence that the object
+did not render; this diagnostic does not authorize texture replacement
+until queue reuse and order have been established. Ordinary launches
+retain the original FOV hook path and unchanged shadows.

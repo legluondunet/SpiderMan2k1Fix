@@ -13,6 +13,7 @@ static ShadowMeshActor shadow_mesh_actors[SHADOW_MESH_ACTORS];
 static LONG shadow_mesh_flip=-1;
 static DWORD shadow_mesh_thread;
 static unsigned shadow_mesh_count,shadow_mesh_overflow,shadow_mesh_installed;
+#include "shadow_actor_projection.inc"
 static unsigned shadow_mesh_finite(uint32_t bits) {return (bits&0x7f800000u)!=0x7f800000u;}
 /* pushfl/pushal layout, followed by the unmodified call frame. EBP is
  * the live CBody, EBX the logical part (actual LOD mesh is argument 1). */
@@ -35,6 +36,7 @@ static void __cdecl shadow_actor_mesh_observe(const uint32_t *s) {
   if(shadow_mesh_flip!=flip){
     shadow_mesh_flip=flip;shadow_mesh_count=shadow_mesh_overflow=0;
     memset(shadow_mesh_actors,0,sizeof(shadow_mesh_actors));
+    shadow_projection_new_frame();
   }
   for(i=0;i<shadow_mesh_count && shadow_mesh_actors[i].owner!=owner;++i){}
   if(i==shadow_mesh_count){
@@ -82,6 +84,7 @@ static void __cdecl shadow_actor_mesh_observe(const uint32_t *s) {
     a->plain+=vertices;
   }
   ++a->valid_stream;a->vertices+=vertices;a->faces+=faces;
+  shadow_projection_part((unsigned)(a-shadow_mesh_actors),path,material,m,records,vertices,faces);
 }
 #if defined(__i386__)
 /* Preserve all integer registers/flags; the original call has an empty
@@ -124,13 +127,26 @@ static int shadow_mesh_install(void){
 static void shadow_mesh_arm(void){
   char mode[8];
   DWORD n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_GEOMETRY_TRACE",mode,sizeof(mode));
-  if(n!=1u || mode[0]!='1')return;
+  unsigned geometry=(n==1u && mode[0]=='1');
+  n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_PROJECTION_TRACE",mode,sizeof(mode));
+  shadow_projection_mode=(n==1u && mode[0]=='1');
+  if(!geometry && !shadow_projection_mode)return;
 #if defined(__i386__)
+  if(shadow_projection_mode && !shadow_projection_preflight()){
+    shadow_projection_mode=0;
+    log_line("SHADOW-PROJECTION: decoder signature refused; original rendering preserved");
+    if(!geometry)return;
+  }
+
   shadow_mesh_thread=GetCurrentThreadId();
   shadow_mesh_installed=(unsigned)shadow_mesh_install();
 #endif
   log_line(shadow_mesh_installed?"SHADOW-MESH: exact native part dispatch observer armed; original calls retained":
     "SHADOW-MESH: preflight refused; native render preserved");
+#if defined(__i386__)
+  if(shadow_projection_mode && shadow_mesh_installed)SpiderFOV_SetWorldQuadObserver(shadow_projection_submit);
+#endif
+  if(shadow_projection_mode)log_line("SHADOW-PROJECTION: runtime triangle decoding and receiver-plane mask diagnostic; no render changes");
 }
 static void shadow_mesh_report(LONG flip,const SpiderShadowInventory *r){
   unsigned i,j;
@@ -140,6 +156,11 @@ static void shadow_mesh_report(LONG flip,const SpiderShadowInventory *r){
     (long)flip,shadow_mesh_flip==flip,shadow_mesh_flip==flip?shadow_mesh_count:0,
     shadow_mesh_flip==flip?shadow_mesh_overflow:0);
   log_line(line);
+  if(shadow_projection_mode){
+    snprintf(line,sizeof(line),"SHADOW-PROJECTION-QUEUE: flip=%ld matching-epoch=%u quads=%u unmatched-draws=%u",
+      (long)flip,shadow_projection_queue_flip==flip,shadow_projection_queue_flip==flip?shadow_projection_quad_count:0,
+      shadow_projection_queue_flip==flip?shadow_projection_draw_miss:0);log_line(line);
+  }
   if(shadow_mesh_flip!=flip)return;
   for(i=0;i<r->count;++i){
     const SpiderShadowReceiverSample *s=&r->samples[i];
@@ -156,5 +177,6 @@ static void shadow_mesh_report(LONG flip,const SpiderShadowInventory *r){
       a->plain,a->derived,a->reference,a->refused,a->duplicate,
       a->origin_min[0],a->origin_min[1],a->origin_min[2],a->origin_max[0],a->origin_max[1],a->origin_max[2]);
     log_line(line);
+    shadow_projection_report(flip,s,a,(unsigned)(a-shadow_mesh_actors));
   }
 }
