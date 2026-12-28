@@ -24,3 +24,10 @@ def test_actor_inventory_is_opt_in_passive():
     for forbidden in ("VirtualProtect(", "WriteProcessMemory(", "SetTexture(", "DrawPrimitive(", "CreateSurface("):
         assert forbidden not in runtime
     assert hd.index("shadow_actor_inventory_frame(next_flip);") < hd.index("shadow_hd_frame_candidates=shadow_hd_frame_draws=shadow_hd_frame_fallback=0;")
+
+@pytest.mark.skipif(not shutil.which("gcc"),reason="host C compiler unavailable")
+def test_shadow_actor_mesh_dispatch_synthetic(tmp_path):
+    exe=tmp_path/"mesh"
+    subprocess.run(["gcc","-std=gnu11","-Wall","-Wextra","-Werror",
+        str(ROOT/"ChatGPT/tests/test_shadow_actor_mesh.c"),"-o",str(exe)],check=True)
+    subprocess.run([str(exe)],check=True)

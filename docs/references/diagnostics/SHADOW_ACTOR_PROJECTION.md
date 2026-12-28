@@ -49,3 +49,34 @@ Test a rooftop, a fight near enemies, then the bank wall/ceiling if
 available. Send the log. Next phase: correlate exact native quad submission
 with same-presentation actor geometry; establish world-space transforms
 and projected triangle coverage, then propose an opt-in visual replacement.
+
+## Phase 2 — native model-part dispatch
+
+Test A on build d6ddecf produced 73 sampled frames. The owner inventory
+identified the player (18 candidate model parts), generic actors (15
+candidate parts for resource 9), and pickups separately. A vertical receiver
+was observed. No list errors or aliases occurred; four named quads were
+unclaimed across four samples. The native HD coverage counter showed no
+fallback. These measurements do not establish per-actor visibility.
+
+Test B additionally requires SPIDERMAN2K1FIX_SHADOW_GEOMETRY_TRACE=1.
+Once the receiver observer is armed on the render thread, authenticate both
+mesh dispatch calls and their native target entries. The EBP actor and
+EBX logical part are live at 0x475d7e/0x475d95, after native LOD selection
+and interpolation. The original cdecl call frame and return PC are retained.
+The two targets have different argument orders: (mesh,prepared,matrix,0)
+and (mesh,matrix,0,prepared). No modification to the 60 FPS hooks.
+
+On the same sampled flip as phase 1, record bounded owner/part dispatch
+counts and correlate to the native receiver ownership. The prepared path
+at 0x476d00 uses 16-byte vertex records obtained through prepared +0;
+flags at +12 distinguish direct, derived and referenced records. The
+alternate 0x478180 path uses packed eight-byte vertex records from mesh
++0x1c. Both use header +2/+6 counts and receive a 4x4 float transform.
+Report stream-read coverage and finite-matrix coverage independently,
+and aggregate only the translation bounds of the submitted matrix (native
+matrix coordinates, not yet authenticated as world coordinates). No full
+model geometry, textures, or triangle arrays are written to the log.
+Calls can be declined by the inner renderer or culled; neither this
+diagnostic nor phase 1 is proof of visibility. Quad attribution, exact
+polygon decoding and world-space projection remain future work.

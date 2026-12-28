@@ -3,6 +3,7 @@
 #include "shadow_actor_inventory.h"
 static int shadow_actor_inventory_mode;
 static unsigned shadow_actor_inventory_count;
+#include "shadow_actor_mesh.inc"
 static void shadow_actor_inventory_frame(LONG next_flip) {
   SpiderShadowInventory r;
   unsigned i;
@@ -24,6 +25,7 @@ static void shadow_actor_inventory_frame(LONG next_flip) {
     }
     shadow_actor_inventory_mode=1;
     log_line("SHADOW-ACTOR: read-only receiver inventory armed; exact native player/generic sources; no render changes");
+    shadow_mesh_arm();
   }
   if(shadow_actor_inventory_mode!=1 || shadow_actor_inventory_count>=120u ||
        next_flip%60!=0 || !shadow_hd_frame_candidates ||
@@ -34,6 +36,7 @@ static void shadow_actor_inventory_frame(LONG next_flip) {
     (long)(next_flip-1),shadow_actor_inventory_count,r.quads,r.named,r.player_direct,
     r.player_alt,r.generic,r.pickup,r.unmatched,r.aliases,r.quad_incomplete,r.body_incomplete,shadow_hd_frame_candidates);
   log_line(line);
+  shadow_mesh_report(next_flip-1,&r);
   for(i=0;i<r.count;++i){
     const SpiderShadowReceiverSample *s=&r.samples[i];
     snprintf(line,sizeof(line),"SHADOW-ACTOR-RECEIVER: kind=%u owner=%08lX class=%08lX quad=%08lX material=%08lX named=%u resource=%u parts-candidate=%u color=%06X actor=(%ld,%ld,%ld) corners=(%ld,%ld,%ld)/(%ld,%ld,%ld)/(%ld,%ld,%ld)/(%ld,%ld,%ld)",
