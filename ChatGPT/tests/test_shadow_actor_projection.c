@@ -118,8 +118,20 @@ static void check_pickup(void){
   g.vertices[0].y=-1600.f;
   assert(!sa_project_pickup(&g,floor,mask,&p,&fit));
 }
+static void check_receiver_steep(void){
+  const int32_t floor[4][3]={{0,0,0},{409600,0,0},{0,0,409600},{409600,0,409600}};
+  const int32_t wall[4][3]={{0,-409600,0},{409600,-409600,0},{0,0,0},{409600,0,0}};
+  const int32_t reverse[4][3]={{409600,0,0},{0,0,0},{409600,-409600,0},{0,-409600,0}};
+  const int32_t slope[4][3]={{0,-409600,0},{409600,-409600,0},{0,0,409600},{409600,0,409600}};
+  const int32_t degenerate[4][3]={{0}};
+  assert(!sa_receiver_steep(floor));
+  assert(sa_receiver_steep(wall) && sa_receiver_steep(reverse));
+  assert(!sa_receiver_steep(slope) && !sa_receiver_steep(degenerate));
+  assert(sa_receiver_top(wall)==-409600 && sa_receiver_top(reverse)==-409600);
+  assert(sa_receiver_top(floor)==0);
+}
 int main(void){
-  check_feather();check_cropped_feather();check_raster();check_pickup();
+  check_receiver_steep();check_feather();check_cropped_feather();check_raster();check_pickup();
   static SAGeometry g;
   uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],alpha[SA_MASK_SIZE*SA_MASK_SIZE];
   SAProjection p;

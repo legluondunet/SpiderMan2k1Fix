@@ -24,6 +24,29 @@ static inline uint16_t sa_u16(const unsigned char *p){uint16_t n;memcpy(&n,p,2);
 static inline uint32_t sa_u32(const unsigned char *p){uint32_t n;memcpy(&n,p,4);return n;}
 static inline SA3 sa_sub(SA3 a,SA3 b){return (SA3){a.x-b.x,a.y-b.y,a.z-b.z};}
 static inline float sa_dot(SA3 a,SA3 b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+/* World Y points down. Only authenticated, nondegenerate steep
+ * receiver quads qualify for the targeted native-wall A/B diagnostic.
+ * This is a plane classification, NOT a world polygon/edge test. */
+static inline int sa_receiver_steep(const int32_t corners[4][3]){
+  SA3 u,v,n;
+  u=(SA3){(float)((double)corners[1][0]-corners[0][0]),
+          (float)((double)corners[1][1]-corners[0][1]),
+          (float)((double)corners[1][2]-corners[0][2])};
+  v=(SA3){(float)((double)corners[2][0]-corners[0][0]),
+          (float)((double)corners[2][1]-corners[0][1]),
+          (float)((double)corners[2][2]-corners[0][2])};
+  /* Normalize fixed-point coordinates before squaring cross products. */
+  u.x/=4096.f;u.y/=4096.f;u.z/=4096.f;
+  v.x/=4096.f;v.y/=4096.f;v.z/=4096.f;
+  n=(SA3){u.y*v.z-u.z*v.y,u.z*v.x-u.x*v.z,u.x*v.y-u.y*v.x};
+  float nn=sa_dot(n,n);
+  return isfinite(nn)&&nn>1.f&&n.y*n.y<=.25f*nn;
+}
+static inline int32_t sa_receiver_top(const int32_t corners[4][3]){
+  int32_t y=corners[0][1];
+  for(unsigned i=1;i<4u;++i)if(corners[i][1]<y)y=corners[i][1];
+  return y;
+}
 static inline int sa_finite(SA3 a){return isfinite(a.x)&&isfinite(a.y)&&isfinite(a.z)&&
   fabsf(a.x)<1000000.f&&fabsf(a.y)<1000000.f&&fabsf(a.z)<1000000.f;}
 static inline int sa_matrix_valid(const float m[16]){

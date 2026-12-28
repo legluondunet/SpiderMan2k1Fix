@@ -415,3 +415,33 @@ byte-for-byte, moving silhouettes, old-pixel clearing, RGB changes,
 dense/empty masks, 240 random changed regions and padded pitches.
 Actual driver compatibility and upload latency require gameplay
 validation; retain full mode if any discrepancy is observed.
+
+## Phase 13 — separate player stutter from steep-receiver overflow
+
+Wine tests C/D both used the fixed 30 Hz simulation / 60 FPS presentation
+and pacing trace. After the first window C (classic HD shadows) had
+4797/4800 intervals in the 15.5–17.8 ms bucket, D (full-upload silhouettes)
+3345/3480. Render preparation averaged 8.34 vs 11.16 ms, on different
+routes. The visible player stutter was reported for both, so a shadow
+performance regression cannot explain every stutter. Neither test had
+the detailed fixed-logic/pose census. Pacing trace now opts into those
+existing bounded 120-opportunity counters, even with FPSTimingTrace=0,
+without enabling the unrelated level/script/save-state diagnostics or
+changing the functional interpolation mode. The fixed-logic report also
+includes the histogram of native elapsed ticks 0–6.
+
+The reported shadow extending beyond a wall top is not yet isolated
+to the expanded receiver (user could not be certain at full speed).
+For authenticated player receivers whose normal is within 30 degrees of
+horizontal, log SHADOW-WALL-RECEIVER cumulative steep-player/native/
+expanded counts and the maximum extra upward extent of the private
+quad versus the original quad in native 20.12 units. This is only
+receiver-plane metadata, not a measure of wall polygon bounds. Use
+SPIDERMAN2K1FIX_SHADOW_WALL_NATIVE=1 with silhouettes enabled to
+opt out of replacement for these steep player receivers alone. Other
+receivers and pickups remain unchanged. Default visual behavior
+remains unchanged. The trial is a diagnostic isolation, not a final
+clipping solution; if the native shadow also extends past a wall,
+both paths need genuine receiver geometry clipping. Keep the player
+near a ledge when comparing and use screenshots or a video if the
+transition is too fast.

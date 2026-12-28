@@ -27,6 +27,11 @@ static unsigned shadow_visual_refused,shadow_visual_failed,shadow_visual_unused,
 static unsigned shadow_visual_cache_hits,shadow_visual_upload_hits,shadow_visual_uploads;
 static unsigned shadow_visual_partial_uploads,shadow_visual_full_uploads,shadow_visual_partial_refused;
 static unsigned shadow_visual_force_full;
+/* Targeted player-wall comparison only. Native fallback is opt-in;
+ * counts and max upward extent do not assert actual receiver bounds. */
+static unsigned shadow_visual_wall_native,shadow_visual_wall_seen,shadow_visual_wall_fallback,shadow_visual_wall_expanded;
+static uint64_t shadow_visual_wall_top_max;
+
 static uint64_t shadow_visual_uploaded_texels;
 static unsigned shadow_visual_pickup_oblique,shadow_visual_pickup_ortho,shadow_visual_pickup_fallback;
 static unsigned shadow_visual_feather_crop,shadow_visual_feather_full;
@@ -71,6 +76,9 @@ static void shadow_visual_finish_frame(LONG next_flip){
     snprintf(line,sizeof(line),"SHADOW-TEXTURE-UPLOAD: flip=%ld mode=%s partial=%u full=%u refused=%u texels=%llu",
       (long)(next_flip-1),shadow_visual_force_full?"full":"dirty",shadow_visual_partial_uploads,
       shadow_visual_full_uploads,shadow_visual_partial_refused,(unsigned long long)shadow_visual_uploaded_texels);log_line(line);
+    snprintf(line,sizeof(line),"SHADOW-WALL-RECEIVER: flip=%ld mode=%s steep-player=%u native=%u expanded=%u max-quad-upward-extra-fixed=%llu; extent of receiver copies only, not wall polygon bounds",
+      (long)(next_flip-1),shadow_visual_wall_native?"native":"expanded",shadow_visual_wall_seen,
+      shadow_visual_wall_fallback,shadow_visual_wall_expanded,(unsigned long long)shadow_visual_wall_top_max);log_line(line);
     snprintf(line,sizeof(line),"SHADOW-PICKUP-STYLE: flip=%ld oblique25=%u orthogonal=%u native-fallback=%u",
       (long)(next_flip-1),shadow_visual_pickup_oblique,shadow_visual_pickup_ortho,shadow_visual_pickup_fallback);log_line(line);
   }
@@ -255,6 +263,15 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
   if(pickup && shadow_visual_pickups>=SA_VISUAL_PICKUP_CAP){++shadow_visual_pickup_budget;return original;}
   if(shadow_visual_used>=SA_VISUAL_CAP || shadow_visual_work>=SA_VISUAL_FRAME_WORK){++shadow_visual_budget;return original;}
   for(unsigned i=0;i<4u;++i)memcpy(corners[i],(const BYTE*)quad+offsets[i],12);
+  unsigned steep=(debug_log_enabled || shadow_visual_wall_native) &&
+    shadow_mesh_actors[index].vtable==0x53c464u && sa_receiver_steep(corners);
+  if(steep){
+    ++shadow_visual_wall_seen;
+    if(shadow_visual_wall_native){
+      ++shadow_visual_wall_fallback;
+      return original; /* retain native receiver/material; other casters unchanged */
+    }
+  }
   source=(IDirectDrawSurface7*)(uintptr_t)named;
   if(shadow_visual_used && source!=shadow_visual_source)return original;
   if(!shadow_visual_used && !shadow_hd_make(source)){
@@ -291,6 +308,11 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
     if(pickup){if(p.oblique)++shadow_visual_pickup_oblique;else ++shadow_visual_pickup_ortho;}
     shadow_visual_remember(slot,original,owner,geometry,corners,&fit,pickup);
   }
+  if(steep){
+    int64_t extra=(int64_t)sa_receiver_top(corners)-sa_receiver_top(fit.corners);
+    ++shadow_visual_wall_expanded;
+    if(extra>0 && (uint64_t)extra>shadow_visual_wall_top_max)shadow_visual_wall_top_max=(uint64_t)extra;
+  }
   slot->quad=original;slot->flip=flip;slot->draws=0;
   ++shadow_visual_used;shadow_visual_pickups+=pickup;++shadow_visual_prepared;
   memcpy(shadow_visual_quad_copy,quad,sizeof(quad));
@@ -308,6 +330,11 @@ static int shadow_visual_install(void){
   char upload[8];
   DWORD n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_UPLOAD",upload,sizeof(upload));
   shadow_visual_force_full=n==4u && !memcmp(upload,"full",4);
+  n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_WALL_NATIVE",upload,sizeof(upload));
+  shadow_visual_wall_native=n==1u && upload[0]=='1';
+  if(shadow_visual_wall_native)
+    log_line("SHADOW-WALL-RECEIVER: targeted diagnostic native steep player receivers; floor/ceiling and other casters unchanged");
+
   static const BYTE entry[]={0x8b,0x46,0x10,0x8b,0x56,0x18,0x8b,0x4e,0x14};
   static const BYTE next[]={0x8b,0x76,0x08,0x83,0xc4,0x60,0x85,0xf6,0x0f,0x85,0x2c,0xf5,0xff,0xff};
   BYTE patch[sizeof(entry)]={0xe9,0,0,0,0,0x90,0x90,0x90,0x90};

@@ -79,8 +79,18 @@ static void fps_logic_reset(void){
     memset(&fps_logic_stats,0,sizeof(fps_logic_stats));
     fps_logic_valid=0;fps_logic_pending_render=0;
 }
+/* Pacing comparisons also need the bounded fixed-logic/pose census.
+ * Unlike FPSTimingTrace, this does not arm unrelated level, script,
+ * save-state or keyboard probes, nor change interpolation mode. */
+static int fps_logic_pacing_watch(void){
+#ifdef SPIDER_FPS_PACING_TRACE_H
+    return fps_timing_fixed60 && spider_pacing.enabled;
+#else
+    return 0;
+#endif
+}
 static int fps_logic_watch(void){
-    return fps_logic_eligible && fps_timing_enabled &&
+    return fps_logic_eligible && (fps_timing_enabled || fps_logic_pacing_watch()) &&
         GetCurrentThreadId()==fps_timing_thread &&
         fps_logic_windows<FPS_LOGIC_MAX_WINDOWS;
 }
@@ -1471,12 +1481,13 @@ static void fps_fixed_reset(void){
 }
 static void fps_fixed_report(void){
     const FPSLogicWindow *w=&fps_logic_stats;
-    char line[512];
-    snprintf(line,sizeof(line),"FPS-FIXED-LOGIC-WINDOW: epoch=%u opportunities=%u updates=%u ticks=%u skipped=%u render_calls=%u queue_calls=%u queue_missing=%u queue_multiple=%u queue_before=%u queue_after=%u queue_read_fail=%u frame_bad=%u camera_updates=%u camera_skips=%u camera_refused=%u missed_steps=%u remainder=%u; trial 30Hz logic / 60 FPS presentation; render pilot separately reported",
+    char line[640];
+    snprintf(line,sizeof(line),"FPS-FIXED-LOGIC-WINDOW: epoch=%u opportunities=%u updates=%u ticks=%u skipped=%u render_calls=%u queue_calls=%u queue_missing=%u queue_multiple=%u queue_before=%u queue_after=%u queue_read_fail=%u frame_bad=%u camera_updates=%u camera_skips=%u camera_refused=%u missed_steps=%u remainder=%u tick_hist_0_to_6=%u,%u,%u,%u,%u,%u,%u; trial 30Hz logic / 60 FPS presentation; render pilot separately reported",
         fps_logic_epoch,w->opportunities,w->updates,w->ticks,w->skipped,w->render_calls,
         w->queue_calls,w->queue_missing,w->queue_multiple,w->queue_before,w->queue_after,
         w->queue_read_fail,w->update_frame_bad,w->cam_run,w->cam_skip,w->cam_refused,
-        w->missed_steps,fps_fixed_clock.credit);
+        w->missed_steps,fps_fixed_clock.credit,w->delta_hist[0],w->delta_hist[1],w->delta_hist[2],
+        w->delta_hist[3],w->delta_hist[4],w->delta_hist[5],w->delta_hist[6]);
     fps_timing_log(line);if(fps_anim_installed)fps_anim_report();
     fps_interp_bench_report();fps_interp_report();fps_interp_bench_next();++fps_logic_windows;
 }
@@ -1504,6 +1515,8 @@ static int fps_fixed_update(void){
     if(!fps_fixed_announced){
         fps_fixed_announced=1;
         fps_timing_log("FPS-FIXED-LOGIC: built-in ACTIVE; 30Hz simulation, 60 FPS presentation; guarded interpolation");
+        if(fps_logic_pacing_watch())
+            fps_timing_log("FPS-INTERP-TRACE: bounded 120-opportunity fixed logic, player transform and bone census enabled by pacing trace");
     }
     if(stable && fps_logic_watch() && fps_logic_stats.opportunities==FPS_LOGIC_WINDOW){
         fps_fixed_report();memset(&fps_logic_stats,0,sizeof(fps_logic_stats));
