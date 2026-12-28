@@ -288,18 +288,16 @@ static void __cdecl quad_submit(
       say(line);
     }
   }
-  if(quad_observer && quad_owner){
-    uintptr_t owner=quad_owner;
-    uint32_t first=*(const volatile uint32_t *)(uintptr_t)0xac08f4u;
-    quad_owner=0;
-    quad_original(x0,y0,z0,u0,v0,c0,x1,y1,z1,u1,v1,c1,
-                  x2,y2,z2,u2,v2,c2,x3,y3,z3,u3,v3,c3);
-    quad_observer(owner,first,*(const volatile uint32_t *)(uintptr_t)0xac08f4u);
-  }else{
-    quad_owner=0;
-    quad_original(x0,y0,z0,u0,v0,c0,x1,y1,z1,u1,v1,c1,
-                  x2,y2,z2,u2,v2,c2,x3,y3,z3,u3,v3,c3);
-  }
+  /* Exactly one native call, bitwise forwarding all non-X arguments.
+   * Snapshot the observer and owner before invoking native queue code. */
+  void (*observer)(uintptr_t,uint32_t,uint32_t)=quad_observer;
+  uintptr_t owner=quad_owner;
+  uint32_t first=0;
+  quad_owner=0;
+  if(observer && owner)first=*(const volatile uint32_t *)(uintptr_t)0xac08f4u;
+  quad_original(x0,y0,z0,u0,v0,c0,x1,y1,z1,u1,v1,c1,
+                x2,y2,z2,u2,v2,c2,x3,y3,z3,u3,v3,c3);
+  if(observer && owner)observer(owner,first,*(const volatile uint32_t *)(uintptr_t)0xac08f4u);
 }
 
 int SpiderFOV_InstallWorldQuadCorrection(void) {
