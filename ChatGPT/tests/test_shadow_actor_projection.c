@@ -7,7 +7,61 @@ static void vertex(unsigned char *p,float x,float y,float z,uint32_t flags){
 static void face(unsigned char *p,uint16_t a,uint16_t b,uint16_t c,uint16_t d){
   uint16_t q[4]={a,b,c,d};memcpy(p+12,q,8);
 }
+static void reference_feather(const uint8_t *mask,uint8_t *alpha){
+  unsigned short tmp[SA_MASK_SIZE*SA_MASK_SIZE];
+  for(int y=0;y<SA_MASK_SIZE;++y)for(int x=0;x<SA_MASK_SIZE;++x){
+    unsigned sum=0;
+    for(int k=-4;k<=4;++k)if(x+k>=0&&x+k<SA_MASK_SIZE)
+      sum+=(unsigned)(5-(k<0?-k:k))*(mask[y*SA_MASK_SIZE+x+k]!=0);
+    tmp[y*SA_MASK_SIZE+x]=(unsigned short)sum;
+  }
+  for(int y=0;y<SA_MASK_SIZE;++y)for(int x=0;x<SA_MASK_SIZE;++x){
+    unsigned sum=0;
+    for(int k=-4;k<=4;++k)if(y+k>=0&&y+k<SA_MASK_SIZE)
+      sum+=(unsigned)(5-(k<0?-k:k))*tmp[(y+k)*SA_MASK_SIZE+x];
+    alpha[y*SA_MASK_SIZE+x]=(uint8_t)((96u*sum+312u)/625u);
+  }
+}
+static void check_feather(void){
+  static uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],a[sizeof(mask)],b[sizeof(mask)];
+  uint32_t rng=7;
+  for(unsigned test=0;test<16;test++){
+    for(unsigned i=0;i<sizeof(mask);++i){
+      rng=rng*1664525u+1013904223u;
+      mask[i]=(uint8_t)(test==0?0:test==1?255:(rng>>24)>test*16u?255:0);
+    }
+    reference_feather(mask,a);sa_feather(mask,b);assert(!memcmp(a,b,sizeof(a)));
+  }
+}
+static void reference_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c){
+  float area=sa_edge(a,b,c);
+  if(fabsf(area)<1e-8f)return;
+  if(area<0){SA2 t=b;b=c;c=t;}
+  for(int y=0;y<SA_MASK_SIZE;++y)for(int x=0;x<SA_MASK_SIZE;++x){
+    SA2 p={(x+.5f)/SA_MASK_SIZE,(y+.5f)/SA_MASK_SIZE};
+    if(sa_edge(a,b,p)>=-1e-8f&&sa_edge(b,c,p)>=-1e-8f&&sa_edge(c,a,p)>=-1e-8f)
+      mask[y*SA_MASK_SIZE+x]=255;
+  }
+}
+static void check_raster(void){
+  static uint8_t a[SA_MASK_SIZE*SA_MASK_SIZE],b[sizeof(a)];
+  uint32_t rng=49;
+  for(unsigned test=0;test<2048;++test){
+    SA2 p[3];
+    for(unsigned i=0;i<3;i++){
+      rng=rng*1664525u+1013904223u;p[i].u=2.f*(rng>>16)/65536.f-.5f;
+      rng=rng*1664525u+1013904223u;p[i].v=2.f*(rng>>16)/65536.f-.5f;
+    }
+    if(test%8u==0)p[1].v=p[0].v;
+    unsigned work=SA_MASK_WORK_CAP;
+    memset(a,0,sizeof(a));memset(b,0,sizeof(b));
+    reference_tri(a,p[0],p[1],p[2]);
+    assert(sa_raster_tri(b,p[0],p[1],p[2],&work)>=0);
+    assert(!memcmp(a,b,sizeof(a)));
+  }
+}
 int main(void){
+  check_feather();check_raster();
   static SAGeometry g;
   uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],alpha[SA_MASK_SIZE*SA_MASK_SIZE];
   SAProjection p;

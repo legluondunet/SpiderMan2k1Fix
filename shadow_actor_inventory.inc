@@ -34,8 +34,8 @@ static void shadow_actor_inventory_frame(LONG next_flip) {
     log_line("SHADOW-ACTOR: read-only receiver inventory armed; exact native player/generic sources; no render changes");
     shadow_mesh_arm();
   }
-  if(shadow_actor_inventory_mode!=1 || shadow_actor_inventory_count>=120u ||
-       next_flip%60!=0 || !shadow_hd_frame_candidates ||
+  if(shadow_actor_inventory_mode!=1 || (shadow_projection_mode!=2u && shadow_actor_inventory_count>=120u) ||
+       next_flip%60!=0 || (shadow_projection_mode==2u && next_flip%120!=0) || !shadow_hd_frame_candidates ||
        shadow_hd_registry_flip!=next_flip-1 || !shadow_hd_registry.descriptor)return;
   ++shadow_actor_inventory_count;
   spider_shadow_inventory(shadow_hd_registry_read,shadow_hd_registry.descriptor,&r);

@@ -26,11 +26,14 @@ static inline SA3 sa_sub(SA3 a,SA3 b){return (SA3){a.x-b.x,a.y-b.y,a.z-b.z};}
 static inline float sa_dot(SA3 a,SA3 b){return a.x*b.x+a.y*b.y+a.z*b.z;}
 static inline int sa_finite(SA3 a){return isfinite(a.x)&&isfinite(a.y)&&isfinite(a.z)&&
   fabsf(a.x)<1000000.f&&fabsf(a.y)<1000000.f&&fabsf(a.z)<1000000.f;}
-static inline int sa_transform(const float m[16],const unsigned char *src,SA3 *out){
-  float p[3];memcpy(p,src,12);
+static inline int sa_matrix_valid(const float m[16]){
   for(unsigned i=0;i<16;++i)if(!isfinite(m[i]))return 0;
   if(fabsf(m[3])>0.001f || fabsf(m[7])>0.001f || fabsf(m[11])>0.001f ||
     fabsf(m[15]-1.f)>0.001f)return 0;
+  return 1;
+}
+static inline int sa_transform_validated(const float m[16],const unsigned char *src,SA3 *out){
+  float p[3];memcpy(p,src,12);
   *out=(SA3){p[0]*m[0]+p[1]*m[4]+p[2]*m[8]+m[12],
               p[0]*m[1]+p[1]*m[5]+p[2]*m[9]+m[13],
               p[0]*m[2]+p[1]*m[6]+p[2]*m[10]+m[14]};
@@ -50,7 +53,7 @@ static inline int sa_decode_part(SAGeometry *g,const float m[16],const unsigned 
   uint16_t alias[SA_PART_VERT_CAP*2u];
   unsigned base=g->nv,i,j,k;
   if(g->failed)return 0;
-  if(!nv||nv>SA_PART_VERT_CAP || prepared_nv<nv||prepared_nv>SA_PART_VERT_CAP*2u ||
+  if(!sa_matrix_valid(m)||!nv||nv>SA_PART_VERT_CAP || prepared_nv<nv||prepared_nv>SA_PART_VERT_CAP*2u ||
      nv>SA_VERT_CAP-base || !nf||nf>SA_TRI_CAP/2u)goto fail;
   for(i=0;i<prepared_nv;++i)alias[i]=i<nv?(uint16_t)i:UINT16_MAX;
   for(i=0;i<nv;++i){
@@ -61,7 +64,7 @@ static inline int sa_decode_part(SAGeometry *g,const float m[16],const unsigned 
       if(k>=g->ne){++g->flags_refused;goto fail;}
       v=g->exports[k];++g->refs;
     }else{
-      if(f&16u || !sa_transform(m,p,&v)){++g->flags_refused;goto fail;}
+      if(f&16u || !sa_transform_validated(m,p,&v)){++g->flags_refused;goto fail;}
       if(f&1u){if(g->ne>=SA_EXPORT_CAP)goto fail;g->exports[g->ne++]=v;}
     }
     g->vertices[g->nv++]=v;
@@ -89,6 +92,8 @@ static inline int sa_decode_part(SAGeometry *g,const float m[16],const unsigned 
 fail:
   ++g->failed;return 0;
 }
+static inline float sa_min(float a,float b){return a<b?a:b;}
+static inline float sa_max(float a,float b){return a>b?a:b;}
 static inline float sa_edge(SA2 a,SA2 b,SA2 p){return (b.u-a.u)*(p.v-a.v)-(b.v-a.v)*(p.u-a.u);}
 static inline int sa_raster_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remaining){
   const float n=(float)SA_MASK_SIZE;
@@ -96,18 +101,57 @@ static inline int sa_raster_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remain
   int x0,y0,x1,y1;
   if(fabsf(area)<1e-8f)return 0;
   if(area<0.f){SA2 t=b;b=c;c=t;}
-  float u0=fminf(a.u,fminf(b.u,c.u)),u1=fmaxf(a.u,fmaxf(b.u,c.u));
-  float v0=fminf(a.v,fminf(b.v,c.v)),v1=fmaxf(a.v,fmaxf(b.v,c.v));
+  float u0=sa_min(a.u,sa_min(b.u,c.u)),u1=sa_max(a.u,sa_max(b.u,c.u));
+  float v0=sa_min(a.v,sa_min(b.v,c.v)),v1=sa_max(a.v,sa_max(b.v,c.v));
   if(u1<0.f||v1<0.f||u0>1.f||v0>1.f)return 1;
-  x0=(int)floorf(fmaxf(0.f,u0*n));y0=(int)floorf(fmaxf(0.f,v0*n));
-  x1=(int)ceilf(fminf(n,u1*n));y1=(int)ceilf(fminf(n,v1*n));
+  x0=(int)floorf(sa_max(0.f,u0*n));y0=(int)floorf(sa_max(0.f,v0*n));
+  x1=(int)ceilf(sa_min(n,u1*n));y1=(int)ceilf(sa_min(n,v1*n));
   unsigned work=(unsigned)(x1-x0)*(unsigned)(y1-y0);
   if(work>*remaining)return -1;
   *remaining-=work;
-  for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x){
-    SA2 p={(x+.5f)/n,(y+.5f)/n};
-    if(sa_edge(a,b,p)>=-1e-8f&&sa_edge(b,c,p)>=-1e-8f&&sa_edge(c,a,p)>=-1e-8f)
-      mask[y*SA_MASK_SIZE+x]=255;
+  /* Convex triangles occupy one contiguous span per scanline. Convert
+   * the three native center-sample edge constraints into x limits.
+   * Endpoints are verified with the original float predicate, so the
+   * conservative numerical margin never adds texels. */
+  SA2 e0[3]={a,b,c},e1[3]={b,c,a};
+  double slope[3],intercept[3];int side[3];
+  for(unsigned k=0;k<3;++k){
+    double dx=(double)e1[k].u-e0[k].u,dy=(double)e1[k].v-e0[k].v;
+    if(fabs(dy)<1e-9){side[k]=0;slope[k]=intercept[k]=0.;}
+    else{
+      side[k]=dy>0.?1:-1;slope[k]=dx/dy;
+      intercept[k]=n*((double)e0[k].u-slope[k]*e0[k].v+1e-8/dy)-.5;
+    }
+  }
+  for(int y=y0;y<y1;++y){
+    float py=(y+.5f)/n;int lo=x0,hi=x1-1;
+    double L=(double)lo,H=(double)hi;
+    for(unsigned k=0;k<3;++k){
+      if(!side[k]){
+        /* A near-horizontal edge is conservatively handled by the
+         * exact endpoint predicate below; exact parallel-outside rows
+         * can be rejected immediately. */
+        if(e1[k].v==e0[k].v && sa_edge(e0[k],e1[k],(SA2){0.f,py})< -1e-8f){L=1;H=0;break;}
+        continue;
+      }
+      double x=slope[k]*(y+.5)+intercept[k];
+      if(side[k]>0){if(x+.002<H)H=x+.002;}
+      else if(x-.002>L)L=x-.002;
+    }
+    if(L>H)continue;
+    if(L>lo){lo=(int)L;if((double)lo<L)++lo;}
+    if(H<hi)hi=(int)H;
+    while(lo<=hi){
+      SA2 p={(lo+.5f)/n,py};
+      if(sa_edge(a,b,p)>=-1e-8f&&sa_edge(b,c,p)>=-1e-8f&&sa_edge(c,a,p)>=-1e-8f)break;
+      ++lo;
+    }
+    while(hi>lo){
+      SA2 p={(hi+.5f)/n,py};
+      if(sa_edge(a,b,p)>=-1e-8f&&sa_edge(b,c,p)>=-1e-8f&&sa_edge(c,a,p)>=-1e-8f)break;
+      --hi;
+    }
+    if(lo<=hi)memset(mask+y*SA_MASK_SIZE+lo,255,(size_t)(hi-lo+1));
   }
   return 1;
 }
@@ -128,7 +172,7 @@ static inline int sa_project_internal(const SAGeometry *g,const int32_t corners[
   uu=sa_dot(u,u);vv=sa_dot(v,v);uv0=sa_dot(u,v);den=uu*vv-uv0*uv0;
   o->plane_error=sqrtf(sa_dot(d,d));
   if(uu<1.f||vv<1.f||den<uu*vv*.01f||!isfinite(den)||
-     o->plane_error>fmaxf(2.f,.03f*sqrtf(fmaxf(uu,vv))))return 0;
+     o->plane_error>sa_max(2.f,.03f*sqrtf(sa_max(uu,vv))))return 0;
   for(unsigned i=0;i<g->nv;++i){
     float du,dv;
     d=sa_sub(g->vertices[i],c[0]);du=sa_dot(d,u);dv=sa_dot(d,v);
@@ -143,13 +187,13 @@ static inline int sa_project_internal(const SAGeometry *g,const int32_t corners[
     p[0]=uv[t.a];p[1]=uv[t.b];p[2]=uv[t.c];
     if(!i){o->umin=o->umax=p[0].u;o->vmin=o->vmax=p[0].v;}
     for(unsigned j=0;j<3;++j){
-      o->umin=fminf(o->umin,p[j].u);o->vmin=fminf(o->vmin,p[j].v);
-      o->umax=fmaxf(o->umax,p[j].u);o->vmax=fmaxf(o->vmax,p[j].v);
+      o->umin=sa_min(o->umin,p[j].u);o->vmin=sa_min(o->vmin,p[j].v);
+      o->umax=sa_max(o->umax,p[j].u);o->vmax=sa_max(o->vmax,p[j].v);
     }
   }
   if(fit){
-    float u0=fminf(0.f,o->umin),u1=fmaxf(1.f,o->umax);
-    float v0=fminf(0.f,o->vmin),v1=fmaxf(1.f,o->vmax);
+    float u0=sa_min(0.f,o->umin),u1=sa_max(1.f,o->umax);
+    float v0=sa_min(0.f,o->vmin),v1=sa_max(1.f,o->vmax);
     float upad=(u1-u0)*.06f,vpad=(v1-v0)*.06f;
     u0-=upad;u1+=upad;v0-=vpad;v1+=vpad;
     if(u1-u0>4.f||v1-v0>4.f)return 0;
@@ -194,19 +238,32 @@ static inline int sa_project_expanded(const SAGeometry *g,const int32_t corners[
 }
 /* Same opacity and four-texel triangular feather as the maintained
  * 2002 fix. Separable, coverage union first; no opacity accumulation. */
+/* A triangular nine-tap filter can be evaluated via rolling sums, exactly
+ * (integer arithmetic, same zero padding and rounding as phase D). */
 static inline void sa_feather(const uint8_t *mask,uint8_t *alpha){
   unsigned short temp[SA_MASK_SIZE*SA_MASK_SIZE];
-  for(int y=0;y<SA_MASK_SIZE;++y)for(int x=0;x<SA_MASK_SIZE;++x){
-    unsigned sum=0;
-    for(int k=-4;k<=4;++k)if(x+k>=0&&x+k<SA_MASK_SIZE)
-      sum+=(unsigned)(5-(k<0?-k:k))*(mask[y*SA_MASK_SIZE+x+k]!=0);
-    temp[y*SA_MASK_SIZE+x]=(unsigned short)sum;
+  for(int y=0;y<SA_MASK_SIZE;++y){
+    const uint8_t *row=mask+y*SA_MASK_SIZE;
+    int left=row[0]!=0,right=0,sum=5*left;
+    for(int k=1;k<=5;++k){int v=row[k]!=0;right+=v;sum+=(5-k)*v;}
+    for(int x=0;x<SA_MASK_SIZE;++x){
+      temp[y*SA_MASK_SIZE+x]=(unsigned short)sum;
+      sum+=right-left;
+      int next=x+1<SA_MASK_SIZE && row[x+1]!=0;
+      left+=next-(x>=4 && row[x-4]!=0);
+      right+=(x+6<SA_MASK_SIZE && row[x+6]!=0)-next;
+    }
   }
-  for(int y=0;y<SA_MASK_SIZE;++y)for(int x=0;x<SA_MASK_SIZE;++x){
-    unsigned sum=0;
-    for(int k=-4;k<=4;++k)if(y+k>=0&&y+k<SA_MASK_SIZE)
-      sum+=(unsigned)(5-(k<0?-k:k))*temp[(y+k)*SA_MASK_SIZE+x];
-    alpha[y*SA_MASK_SIZE+x]=(uint8_t)((96u*sum+312u)/625u);
+  for(int x=0;x<SA_MASK_SIZE;++x){
+    int left=temp[x],right=0,sum=5*left;
+    for(int k=1;k<=5;++k){int v=temp[k*SA_MASK_SIZE+x];right+=v;sum+=(5-k)*v;}
+    for(int y=0;y<SA_MASK_SIZE;++y){
+      alpha[y*SA_MASK_SIZE+x]=(uint8_t)((96*sum+312)/625);
+      sum+=right-left;
+      int next=y+1<SA_MASK_SIZE?temp[(y+1)*SA_MASK_SIZE+x]:0;
+      left+=next-(y>=4?temp[(y-4)*SA_MASK_SIZE+x]:0);
+      right+=(y+6<SA_MASK_SIZE?temp[(y+6)*SA_MASK_SIZE+x]:0)-next;
+    }
   }
 }
 #endif

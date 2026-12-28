@@ -3,7 +3,8 @@
  * calls are retained, including their original arguments and return PC. */
 enum { SHADOW_MESH_ACTORS=32, SHADOW_MESH_MAX_VERTS=1024 };
 typedef struct {
-  uint32_t owner,resource;
+  uint32_t owner,resource,vtable,receivers[2];
+  unsigned direct,expected,excluded;
   uint64_t parts;
   unsigned calls,path[2],vertices,faces,plain,derived,reference,refused,duplicate;
   unsigned finite_matrix,valid_stream;
@@ -12,17 +13,24 @@ typedef struct {
 static ShadowMeshActor shadow_mesh_actors[SHADOW_MESH_ACTORS];
 static LONG shadow_mesh_flip=-1;
 static DWORD shadow_mesh_thread;
-static unsigned shadow_mesh_count,shadow_mesh_overflow,shadow_mesh_installed;
+enum { SHADOW_MESH_SKIP_CAP=256 };
+static uint32_t shadow_mesh_skipped[SHADOW_MESH_SKIP_CAP];
+static unsigned shadow_mesh_skip_count;
+static void shadow_mesh_skip(uint32_t owner){
+  if(shadow_mesh_skip_count<SHADOW_MESH_SKIP_CAP)shadow_mesh_skipped[shadow_mesh_skip_count++]=owner;
+}
+static unsigned shadow_mesh_count,shadow_mesh_overflow,shadow_mesh_installed,shadow_mesh_direct_installed;
 #include "shadow_actor_projection.inc"
+static int shadow_mesh_read(uintptr_t p,void *out,size_t bytes){return shadow_trace_read(p,out,bytes);}
 static unsigned shadow_mesh_finite(uint32_t bits) {return (bits&0x7f800000u)!=0x7f800000u;}
 /* pushfl/pushal layout, followed by the unmodified call frame. EBP is
  * the live CBody, EBX the logical part (actual LOD mesh is argument 1). */
 static void __cdecl shadow_actor_mesh_observe(const uint32_t *s)
   __asm__("shadow_actor_mesh_observe") __attribute__((used,noinline));
-static void __cdecl shadow_actor_mesh_observe(const uint32_t *s) {
+static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
   uint32_t owner=s[2],part=s[4],mesh=s[10],material,matrix,m[16],flags=0,stream=0;
-  unsigned path,i,vertices,faces;
-  unsigned char body[0x20],head[28],records[SHADOW_MESH_MAX_VERTS*16u];
+  unsigned path,i,vertices,faces,direct=0;
+  unsigned char body[0xd0],head[28],records[SHADOW_MESH_MAX_VERTS*16u];
   ShadowMeshActor *a;
   LONG flip;
   if(!shadow_mesh_installed || (shadow_projection_mode!=2u && shadow_actor_inventory_count>=120u))return;
@@ -30,20 +38,40 @@ static void __cdecl shadow_actor_mesh_observe(const uint32_t *s) {
   if(flip<0 || (shadow_projection_mode!=2u && flip%60!=59) || GetCurrentThreadId()!=shadow_mesh_thread)return;
   if(s[9]==0x475d83u){path=0;material=s[11];matrix=s[12];}
   else if(s[9]==0x475d9au){path=1;material=s[13];matrix=s[11];}
+  else if(s[9]==0x474729u && shadow_mesh_direct_installed){path=0;material=s[11];matrix=s[12];direct=1;owner=s[1];part=0;}
+  else if(s[9]==0x47473cu && shadow_mesh_direct_installed){path=1;material=s[13];matrix=s[11];direct=1;owner=s[1];part=0;}
   else return;
-  if(part>=64u || !spider_shadow_addr(owner,sizeof(body)) ||
-     !shadow_trace_read(owner,body,sizeof(body)))return;
+  if(part>=64u || !spider_shadow_addr(owner,0x20u))return;
   if(shadow_mesh_flip!=flip){
-    shadow_mesh_flip=flip;shadow_mesh_count=shadow_mesh_overflow=0;
+    shadow_mesh_flip=flip;shadow_mesh_count=shadow_mesh_overflow=shadow_mesh_skip_count=0;
     memset(shadow_mesh_actors,0,sizeof(shadow_mesh_actors));
     shadow_projection_new_frame();
   }
   for(i=0;i<shadow_mesh_count && shadow_mesh_actors[i].owner!=owner;++i){}
   if(i==shadow_mesh_count){
+    /* Keep non-casters out of the bounded actor capture pool. */
+    for(unsigned j=0;j<shadow_mesh_skip_count;++j)if(shadow_mesh_skipped[j]==owner)return;
+    size_t body_size=shadow_projection_mode==2u?sizeof(body):0x20u;
+    if(!shadow_trace_read(owner,body,body_size))return;
+    if(direct && (body[4]&2u))return; /* authenticated unsplit branch */
+    uint32_t vtable=spider_shadow_u32(body),receivers[2]={0};
+    if(shadow_projection_mode==2u){
+      if(vtable==0x53c464u){
+        if(!shadow_trace_read(owner+0xac0u,receivers,sizeof(receivers)))return;
+      }else if(vtable!=0x53bc5cu && (body[0x46]&8u))receivers[0]=spider_shadow_u32(body+0xcc);
+      if(!receivers[0]&&!receivers[1]){shadow_mesh_skip(owner);return;}
+    }
     if(i==SHADOW_MESH_ACTORS){++shadow_mesh_overflow;return;}
     a=&shadow_mesh_actors[shadow_mesh_count++];a->owner=owner;a->resource=body[0x1f];
+    a->direct=direct;a->vtable=vtable;
+    if(shadow_projection_mode==2u){
+      memcpy(a->receivers,receivers,sizeof(receivers));
+      a->expected=direct?1u:spider_shadow_parts(shadow_mesh_read,a->resource);
+    }
   }else a=&shadow_mesh_actors[i];
   ++a->calls;++a->path[path];
+  if(a->excluded)return;
+  if(a->direct!=direct){++a->refused;return;}
   if(a->parts&(UINT64_C(1)<<part)){++a->duplicate;return;}
   a->parts|=UINT64_C(1)<<part;
   if(!spider_shadow_addr(mesh,sizeof(head)) ||
@@ -87,6 +115,33 @@ static void __cdecl shadow_actor_mesh_observe(const uint32_t *s) {
   shadow_projection_part((unsigned)(a-shadow_mesh_actors),path,material,m,records,vertices,faces);
 }
 #if defined(__i386__)
+static uint64_t shadow_mesh_capture_ticks;
+static unsigned shadow_mesh_capture_samples;
+static LARGE_INTEGER shadow_mesh_capture_frequency;
+static unsigned shadow_mesh_capture_us(void){
+  return shadow_mesh_capture_samples && shadow_mesh_capture_frequency.QuadPart?
+    (unsigned)(1000000.0*(double)shadow_mesh_capture_ticks/
+      (double)shadow_mesh_capture_frequency.QuadPart/shadow_mesh_capture_samples):0;
+}
+#endif
+static void __cdecl shadow_actor_mesh_observe(const uint32_t *s) {
+#if defined(__i386__)
+  LARGE_INTEGER start,end;
+  LONG flip=InterlockedCompareExchange(&flip_count,0,0);
+  if(shadow_projection_mode==2u && flip%120==119 &&
+     (shadow_mesh_capture_frequency.QuadPart || QueryPerformanceFrequency(&shadow_mesh_capture_frequency)) &&
+     QueryPerformanceCounter(&start)){
+    shadow_actor_mesh_observe_impl(s);
+    if(QueryPerformanceCounter(&end) && end.QuadPart>=start.QuadPart){
+      shadow_mesh_capture_ticks+=(uint64_t)(end.QuadPart-start.QuadPart);
+      ++shadow_mesh_capture_samples;
+    }
+    return;
+  }
+#endif
+  shadow_actor_mesh_observe_impl(s);
+}
+#if defined(__i386__)
 /* Preserve all integer registers/flags; the original call has an empty
  * x87 expression stack and the observer follows the Win32 cdecl ABI.
  * Tail transfer leaves the native return address and arguments intact. */
@@ -123,6 +178,30 @@ static int shadow_mesh_install(void){
     log_line("SHADOW-MESH: code page protection restore warning");
   return ok;
 }
+/* The unsplit body route in the same list renderer supplies ESI (owner),
+ * the current whole mesh, and a complete world matrix. 474724/474737
+ * invoke the same two target decoders. No shared non-body draw hook. */
+static int shadow_mesh_install_direct(void){
+  static const BYTE ctx[]={0x8b,0x44,0x24,0x10,0x8d,0x54,0x24,0x78,0x53,0x52,0x51,0x50,0xe8,0xd7,0x25,0x00,0x00,0xeb,0x11,0x8b,0x54,0x24,0x10,0x51,0x8d,0x4c,0x24,0x7c,0x53,0x51,0x52,0xe8,0x44,0x3a,0x00,0x00,0x83,0xc4,0x10};
+  static const BYTE branch[]={0xf6,0x46,0x04,0x02,0x74,0x66};
+  static const BYTE matrix[]={0xdb,0x46,0x08,0x39,0x1d,0x98,0x0f,0x66,0x00};
+  const uintptr_t first=0x474724u,second=0x474737u;
+  DWORD old,ignored;uint32_t rel;int ok;
+  if(!shadow_trace_signature(0x474718u,ctx,sizeof(ctx)) ||
+     !shadow_trace_signature(0x473d9eu,branch,sizeof(branch)) ||
+     !shadow_trace_signature(0x4746a9u,matrix,sizeof(matrix)))return 0;
+  if(!VirtualProtect((void*)first,second+5u-first,PAGE_EXECUTE_READWRITE,&old))return 0;
+  rel=(uint32_t)((uintptr_t)shadow_mesh_path0-first-5u);memcpy((void*)(first+1),&rel,4);
+  rel=(uint32_t)((uintptr_t)shadow_mesh_path1-second-5u);memcpy((void*)(second+1),&rel,4);
+  ok=FlushInstructionCache(GetCurrentProcess(),(void*)first,second+5u-first)!=0;
+  if(!ok){
+    memcpy((void*)first,ctx+12,5);memcpy((void*)second,ctx+31,5);
+    FlushInstructionCache(GetCurrentProcess(),(void*)first,second+5u-first);
+  }
+  if(!VirtualProtect((void*)first,second+5u-first,old,&ignored))log_line("SHADOW-MESH: direct code protection restore warning");
+  return ok;
+}
+
 #endif
 static void shadow_mesh_arm(void){
   char mode[8];
@@ -142,6 +221,7 @@ static void shadow_mesh_arm(void){
 
   shadow_mesh_thread=GetCurrentThreadId();
   shadow_mesh_installed=(unsigned)shadow_mesh_install();
+  if(shadow_mesh_installed && shadow_projection_mode==2u)shadow_mesh_direct_installed=(unsigned)shadow_mesh_install_direct();
 #endif
   log_line(shadow_mesh_installed?"SHADOW-MESH: exact native part dispatch observer armed; original calls retained":
     "SHADOW-MESH: preflight refused; native render preserved");
@@ -153,11 +233,14 @@ static void shadow_mesh_arm(void){
   }
 #endif
   if(shadow_projection_mode==1u)log_line("SHADOW-PROJECTION: runtime triangle decoding and receiver-plane mask diagnostic; no render changes");
-  if(shadow_projection_mode==2u)log_line("SHADOW-VISUAL: opt-in continuous runtime silhouettes; native receiver copies only");
+  if(shadow_projection_mode==2u){
+    log_line("SHADOW-VISUAL: opt-in continuous runtime silhouettes; native receiver copies only");
+    log_line(shadow_mesh_direct_installed?"SHADOW-MESH: additional unsplit body dispatch armed":"SHADOW-MESH: unsplit body dispatch refused; original path preserved");
+  }
 }
 static void shadow_mesh_report(LONG flip,const SpiderShadowInventory *r){
   unsigned i,j;
-  char line[420];
+  char line[640];
   if(!shadow_mesh_installed)return;
   snprintf(line,sizeof(line),"SHADOW-MESH: flip=%ld matched-frame=%u captured-owners=%u overflow=%u; dispatch not visibility",
     (long)flip,shadow_mesh_flip==flip,shadow_mesh_flip==flip?shadow_mesh_count:0,
@@ -169,6 +252,15 @@ static void shadow_mesh_report(LONG flip,const SpiderShadowInventory *r){
       shadow_projection_queue_flip==flip?shadow_projection_draw_miss:0);log_line(line);
   }
   if(shadow_mesh_flip!=flip)return;
+  if(shadow_projection_mode==2u)for(i=0;i<shadow_mesh_count;++i){
+    const ShadowMeshActor *a=&shadow_mesh_actors[i];
+    const SAGeometry *g=&shadow_projection_mesh[i];
+    snprintf(line,sizeof(line),"SHADOW-MESH-CASTER: flip=%ld owner=%08lX class=%08lX resource=%u receivers=%08lX/%08lX direct=%u expected=%u valid=%u paths=%u/%u refused=%u decoded=%u failed=%u flags=%u faces=%u",
+      (long)flip,(unsigned long)a->owner,(unsigned long)a->vtable,a->resource,
+      (unsigned long)a->receivers[0],(unsigned long)a->receivers[1],a->direct,a->expected,a->valid_stream,
+      a->path[0],a->path[1],a->refused,g->parts,g->failed,g->flags_refused,g->face_refused);
+    log_line(line);
+  }
   for(i=0;i<r->count;++i){
     const SpiderShadowReceiverSample *s=&r->samples[i];
     const ShadowMeshActor *a=NULL;
@@ -178,10 +270,11 @@ static void shadow_mesh_report(LONG flip,const SpiderShadowInventory *r){
       snprintf(line,sizeof(line),"SHADOW-MESH-OWNER: owner=%08lX kind=%u resource=%u no matching dispatch",
         (unsigned long)s->owner,s->kind,s->resource);log_line(line);continue;
     }
-    snprintf(line,sizeof(line),"SHADOW-MESH-OWNER: owner=%08lX kind=%u resource=%u calls=%u paths=%u/%u parts=%016llX candidate=%u stream=%u matrix=%u vertices=%u faces=%u plain/derived/ref=%u/%u/%u refused=%u duplicate=%u matrix-origin-bounds=(%.4g,%.4g,%.4g)..(%.4g,%.4g,%.4g)",
+    snprintf(line,sizeof(line),"SHADOW-MESH-OWNER: owner=%08lX kind=%u resource=%u calls=%u paths=%u/%u parts=%016llX candidate=%u stream=%u matrix=%u vertices=%u faces=%u plain/derived/ref=%u/%u/%u refused=%u duplicate=%u direct=%u expected=%u excluded=%u decoded=%u failed=%u flags=%u face=%u matrix-origin-bounds=(%.4g,%.4g,%.4g)..(%.4g,%.4g,%.4g)",
       (unsigned long)a->owner,s->kind,a->resource,a->calls,a->path[0],a->path[1],
       (unsigned long long)a->parts,s->parts,a->valid_stream,a->finite_matrix,a->vertices,a->faces,
-      a->plain,a->derived,a->reference,a->refused,a->duplicate,
+      a->plain,a->derived,a->reference,a->refused,a->duplicate,a->direct,a->expected,a->excluded,
+      shadow_projection_mesh[j].parts,shadow_projection_mesh[j].failed,shadow_projection_mesh[j].flags_refused,shadow_projection_mesh[j].face_refused,
       a->origin_min[0],a->origin_min[1],a->origin_min[2],a->origin_max[0],a->origin_max[1],a->origin_max[2]);
     log_line(line);
     if(shadow_projection_mode!=2u)shadow_projection_report(flip,s,a,(unsigned)(a-shadow_mesh_actors));

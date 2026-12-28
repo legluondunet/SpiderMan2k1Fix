@@ -40,6 +40,7 @@ static void shadow_projection_submit(uintptr_t quad,uint32_t first,uint32_t last
   SAQuadEntry *q;
   if(quad==(uintptr_t)shadow_visual_quad_copy && shadow_visual_quad_flip==flip)
     quad=shadow_visual_original_quad;
+  else if(shadow_projection_mode==2u && flip%120!=119)return;
   if(!shadow_projection_active_frame(flip) ||
      GetCurrentThreadId()!=shadow_mesh_thread || last<=first || last-first>4u ||
      last>SA_QUEUE_CAP || !spider_shadow_addr((uint32_t)quad,4) ||
@@ -61,7 +62,10 @@ static void shadow_projection_draw(LONG flip,uint32_t idx,uint32_t material,uint
   if(!shadow_projection_active_frame(flip) || idx>=SA_QUEUE_CAP)return;
   shadow_projection_queue_epoch(flip);
   e=&shadow_projection_queue[idx];
-  if(e->flip!=flip || !e->quad || e->material!=material || e->count!=count){++shadow_projection_draw_miss;return;}
+  if(e->flip!=flip || !e->quad || e->material!=material || e->count!=count){
+    if(shadow_projection_mode!=2u || flip%120==119)++shadow_projection_draw_miss;
+    return;
+  }
   q=shadow_projection_quad(e->quad);
   if(q)++q->drawn;else ++shadow_projection_draw_miss;
 }

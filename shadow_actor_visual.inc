@@ -7,7 +7,14 @@ typedef struct {
   IDirectDrawSurface7 *texture;
   uintptr_t quad;
   LONG flip;
-  unsigned draws;
+  unsigned draws,cache_valid,alpha_valid;
+  uintptr_t cached_owner,cached_quad;
+  unsigned nv,nt;
+  int32_t corners[4][3];
+  SAReceiverFit fit;
+  SA3 vertices[SA_VERT_CAP];
+  SATri triangles[SA_TRI_CAP];
+  uint8_t alpha[SA_MASK_SIZE*SA_MASK_SIZE];
 } SAVisualSlot;
 static SAVisualSlot shadow_visual_slots[SA_VISUAL_CAP];
 static IDirectDrawSurface7 *shadow_visual_source;
@@ -15,20 +22,45 @@ static LONG shadow_visual_flip=-1;
 static unsigned shadow_visual_used,shadow_visual_work,shadow_visual_disabled;
 static unsigned shadow_visual_frames,shadow_visual_prepared,shadow_visual_draws;
 static unsigned shadow_visual_refused,shadow_visual_failed,shadow_visual_unused,shadow_visual_budget;
+static unsigned shadow_visual_cache_hits,shadow_visual_upload_hits,shadow_visual_uploads;
+static unsigned shadow_visual_reason[5]; /* no owner, incomplete, packed/decoder, fit, alias */
+static uint64_t shadow_visual_stage_ticks[3]; /* project, feather, upload; sampled */
+static unsigned shadow_visual_stage_n[3];
+static LARGE_INTEGER shadow_visual_qpc_frequency;
+static uint64_t shadow_visual_clock(LONG flip){
+  LARGE_INTEGER q;
+  if(flip%120!=119)return 0;
+  if(!shadow_visual_qpc_frequency.QuadPart && !QueryPerformanceFrequency(&shadow_visual_qpc_frequency))return 0;
+  return QueryPerformanceCounter(&q)?(uint64_t)q.QuadPart:0;
+}
+static void shadow_visual_time(unsigned stage,uint64_t start,LONG flip){
+  if(start){uint64_t end=shadow_visual_clock(flip);if(end>=start){
+    shadow_visual_stage_ticks[stage]+=end-start;++shadow_visual_stage_n[stage];
+  }}
+}
+static unsigned shadow_visual_us(unsigned stage){
+  return shadow_visual_stage_n[stage]&&shadow_visual_qpc_frequency.QuadPart?
+    (unsigned)(1000000.0*(double)shadow_visual_stage_ticks[stage]/
+      (double)shadow_visual_qpc_frequency.QuadPart/shadow_visual_stage_n[stage]):0;
+}
 static void shadow_visual_finish_frame(LONG next_flip){
   if(shadow_projection_mode!=2u)return;
   if(!SpiderFOV_GameplayReady()){
     shadow_visual_reset_pool(NULL);return;
   }
   if(shadow_visual_flip!=next_flip-1)return;
-  for(unsigned i=0;i<shadow_visual_used;++i)if(!shadow_visual_slots[i].draws)++shadow_visual_unused;
+  for(unsigned i=0;i<SA_VISUAL_CAP;++i)if(shadow_visual_slots[i].flip==next_flip-1 && shadow_visual_slots[i].quad && !shadow_visual_slots[i].draws)++shadow_visual_unused;
   ++shadow_visual_frames;
   if(shadow_visual_frames<=8u || shadow_visual_frames%120u==0u){
-    char line[280];
+    char line[520];
     snprintf(line,sizeof(line),"SHADOW-VISUAL: flip=%ld actors=%u raster-work=%u frames=%u prepared=%u draws=%u no-draw=%u refused=%u budget=%u failure=%u disabled=%u",
       (long)(next_flip-1),shadow_visual_used,shadow_visual_work,shadow_visual_frames,
       shadow_visual_prepared,shadow_visual_draws,shadow_visual_unused,shadow_visual_refused,
       shadow_visual_budget,shadow_visual_failed,shadow_visual_disabled);log_line(line);
+    snprintf(line,sizeof(line),"SHADOW-VISUAL-PERF: flip=%ld cache-project=%u cache-upload=%u uploads=%u reject(no-owner/incomplete/decode/fit/alias)=%u/%u/%u/%u/%u sampled-us(capture-call/project/feather/upload)=%u/%u/%u/%u n=%u/%u/%u/%u",
+      (long)(next_flip-1),shadow_visual_cache_hits,shadow_visual_upload_hits,shadow_visual_uploads,
+      shadow_visual_reason[0],shadow_visual_reason[1],shadow_visual_reason[2],shadow_visual_reason[3],shadow_visual_reason[4],
+      shadow_mesh_capture_us(),shadow_visual_us(0),shadow_visual_us(1),shadow_visual_us(2),shadow_mesh_capture_samples,shadow_visual_stage_n[0],shadow_visual_stage_n[1],shadow_visual_stage_n[2]);log_line(line);
   }
 }
 static void shadow_visual_reset_pool(IDirectDrawSurface7 *source){
@@ -47,7 +79,10 @@ static int shadow_visual_upload(SAVisualSlot *slot,IDirectDrawSurface7 *source,c
   IUnknown *owner=NULL;
   HRESULT hr;int ok;
   if(slot->texture && IDirectDrawSurface7_IsLost(slot->texture)!=DD_OK){
-    IDirectDrawSurface7_Release(slot->texture);slot->texture=NULL;
+    IDirectDrawSurface7_Release(slot->texture);slot->texture=NULL;slot->alpha_valid=0;
+  }
+  if(slot->texture && slot->alpha_valid && !memcmp(slot->alpha,alpha,sizeof(slot->alpha))){
+    ++shadow_visual_upload_hits;return 1;
   }
   if(!slot->texture){
     if(FAILED(IDirectDrawSurface7_GetDDInterface(source,(void**)&owner)) || !owner){
@@ -85,6 +120,8 @@ static int shadow_visual_upload(SAVisualSlot *slot,IDirectDrawSurface7 *source,c
     memcpy((BYTE*)desc.lpSurface+(size_t)y*(size_t)desc.lPitch+x*4u,&pixel,4);
   }
   if(FAILED(IDirectDrawSurface7_Unlock(slot->texture,NULL)))ok=0;
+  slot->alpha_valid=(unsigned)ok;
+  if(ok){memcpy(slot->alpha,alpha,sizeof(slot->alpha));++shadow_visual_uploads;}
   return ok;
 }
 /* Resolve from the live captured actor, not a texture/size heuristic. The
@@ -94,23 +131,57 @@ static unsigned shadow_visual_owner(uintptr_t quad){
   unsigned match=SHADOW_MESH_ACTORS;
   for(unsigned i=0;i<shadow_mesh_count;++i){
     const ShadowMeshActor *a=&shadow_mesh_actors[i];
-    unsigned char body[0xd0];
-    uint32_t vtable,receivers[2]={0};
-    unsigned n;
-    if(!spider_shadow_addr(a->owner,sizeof(body)) ||
-       !shadow_trace_read(a->owner,body,sizeof(body)) || body[0x1f]!=a->resource)continue;
-    vtable=spider_shadow_u32(body);
-    if(vtable==0x53c464u){
-      if(!shadow_trace_read(a->owner+0xac0u,receivers,sizeof(receivers)))continue;
-    }else if(vtable!=0x53bc5cu && (body[0x46]&8u))receivers[0]=spider_shadow_u32(body+0xccu);
-    if(receivers[0]!=quad && receivers[1]!=quad)continue;
-    if(match!=SHADOW_MESH_ACTORS)return SHADOW_MESH_ACTORS;
-    n=spider_shadow_parts(shadow_hd_registry_read,a->resource);
-    if(!n || n>64u || a->refused || a->duplicate || a->valid_stream!=n || a->finite_matrix!=n ||
-       shadow_projection_mesh[i].failed || shadow_projection_mesh[i].parts!=n)return SHADOW_MESH_ACTORS;
+    if(a->receivers[0]!=quad && a->receivers[1]!=quad)continue;
+    if(match!=SHADOW_MESH_ACTORS){++shadow_visual_reason[4];return SHADOW_MESH_ACTORS;}
     match=i;
   }
+  if(match==SHADOW_MESH_ACTORS){++shadow_visual_reason[0];return match;}
+  const ShadowMeshActor *a=&shadow_mesh_actors[match];
+  unsigned char body[0xd0];
+  uint32_t live[2]={0};
+  /* Revalidate only the matching owner, rather than rereading every actor
+   * for every quad. Preserve same-epoch ownership and resource identity. */
+  if(!shadow_trace_read(a->owner,body,sizeof(body)) || body[0x1f]!=a->resource ||
+     spider_shadow_u32(body)!=a->vtable){++shadow_visual_reason[1];return SHADOW_MESH_ACTORS;}
+  if(a->vtable==0x53c464u){
+    if(!shadow_trace_read(a->owner+0xac0u,live,sizeof(live))){++shadow_visual_reason[1];return SHADOW_MESH_ACTORS;}
+  }else if(body[0x46]&8u)live[0]=spider_shadow_u32(body+0xccu);
+  if(live[0]!=quad && live[1]!=quad){++shadow_visual_reason[1];return SHADOW_MESH_ACTORS;}
+  unsigned n=a->expected;
+  if(!n || n>64u || a->excluded || a->refused || a->duplicate ||
+     a->valid_stream!=n || a->finite_matrix!=n ||
+     (a->direct && (body[4]&2u))){
+    ++shadow_visual_reason[1];return SHADOW_MESH_ACTORS;
+  }
+  if(shadow_projection_mesh[match].failed || shadow_projection_mesh[match].parts!=n){
+    ++shadow_visual_reason[2];return SHADOW_MESH_ACTORS;
+  }
   return match;
+}
+static SAVisualSlot *shadow_visual_slot(uintptr_t quad,LONG flip){
+  SAVisualSlot *old=NULL;
+  for(unsigned i=0;i<SA_VISUAL_CAP;++i){
+    SAVisualSlot *s=&shadow_visual_slots[i];
+    if(s->quad && s->flip==flip)continue;
+    if(s->cached_quad==quad)return s;
+    if(!old || !s->cache_valid || s->flip<old->flip)old=s;
+  }
+  return old;
+}
+static int shadow_visual_same(const SAVisualSlot *s,uintptr_t quad,uintptr_t owner,
+    const SAGeometry *g,const int32_t corners[4][3]){
+  return s->cache_valid && s->alpha_valid && s->texture && s->cached_quad==quad && s->cached_owner==owner &&
+    s->nv==g->nv && s->nt==g->nt && !memcmp(s->corners,corners,sizeof(s->corners)) &&
+    !memcmp(s->vertices,g->vertices,g->nv*sizeof(g->vertices[0])) &&
+    !memcmp(s->triangles,g->triangles,g->nt*sizeof(g->triangles[0])) &&
+    IDirectDrawSurface7_IsLost(s->texture)==DD_OK;
+}
+static void shadow_visual_remember(SAVisualSlot *s,uintptr_t quad,uintptr_t owner,
+    const SAGeometry *g,const int32_t corners[4][3],const SAReceiverFit *fit){
+  s->cache_valid=1;s->cached_quad=quad;s->cached_owner=owner;s->nv=g->nv;s->nt=g->nt;s->fit=*fit;
+  memcpy(s->corners,corners,sizeof(s->corners));
+  memcpy(s->vertices,g->vertices,g->nv*sizeof(g->vertices[0]));
+  memcpy(s->triangles,g->triangles,g->nt*sizeof(g->triangles[0]));
 }
 static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original)
     __asm__("shadow_visual_prepare") __attribute__((used,noinline));
@@ -143,19 +214,36 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
   if(index==SHADOW_MESH_ACTORS){++shadow_visual_refused;return original;}
   if(shadow_visual_used>=SA_VISUAL_CAP || shadow_visual_work>=SA_VISUAL_FRAME_WORK){++shadow_visual_budget;return original;}
   for(unsigned i=0;i<4u;++i)memcpy(corners[i],(const BYTE*)quad+offsets[i],12);
-  if(!sa_project_expanded(&shadow_projection_mesh[index],corners,shadow_projection_mask,&p,&fit)){
-    shadow_visual_work+=p.work;++shadow_visual_refused;return original;
-  }
-  shadow_visual_work+=p.work;
-  if(shadow_visual_work>SA_VISUAL_FRAME_WORK){++shadow_visual_budget;return original;}
-  sa_feather(shadow_projection_mask,shadow_projection_alpha);
   source=(IDirectDrawSurface7*)(uintptr_t)named;
-  if(!shadow_hd_make(source)){++shadow_visual_failed;return original;}
+  if(shadow_visual_used && source!=shadow_visual_source)return original;
+  if(!shadow_visual_used && !shadow_hd_make(source)){
+    ++shadow_visual_failed;return original;
+  }
   shadow_visual_reset_pool(source);
-  slot=&shadow_visual_slots[shadow_visual_used];
-  if(!shadow_visual_upload(slot,source,shadow_projection_alpha)){
-    ++shadow_visual_failed;shadow_visual_disabled=1;
-    log_line("SHADOW-VISUAL: mask upload failed; no further expanded quads");return original;
+  slot=shadow_visual_slot(original,flip);
+  if(!slot){++shadow_visual_budget;return original;}
+  const SAGeometry *geometry=&shadow_projection_mesh[index];
+  uintptr_t owner=shadow_mesh_actors[index].owner;
+  if(shadow_visual_same(slot,original,owner,geometry,corners)){
+    fit=slot->fit;++shadow_visual_cache_hits;
+  }else{
+    uint64_t t=shadow_visual_clock(flip);
+    int ok=sa_project_expanded(geometry,corners,shadow_projection_mask,&p,&fit);
+    shadow_visual_time(0,t,flip);
+    shadow_visual_work+=p.work;
+    if(!ok){++shadow_visual_reason[3];++shadow_visual_refused;return original;}
+    if(shadow_visual_work>SA_VISUAL_FRAME_WORK){++shadow_visual_budget;return original;}
+    t=shadow_visual_clock(flip);
+    sa_feather(shadow_projection_mask,shadow_projection_alpha);
+    shadow_visual_time(1,t,flip);
+    t=shadow_visual_clock(flip);
+    ok=shadow_visual_upload(slot,source,shadow_projection_alpha);
+    shadow_visual_time(2,t,flip);
+    if(!ok){
+      slot->cache_valid=0;++shadow_visual_failed;shadow_visual_disabled=1;
+      log_line("SHADOW-VISUAL: mask upload failed; no further expanded quads");return original;
+    }
+    shadow_visual_remember(slot,original,owner,geometry,corners,&fit);
   }
   slot->quad=original;slot->flip=flip;slot->draws=0;
   ++shadow_visual_used;++shadow_visual_prepared;
@@ -196,7 +284,7 @@ static int shadow_visual_draw(LONG flip,uint32_t idx,uint32_t material,uint32_t 
      idx>=SA_QUEUE_CAP || source!=shadow_visual_source)return 0;
   e=&shadow_projection_queue[idx];
   if(e->flip!=flip || e->material!=material || e->count!=record_count)return 0;
-  for(unsigned i=0;i<shadow_visual_used;++i)if(shadow_visual_slots[i].quad==e->quad &&
+  for(unsigned i=0;i<SA_VISUAL_CAP;++i)if(shadow_visual_slots[i].quad==e->quad &&
     shadow_visual_slots[i].flip==flip){slot=&shadow_visual_slots[i];break;}
   if(!slot || !slot->texture)return 0;
   e->flip=-1; /* this queue record cannot authorize a second substitution */

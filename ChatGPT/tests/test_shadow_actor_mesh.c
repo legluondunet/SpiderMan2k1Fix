@@ -50,5 +50,17 @@ int main(void){
   shadow_projection_draw(119,1,7,3);
   assert(shadow_projection_quad_count==1 && shadow_projection_quads[0].drawn==1);
   shadow_projection_draw(179,1,7,3);assert(shadow_projection_draw_miss==1);
+  /* Newly authenticated whole-body route: non-casters must not occupy
+   * the actor pool, and the draw's ESI owner—not EBP—must be used. */
+  shadow_projection_mode=2;shadow_mesh_direct_installed=1;
+  flip_count=180;s[1]=owner;s[2]=0;s[9]=0x474729;s[11]=material;s[12]=matrix;
+  shadow_actor_mesh_observe(s);assert(shadow_mesh_count==0 && shadow_mesh_skip_count==1);
+  shadow_actor_mesh_observe(s);assert(shadow_mesh_skip_count==1);
+  flip_count=181;memory[owner-0x10000+0x46]=8;
+  put(owner+0xcc,0x17000);put(material+12,0);
+  shadow_actor_mesh_observe(s);
+  assert(shadow_mesh_count==1 && shadow_mesh_actors[0].owner==owner);
+  assert(shadow_mesh_actors[0].direct==1 && shadow_mesh_actors[0].expected==1);
+  assert(shadow_mesh_actors[0].receivers[0]==0x17000 && shadow_mesh_actors[0].valid_stream==1);
   puts("shadow actor mesh dispatch: OK");
 }

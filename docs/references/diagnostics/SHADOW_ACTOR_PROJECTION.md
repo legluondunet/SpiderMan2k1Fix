@@ -186,3 +186,30 @@ Check the first visible silhouettes on the roof, with combat
 near enemies, bank wall/ceiling, and at ledges; observe animation,
 position, duplicate/fragmented shadows, loss of FPS. Supply a
 screenshot and log. No game assets leave the user's runtime.
+
+## Phase 5 — reduce CPU and texture traffic; whole-body route
+
+Build 536 test log 20261228-054739: gameplay timing (resource=1,
+context 0x12) reported 81 windows: median 54.08 FPS, minimum
+32.27, 30 below 50. Kitty still had a native oval in a 3D movie.
+The formerly capped diagnostic inventory did not establish her
+mesh path in that movie; do not infer a class-specific fix.
+
+The next trial authenticates the unsplit CBody route at 474724/
+474737 (ESI body, logical part zero; bit 1 of body+4 clear).
+Only a verified native receiver, correct resource, complete
+mesh and existing Shadow2 material may substitute. Packed
+geometry is still refused. Non-casters no longer consume the
+32-owner pool. Sampled caster reports include class, decoder
+path and resource even if not selected by the named inventory.
+
+Preserve mask dimensions, feather, alpha and per-frame cadence.
+Use exact scanline coverage and rolling triangular feather sums;
+validate the optimized masks against the original implementation.
+Reuse a silhouette only when owner, native quad, corners, vertices
+and triangle indices exactly match and its texture is not lost.
+Skip upload for byte-identical alpha. Record sampled capture,
+projection, feather and upload time separately. Frame samples
+continue through longer movies; non-expanded queue mapping is
+sampled once every 120 flips. Budget and native fallbacks remain.
+Repeat the same route and movie at 60 FPS before merging.
