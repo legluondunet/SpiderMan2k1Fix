@@ -36,7 +36,7 @@ int main(void){
   put(pickup,0,0x53bc5c);block(pickup)[0x46]=8;put(pickup,0xcc,d);
   put(0x56eb2c,0,a);
   quad(a,b,0,desc);quad(b,c,a,desc+1);quad(c,d,b,desc);quad(d,e,c,desc);quad(e,0,d,desc);
-  spider_shadow_inventory(read_mem,desc,&r);
+  spider_shadow_inventory(read_mem,desc,1,&r);
   assert(r.quads==5 && r.named==4);
   assert(r.player_direct==1 && r.player_alt==1 && r.generic==1 && r.pickup==1 && r.unmatched==1);
   assert(!r.aliases && !r.quad_incomplete && !r.body_incomplete && r.count==4);
@@ -45,12 +45,30 @@ int main(void){
   assert(r.samples[2].owner==enemy);
   assert(r.samples[3].kind==4 && r.samples[3].owner==pickup && r.samples[3].named);
   /* Never attribute a non-Shadow2 quad to an arbitrary body. */
-  put(enemy,0xcc,b);spider_shadow_inventory(read_mem,desc,&r);
+  put(enemy,0xcc,b);spider_shadow_inventory(read_mem,desc,1,&r);
   assert(!r.generic && r.player_alt==1 && r.unmatched==2 && !r.aliases);
-  put(enemy,0xcc,a);spider_shadow_inventory(read_mem,desc,&r);
+  put(enemy,0xcc,a);spider_shadow_inventory(read_mem,desc,1,&r);
   assert(r.aliases==1);
+  /* Black Cat actually owns the previously unmatched native quad e.
+   * Her generic receiver field must never be treated as a second shadow. */
+  const uint32_t cat=0x130000;
+  put(heads[6],0,cat);put(cat,0,0x53b448);put(cat,0x38,0x13f);
+  put(cat+0x33c,0,e);block(cat)[0x46]=8;put(cat,0xcc,d);
+  put(enemy,0xcc,c);
+  spider_shadow_inventory(read_mem,desc,1,&r);
+  assert(r.generic==2 && !r.unmatched && !r.aliases && r.count==5);
+  unsigned found=0;
+  for(i=0;i<r.count;++i)if(r.samples[i].owner==cat){
+    assert(r.samples[i].quad==e && r.samples[i].kind==3);++found;
+  }
+  assert(found==1);
+  spider_shadow_inventory(read_mem,desc,0,&r);
+  assert(r.generic==1 && r.unmatched==1 && !r.aliases);
+  put(cat+0x33c,0,0);
+  spider_shadow_inventory(read_mem,desc,1,&r);
+  assert(r.generic==1 && r.unmatched==1 && !r.aliases);
   /* A cyclic list is bounded and explicitly incomplete. */
-  put(e,8,a);spider_shadow_inventory(read_mem,desc,&r);assert(r.quad_incomplete);
+  put(e,8,a);spider_shadow_inventory(read_mem,desc,1,&r);assert(r.quad_incomplete);
   puts("shadow actor inventory: ownership, alternate material, pickup isolation, cycle guard OK");
   return 0;
 }

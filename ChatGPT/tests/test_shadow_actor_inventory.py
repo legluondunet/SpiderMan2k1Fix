@@ -54,37 +54,25 @@ def test_whole_body_signature_windows_fit_native_reader():
     assert original[12]==original[31]==0xe8
 
 
-def test_blackcat_gate_preserves_body_clock_signatures():
-    """Both hooks may be installed in either order (regression in build 538)."""
-    import re
+def test_blackcat_native_shadow_replaces_original_without_body_hook():
+    """No second receiver or modification of body-clock preflight (538/539)."""
     blackcat=(ROOT/"shadow_actor_blackcat.inc").read_text()
-    objects=(ROOT/"fps_object_timing_trace.h").read_text()
-    ctx=re.search(r"BYTE original\[\]=\{([^}]+)\}",blackcat)
-    assert ctx
-    native=bytes(int(v,16) for v in ctx[1].split(","))
-    preflight=int(re.search(r"shadow_trace_signature\((0x[0-9a-f]+)u,original",blackcat)[1],16)
-    offset=int(re.search(r"shadow_gate_offset=(\d+)",blackcat)[1])
-    patch=int(re.search(r"\*site=\(void\*\)\(uintptr_t\)(0x[0-9a-f]+)u",blackcat)[1],16)
-    assert patch==preflight+offset
-    assert native[:offset]==bytes.fromhex("f6 46 46 08")
-    assert "BYTE patch[sizeof(original)-shadow_gate_offset]" in blackcat
-    assert "memcpy(site,original+shadow_gate_offset,sizeof(patch))" in blackcat
-    end=patch+len(native)-offset
-    assert native[offset]==0x75 and end==0x461140
-    calls=re.search(r"fps_obj_site\[FPS_OBJ_SITES\]=\{([^}]+)\}",objects)[1]
-    sites=[int(n.strip().rstrip("u"),16) for n in calls.split(",")]
-    windows=re.search(r"fps_obj_context\[FPS_OBJ_SITES\]\[32\]=\{(.*?)\};",objects,re.S)[1]
-    for call,raw in zip(sites,re.findall(r"\{([^}]+)\}",windows),strict=True):
-        window=bytes(int(n,16) for n in raw.split(","))
-        assert len(window)==32
-        assert end<=call-16 or patch>=call-16+len(window)
-        # Reverse order: the Black Cat preflight does not include any
-        # of the five native CALLs altered by the body-clock installer.
-        assert call+5<=preflight or call>=preflight+len(native)
+    mesh=(ROOT/"shadow_actor_mesh.inc").read_text()
+    visual=(ROOT/"shadow_actor_visual.inc").read_text()
+    inventory=(ROOT/"shadow_actor_inventory.h").read_text()
+    assert "shadow_blackcat_install" not in mesh
+    assert "shadow_blackcat_update" not in blackcat
+    for forbidden in ("VirtualProtect(", "WriteProcessMemory(", "0x461136", "0x4605a0", "0x4e6840", "CALL"):
+        assert forbidden not in blackcat
+    for addr in ("0x4139cau","0x413a3au","0x414f36u","0x414f73u","0x413ad5u"):
+        assert f"shadow_trace_signature({addr}," in blackcat
+    assert "read(owner+0x33cu,out,4)" in inventory
+    assert "spider_shadow_resolve_receivers(shadow_mesh_read,owner,body,shadow_blackcat_native_verified,receivers)" in mesh
+    assert "spider_shadow_resolve_receivers(shadow_mesh_read,a->owner,body,shadow_blackcat_native_verified,live)" in visual
 
 
 def test_unsplit_route_rejects_non_body_before_receiver_access():
     mesh=(ROOT/"shadow_actor_mesh.inc").read_text()
     gate=mesh.index("cls!=0x53bc5cu")
     assert gate<mesh.index("shadow_trace_read(owner,body,body_size)")
-    assert gate<mesh.index("spider_shadow_u32(body+0xcc)")
+    assert gate<mesh.index("spider_shadow_resolve_receivers(shadow_mesh_read,owner,body")

@@ -143,9 +143,9 @@ static unsigned shadow_visual_owner(uintptr_t quad){
    * for every quad. Preserve same-epoch ownership and resource identity. */
   if(!shadow_trace_read(a->owner,body,sizeof(body)) || body[0x1f]!=a->resource ||
      spider_shadow_u32(body)!=a->vtable){++shadow_visual_reason[1];return SHADOW_MESH_ACTORS;}
-  if(a->vtable==0x53c464u){
-    if(!shadow_trace_read(a->owner+0xac0u,live,sizeof(live))){++shadow_visual_reason[1];return SHADOW_MESH_ACTORS;}
-  }else if(body[0x46]&8u)live[0]=spider_shadow_u32(body+0xccu);
+  if(!spider_shadow_resolve_receivers(shadow_mesh_read,a->owner,body,shadow_blackcat_native_verified,live)){
+    ++shadow_visual_reason[1];return SHADOW_MESH_ACTORS;
+  }
   if(live[0]!=quad && live[1]!=quad){++shadow_visual_reason[1];return SHADOW_MESH_ACTORS;}
   unsigned n=a->expected;
   if(!n || n>64u || a->excluded || a->refused || a->duplicate ||

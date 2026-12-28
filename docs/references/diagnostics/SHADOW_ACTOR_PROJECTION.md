@@ -278,3 +278,25 @@ Reject all unsplit classes except the authenticated pickup class
 before reading the body/receiver structure. This avoids needless
 geometry decode and does not change pickup or character masks.
 Keep the visual projection unchanged for the regression retest.
+
+## Phase 8 — use Black Cat's original dedicated receiver
+
+Build 539 log 20261228-071104 confirms fixed-60 and visible interpolation
+are again active. The doubled shadow is now accounted for: in both
+rooftop cinematics the inventory reports one unmatched named Shadow2
+quad in addition to the generic receiver introduced by phase 6.
+Reverse engineering the original executable confirms Black Cat owns
+an independent quad at +0x33c (414f36 allocates/stores it, 414f73
+updates its four corners, 413ad5 destroys it). The native quad uses
+the same world-quad layout and named Shadow2 material.
+
+Retire the phase 6 supplemental receiver and the body-update patch
+entirely, including the floor cast, flag writes, and added allocation.
+Authenticate the original class, type, and dedicated receiver
+lifecycle with read-only signatures. Use a single ownership resolver
+at capture, revalidation, and inventory time; Black Cat's class
+selects +0x33c exclusively, never generic +0xcc. Treat the absence of
+a native receiver or a failed projection as native fallback, not
+permission to create another shadow. No gameplay or timing code is
+touched. As with other render replacements, validate the actual
+cinematic in game; no appearance change to pickup masks in this phase.

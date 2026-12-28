@@ -65,9 +65,9 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
     if(direct && (body[4]&2u))return; /* authenticated unsplit branch */
     uint32_t vtable=spider_shadow_u32(body),receivers[2]={0};
     if(shadow_projection_mode==2u){
-      if(vtable==0x53c464u){
-        if(!shadow_trace_read(owner+0xac0u,receivers,sizeof(receivers)))return;
-      }else if(body[0x46]&8u)receivers[0]=spider_shadow_u32(body+0xcc);
+      if(!spider_shadow_resolve_receivers(shadow_mesh_read,owner,body,shadow_blackcat_native_verified,receivers)){
+        shadow_mesh_skip(owner);return;
+      }
       if(!receivers[0]&&!receivers[1]){
         if(vtable==0x53b448u && flip%120==119){
           char line[180];
@@ -221,7 +221,6 @@ static int shadow_mesh_install_direct(void){
   return ok;
 }
 
-#include "shadow_actor_blackcat.inc"
 #endif
 static void shadow_mesh_arm(void){
   char mode[8];
@@ -256,9 +255,6 @@ static void shadow_mesh_arm(void){
   if(shadow_projection_mode==2u){
     log_line("SHADOW-VISUAL: opt-in continuous runtime silhouettes; native receiver copies only");
     log_line(shadow_mesh_direct_installed?"SHADOW-MESH: additional unsplit body dispatch armed":"SHADOW-MESH: unsplit body dispatch refused; original path preserved");
-#if defined(__i386__)
-    if(shadow_hd_enabled)log_line(shadow_blackcat_install()?"SHADOW-BLACKCAT: native receiver assistance armed":"SHADOW-BLACKCAT: receiver assistance refused; native path unchanged");
-#endif
   }
 }
 static void shadow_mesh_report(LONG flip,const SpiderShadowInventory *r){

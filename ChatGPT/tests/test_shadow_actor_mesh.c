@@ -5,7 +5,7 @@ typedef uint32_t DWORD;
 typedef int32_t LONG;
 #define __cdecl
 static volatile LONG flip_count;
-static unsigned shadow_actor_inventory_count;
+static unsigned shadow_actor_inventory_count,shadow_blackcat_native_verified;
 static unsigned char memory[0x10000];
 static DWORD GetCurrentThreadId(void){return 1;}
 static LONG InterlockedCompareExchange(volatile LONG *p,LONG x,LONG c){(void)x;(void)c;return *p;}
@@ -68,5 +68,18 @@ int main(void){
   assert(shadow_mesh_actors[0].direct==1 && shadow_mesh_actors[0].expected==1);
   assert(shadow_mesh_actors[0].vtable==0x53bc5c && shadow_mesh_actors[0].type==8);
   assert(shadow_mesh_actors[0].receivers[0]==0x17000 && shadow_mesh_actors[0].valid_stream==1);
+  /* Black Cat has an independent native receiver at +0x33c. No new
+   * generic receiver is allocated or used even when +0xcc is nonzero. */
+  flip_count=183;shadow_blackcat_native_verified=1;
+  s[2]=owner;s[4]=0;s[9]=0x475d83;
+  put(owner,0x53b448);put(owner+0x38,0x13f);
+  put(owner+0x33c,0x18000);put(owner+0xcc,0x17000);
+  shadow_actor_mesh_observe(s);
+  assert(shadow_mesh_count==1 && shadow_mesh_actors[0].vtable==0x53b448);
+  assert(shadow_mesh_actors[0].receivers[0]==0x18000 && !shadow_mesh_actors[0].receivers[1]);
+  flip_count=184;put(owner+0x33c,0);
+  shadow_actor_mesh_observe(s);assert(!shadow_mesh_count);
+  flip_count=185;shadow_blackcat_native_verified=0;put(owner+0x33c,0x18000);
+  shadow_actor_mesh_observe(s);assert(!shadow_mesh_count);
   puts("shadow actor mesh dispatch: OK");
 }

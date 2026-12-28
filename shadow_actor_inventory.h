@@ -23,6 +23,22 @@ static inline uint32_t spider_shadow_u32(const unsigned char *p) {
 static inline int spider_shadow_addr(uint32_t p,size_t bytes) {
   return p>=0x10000u && !(p&3u) && bytes<=UINT32_MAX-p;
 }
+/* One ownership rule shared by capture and draw-time revalidation.
+ * Black Cat's class-specific native quad is exclusive, not additive. */
+static inline int spider_shadow_resolve_receivers(SpiderShadowInventoryRead read,
+    uint32_t owner,const unsigned char *body,unsigned blackcat_verified,uint32_t out[2]){
+  uint32_t cls=spider_shadow_u32(body);
+  out[0]=out[1]=0;
+  if(cls==0x53c464u){
+    return spider_shadow_addr(owner,0xac8u) && read(owner+0xac0u,out,8);
+  }
+  if(cls==0x53b448u){
+    if(!blackcat_verified || body[0x38]!=0x3fu || body[0x39]!=1u)return 0;
+    return spider_shadow_addr(owner,0x340u) && read(owner+0x33cu,out,4);
+  }
+  if(body[0x46]&8u)out[0]=spider_shadow_u32(body+0xcc);
+  return 1;
+}
 static inline unsigned spider_shadow_parts(SpiderShadowInventoryRead read, unsigned resource){
   uint16_t n=0;
   if(resource>255u || !read(0x6b2440u+68u*resource+0x38u,&n,2) || n>256u)return 0;
@@ -51,7 +67,7 @@ static inline int spider_shadow_seen(const uint32_t *seen,unsigned n,uint32_t p)
   unsigned i;for(i=0;i<n;++i)if(seen[i]==p)return 1;return 0;
 }
 static inline void spider_shadow_inventory(SpiderShadowInventoryRead read,uint32_t descriptor,
-                                          SpiderShadowInventory *r) {
+                                          unsigned blackcat_verified,SpiderShadowInventory *r) {
   static const uint32_t heads[]={0x6a9038u,0x60fb94u,0x56efe4u,0x60dab8u,0x60daacu,
     0x56e89cu,0x56e990u,0x56e994u,0x60dab4u};
   static const unsigned offsets[]={0x10,0x3c,0x48,0x54};
@@ -81,7 +97,7 @@ static inline void spider_shadow_inventory(SpiderShadowInventoryRead read,uint32
   if(spider_shadow_addr(player,0xac8u) && read(player,data,0xd0u) &&
      spider_shadow_u32(data)==0x53c464u) {
     uint32_t special[2];
-    if(read(player+0xac0u,special,sizeof(special))) {
+    if(spider_shadow_resolve_receivers(read,player,data,blackcat_verified,special)) {
       spider_shadow_inventory_claim(read,r,q,nq,player,data,special[0],1);
       spider_shadow_inventory_claim(read,r,q,nq,player,data,special[1],2);
     }else r->body_incomplete=1;
@@ -96,9 +112,9 @@ static inline void spider_shadow_inventory(SpiderShadowInventoryRead read,uint32
          spider_shadow_seen(seen,n,p) || !read(p,data,sizeof(data)) ||
          spider_shadow_u32(data+0x34)!=prev){r->body_incomplete=1;break;}
       seen[n++]=p;
-      if(data[0x46]&8u)
-        spider_shadow_inventory_claim(read,r,q,nq,p,data,spider_shadow_u32(data+0xcc),
-          spider_shadow_u32(data)==0x53bc5cu?4:3);
+      uint32_t cls=spider_shadow_u32(data),receivers[2];
+      if(cls!=0x53c464u && spider_shadow_resolve_receivers(read,p,data,blackcat_verified,receivers))
+        spider_shadow_inventory_claim(read,r,q,nq,p,data,receivers[0],cls==0x53bc5cu?4:3);
       prev=p;p=spider_shadow_u32(data+0x20);
     }
   }
