@@ -30,7 +30,7 @@ static unsigned shadow_visual_stage_n[3];
 static LARGE_INTEGER shadow_visual_qpc_frequency;
 static uint64_t shadow_visual_clock(LONG flip){
   LARGE_INTEGER q;
-  if(flip%120!=119)return 0;
+  if(!debug_log_enabled || flip%120!=119)return 0;
   if(!shadow_visual_qpc_frequency.QuadPart && !QueryPerformanceFrequency(&shadow_visual_qpc_frequency))return 0;
   return QueryPerformanceCounter(&q)?(uint64_t)q.QuadPart:0;
 }
@@ -49,7 +49,7 @@ static void shadow_visual_finish_frame(LONG next_flip){
   if(!SpiderFOV_GameplayReady()){
     shadow_visual_reset_pool(NULL);return;
   }
-  if(shadow_visual_flip!=next_flip-1)return;
+  if(!debug_log_enabled || shadow_visual_flip!=next_flip-1)return;
   for(unsigned i=0;i<SA_VISUAL_CAP;++i)if(shadow_visual_slots[i].flip==next_flip-1 && shadow_visual_slots[i].quad && !shadow_visual_slots[i].draws)++shadow_visual_unused;
   ++shadow_visual_frames;
   if(shadow_visual_frames<=8u || shadow_visual_frames%120u==0u){
@@ -211,10 +211,14 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
   if(shadow_visual_flip!=flip){
     shadow_visual_flip=flip;shadow_visual_used=shadow_visual_pickups=shadow_visual_work=0;
   }
-  named=shadow_hd_registry_surface(flip);
-  if(!named || quad[0x60u/4u]!=shadow_hd_registry.descriptor)return original;
+  /* Refresh the named registry once per presentation, but only
+   * revalidate the live table for an exact matching caster. */
+  if(shadow_hd_registry_flip!=flip)shadow_hd_registry_surface(flip);
+  if(!shadow_hd_registry.descriptor || quad[0x60u/4u]!=shadow_hd_registry.descriptor)return original;
   index=shadow_visual_owner(original);
   if(index==SHADOW_MESH_ACTORS){++shadow_visual_refused;return original;}
+  named=shadow_hd_registry_surface(flip);
+  if(!named || quad[0x60u/4u]!=shadow_hd_registry.descriptor)return original;
   unsigned pickup=shadow_mesh_actors[index].vtable==0x53bc5cu;
   /* Reserve five of the eight slots for real characters. Excess pickups
    * keep their native oval; never starve Spider-Man of an actor slot. */

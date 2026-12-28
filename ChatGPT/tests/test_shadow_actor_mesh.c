@@ -5,14 +5,17 @@ typedef uint32_t DWORD;
 typedef int32_t LONG;
 #define __cdecl
 static volatile LONG flip_count;
+static int debug_log_enabled=1;
 static unsigned shadow_actor_inventory_count,shadow_blackcat_native_verified;
 static unsigned char memory[0x10000];
+static unsigned material_read_calls;
 static DWORD GetCurrentThreadId(void){return 1;}
 static LONG InterlockedCompareExchange(volatile LONG *p,LONG x,LONG c){(void)x;(void)c;return *p;}
 static DWORD GetEnvironmentVariableA(const char *n,char *s,size_t z){(void)n;(void)s;(void)z;return 0;}
 static void log_line(const char *s){(void)s;}
 static int shadow_trace_read(uintptr_t p,void *out,size_t bytes){
   if(p<0x10000u || p-0x10000u>sizeof(memory) || bytes>sizeof(memory)-(p-0x10000u))return 0;
+  if(p>=0x13000u && p<0x13014u)++material_read_calls;
   memcpy(out,memory+p-0x10000u,bytes);return 1;
 }
 #include "../../shadow_actor_mesh.inc"
@@ -81,5 +84,22 @@ int main(void){
   shadow_actor_mesh_observe(s);assert(!shadow_mesh_count);
   flip_count=185;shadow_blackcat_native_verified=0;put(owner+0x33c,0x18000);
   shadow_actor_mesh_observe(s);assert(!shadow_mesh_count);
+  /* Silent visual capture still decodes actual triangles, despite
+   * not collecting diagnostic vertex classification counts. */
+  debug_log_enabled=0;flip_count=186;put(owner,0x53bc5c);put(owner+0x38,8);
+  put(owner+0xcc,0x17000);
+  s[1]=owner;s[9]=0x474729;s[11]=material;s[12]=matrix;
+  put(mesh+4,1u<<16);put(material,stream);put(material+4,0x16000);
+  put(material+12,0);put(material+16,3);
+  put(stream,0);put(stream+4,0);put(stream+8,0);put(stream+12,0);
+  put(stream+16,0x3f800000);put(stream+20,0);put(stream+24,0);put(stream+28,0);
+  put(stream+32,0);put(stream+36,0);put(stream+40,0x3f800000);put(stream+44,0);
+  put(matrix,0x3f800000);put(matrix+20,0x3f800000);put(matrix+40,0x3f800000);put(matrix+60,0x3f800000);
+  put(0x16000+12,0x00010000);put(0x16000+16,0x00020002);
+  material_read_calls=0;shadow_actor_mesh_observe(s);
+  assert(material_read_calls==1);
+  assert(shadow_mesh_count==1 && shadow_mesh_actors[0].valid_stream==1);
+  assert(shadow_mesh_actors[0].plain==0 && shadow_projection_mesh[0].parts==1);
+  assert(shadow_projection_mesh[0].nv==3 && shadow_projection_mesh[0].nt==1);
   puts("shadow actor mesh dispatch: OK");
 }

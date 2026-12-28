@@ -16,13 +16,17 @@ static void shadow_actor_inventory_frame(LONG next_flip) {
     static const BYTE player[]={0x8b,0xbe,0xc0,0x0a,0x00,0x00,0x50,0x8b,0xcf};
     static const BYTE alt[]={0x8b,0x8e,0xc4,0x0a,0x00,0x00,0x57};
     static const BYTE generic[]={0x8b,0x86,0xcc,0x00,0x00,0x00,0x33,0xff};
-    DWORD n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_ACTOR_TRACE",mode,sizeof(mode));
+    DWORD n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_SILHOUETTES",mode,sizeof(mode));
+    unsigned visual=n==1u && mode[0]=='1';
     shadow_actor_inventory_mode=-1;
-    if(!debug_log_enabled)return;
-    if(n!=1u || mode[0]!='1'){
-      n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_PROJECTION_TRACE",mode,sizeof(mode));
+    /* Visual mode is a rendering feature, not a logging diagnostic.
+     * With Log=0 still authenticate and install the exact same hooks.
+     * The passive inventory and projection-only trials require logging. */
+    if(!visual){
+      if(!debug_log_enabled)return;
+      n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_ACTOR_TRACE",mode,sizeof(mode));
       if(n!=1u || mode[0]!='1'){
-        n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_SILHOUETTES",mode,sizeof(mode));
+        n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_PROJECTION_TRACE",mode,sizeof(mode));
         if(n!=1u || mode[0]!='1')return;
       }
     }
@@ -40,7 +44,7 @@ static void shadow_actor_inventory_frame(LONG next_flip) {
       "SHADOW-BLACKCAT: dedicated ownership preflight refused; native shadows preserved");
     shadow_mesh_arm();
   }
-  if(shadow_actor_inventory_mode!=1 || (shadow_projection_mode!=2u && shadow_actor_inventory_count>=120u) ||
+  if(!debug_log_enabled || shadow_actor_inventory_mode!=1 || (shadow_projection_mode!=2u && shadow_actor_inventory_count>=120u) ||
        next_flip%60!=0 || (shadow_projection_mode==2u && next_flip%120!=0) || !shadow_hd_frame_candidates ||
        shadow_hd_registry_flip!=next_flip-1 || !shadow_hd_registry.descriptor)return;
   ++shadow_actor_inventory_count;

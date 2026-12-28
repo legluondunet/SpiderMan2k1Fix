@@ -76,3 +76,14 @@ def test_unsplit_route_rejects_non_body_before_receiver_access():
     gate=mesh.index("cls!=0x53bc5cu")
     assert gate<mesh.index("shadow_trace_read(owner,body,body_size)")
     assert gate<mesh.index("spider_shadow_resolve_receivers(shadow_mesh_read,owner,body")
+
+def test_visual_mode_independent_of_log():
+    runtime=(ROOT/"shadow_actor_inventory.inc").read_text()
+    assert runtime.index('GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_SILHOUETTES"') < runtime.index("if(!visual){")
+    assert runtime.index("if(!visual){") < runtime.index("if(!debug_log_enabled)return;")
+    assert "if(!debug_log_enabled || shadow_actor_inventory_mode!=1" in runtime
+    visual=(ROOT/"shadow_actor_visual.inc").read_text()
+    assert "if(!debug_log_enabled || shadow_visual_flip!=next_flip-1)return;" in visual
+    mesh=(ROOT/"shadow_actor_mesh.inc").read_text()
+    assert "shadow_trace_read(material,header,material_size)" in mesh
+    assert "face_stream=header[1];prepared_nv=header[4];" in mesh

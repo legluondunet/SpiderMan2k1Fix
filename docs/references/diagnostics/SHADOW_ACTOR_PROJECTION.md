@@ -327,3 +327,33 @@ modulation still applies. These are experimental artistic defaults:
 verify the question mark, web and health pickups in game, including
 rotation and disappearance on collection, and compare the frame rate
 on the same route. No claimed FPS improvement from this change.
+
+## Phase 10 — separate visual activation from diagnostics
+
+Build 541 validated by the user: pickup shadows and animation stability.
+The 20261228-074638 log reports 4,908 regenerated oblique pickup masks,
+no pickup projection fallback and no visual failure; median gameplay
+presentation rate 56.9 FPS across 37 qualifying 120-frame windows.
+Build 540's 50.0 FPS median used a different route, so the comparison
+is observational, not a controlled benchmark.
+
+The experimental visual mode had accidentally inherited the original
+passive inventory's Log=1 requirement. Decouple visual arming from
+logging while leaving diagnostic-only modes opt-in. The same ownership,
+signature and renderer preflights remain mandatory. At Log=0 omit
+sampled inventory, mask reports, draw-accounting probes, raw vertex
+classification and capture/project performance timestamps; retain
+live queue authorization and cleanup. No log file is required for
+rendering. Consolidate the four adjacent prepared-material reads
+into one checked header read; decoder validation is unchanged.
+Revalidate the live Shadow2 table only for actual candidate casters
+after refreshing the named registry once per presentation.
+
+Compare identical gameplay spots, display mode and camera with
+ShowFPS=1, FPSLimit=60, Log=0 and silhouettes 1 versus unset
+(standard procedural HD shadows). Confirm pickup shapes and Black Cat
+remain identical to the validated silhouette build when enabled.
+If necessary, repeat with Log=1 and SPIDERMAN2K1FIX_PACING_TRACE=1
+for quiet timing windows. These changes do not alter the projection,
+feather, mask resolution, upload policy or render pose and animation
+clocks. The actual performance gain still requires an in-game test.

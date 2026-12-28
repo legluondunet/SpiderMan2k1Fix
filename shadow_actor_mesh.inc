@@ -28,7 +28,7 @@ static unsigned shadow_mesh_finite(uint32_t bits) {return (bits&0x7f800000u)!=0x
 static void __cdecl shadow_actor_mesh_observe(const uint32_t *s)
   __asm__("shadow_actor_mesh_observe") __attribute__((used,noinline));
 static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
-  uint32_t owner=s[2],part=s[4],mesh=s[10],material,matrix,m[16],flags=0,stream=0;
+  uint32_t owner=s[2],part=s[4],mesh=s[10],material,matrix,m[16],flags=0,stream=0,face_stream=0,prepared_nv=0;
   unsigned path,i,vertices,faces,direct=0;
   unsigned char body[0xd0],head[28],records[SHADOW_MESH_MAX_VERTS*16u];
   ShadowMeshActor *a;
@@ -69,7 +69,7 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
         shadow_mesh_skip(owner);return;
       }
       if(!receivers[0]&&!receivers[1]){
-        if(vtable==0x53b448u && flip%120==119){
+        if(debug_log_enabled && vtable==0x53b448u && flip%120==119){
           char line[180];
           snprintf(line,sizeof(line),"SHADOW-BLACKCAT: no native receiver flip=%ld owner=%08lX flags=%02X resource=%u",(long)flip,(unsigned long)owner,body[0x46],body[0x1f]);
           log_line(line);
@@ -111,12 +111,19 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
   if(path==0u){
     /* 476d35/476db9/476dbc/4771ea: prepared 16-byte vertex
      * stream, with reference/derived records handled by the renderer. */
-    if(!spider_shadow_addr(material,16) ||
-       !shadow_trace_read(material+12u,&flags,4) || (flags&0x110u) ||
-       !shadow_trace_read(material,&stream,4) ||
-       !spider_shadow_addr(stream,vertices*16u) ||
+    uint32_t header[5];
+    size_t material_size=shadow_projection_mode?sizeof(header):16u;
+    /* The decoder already reads these five adjacent fields. Fetch
+     * them together instead of four separate ReadProcessMemory calls. */
+    if(!spider_shadow_addr(material,material_size) ||
+       !shadow_trace_read(material,header,material_size)){++a->refused;return;}
+    flags=header[3];stream=header[0];
+    if(shadow_projection_mode){face_stream=header[1];prepared_nv=header[4];}
+    if((flags&0x110u) || !spider_shadow_addr(stream,vertices*16u) ||
        !shadow_trace_read(stream,records,vertices*16u)){++a->refused;return;}
-    for(i=0;i<vertices;++i){
+    /* Raw stream classification is diagnostic only. The actual decoder
+     * still validates every flag and reference independently. */
+    if(debug_log_enabled)for(i=0;i<vertices;++i){
       uint32_t f=spider_shadow_u32(records+i*16u+12u);
       if(f&2u)++a->reference;
       else if(f&16u)++a->derived;
@@ -129,7 +136,7 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
     a->plain+=vertices;
   }
   ++a->valid_stream;a->vertices+=vertices;a->faces+=faces;
-  shadow_projection_part((unsigned)(a-shadow_mesh_actors),path,material,m,records,vertices,faces);
+  shadow_projection_part((unsigned)(a-shadow_mesh_actors),path,face_stream,prepared_nv,m,records,vertices,faces);
 }
 #if defined(__i386__)
 static uint64_t shadow_mesh_capture_ticks;
@@ -145,7 +152,7 @@ static void __cdecl shadow_actor_mesh_observe(const uint32_t *s) {
 #if defined(__i386__)
   LARGE_INTEGER start,end;
   LONG flip=InterlockedCompareExchange(&flip_count,0,0);
-  if(shadow_projection_mode==2u && flip%120==119 &&
+  if(debug_log_enabled && shadow_projection_mode==2u && flip%120==119 &&
      (shadow_mesh_capture_frequency.QuadPart || QueryPerformanceFrequency(&shadow_mesh_capture_frequency)) &&
      QueryPerformanceCounter(&start)){
     shadow_actor_mesh_observe_impl(s);

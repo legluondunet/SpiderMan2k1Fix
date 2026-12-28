@@ -92,18 +92,16 @@ static void shadow_projection_new_frame(void){
     memset(shadow_projection_mesh_seq,0,sizeof(shadow_projection_mesh_seq));
   }
 }
-static void shadow_projection_part(unsigned owner_index,unsigned path,uint32_t material,
+static void shadow_projection_part(unsigned owner_index,unsigned path,uint32_t face_stream,uint32_t prepared_nv,
     const uint32_t m[16],const unsigned char *records,unsigned nv,unsigned nf){
   static unsigned char face_data[SA_TRI_CAP/2u*56u];
-  uint32_t face_stream=0,prepared_nv=0;
   float matrix[16];
   SAGeometry *g;
   if(!shadow_projection_mode || owner_index>=SHADOW_MESH_ACTORS)return;
   g=&shadow_projection_mesh[owner_index];
   shadow_projection_mesh_seq[owner_index]=++shadow_projection_sequence;
   if(g->failed)return;
-  if(path || !nf || nf>SA_TRI_CAP/2u || !shadow_trace_read(material+4u,&face_stream,4) ||
-     !shadow_trace_read(material+0x10u,&prepared_nv,4) ||
+  if(path || !nf || nf>SA_TRI_CAP/2u ||
      !spider_shadow_addr(face_stream,nf*56u) || !shadow_trace_read(face_stream,face_data,nf*56u)){
     ++g->failed;return;
   }
