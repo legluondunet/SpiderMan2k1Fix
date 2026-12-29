@@ -498,6 +498,81 @@ static int fps_interp_read_body(uintptr_t actor,FPSInterpPose *p){
     memcpy(&p->anim_clip,data+0x12a,2); /* same native selector as FPSBoneIdentity.clip */
     return 1;
 }
+/* Test O: read-only per-presentation census. Same pre-render sample at
+ * native 30 and fixed 60; only fixed 60 already has body/bone hooks.
+ * No new native hooks, decoder calls, or change to interpolation policy.
+ * Batch the bounded lines to avoid opening the log once per presentation. */
+#define FPS_POSE_AUDIT_LIMIT 7200u
+#define FPS_POSE_AUDIT_BATCH 16u
+static struct {
+    unsigned checked,enabled,active,lines,pending,used;
+    uint32_t player,frame,tick,resource,dt;
+    unsigned dir,done,body,phase,root_applied,camera_applied,bones,count;
+    uint32_t native_hash,draw_hash;
+    FPSInterpPose pre,draw;
+    char buffer[FPS_POSE_AUDIT_BATCH*768u];
+} fps_pose_audit;
+
+static void fps_pose_audit_begin(void){
+    FPSLogicSample logic;
+    unsigned char anim[2];
+    char mode[4];
+    fps_pose_audit.active=0;
+    if(!fps_pose_audit.checked){
+        fps_pose_audit.checked=1;
+        fps_pose_audit.enabled=fps_timing_enabled &&
+            GetEnvironmentVariableA("SPIDERMAN2K1FIX_POSE_AUDIT",mode,sizeof(mode))==1u && mode[0]=='1';
+        if(fps_pose_audit.enabled)
+            fps_timing_log("FPS-POSE-AUDIT: read-only pre-render snapshots at 30/60; fixed-60 body/bone observation; batch=16 limit=7200");
+    }
+    if(!fps_pose_audit.enabled || !fps_logic_eligible || !fps_timing_enabled ||
+       fps_pose_audit.lines>=FPS_POSE_AUDIT_LIMIT || !fps_logic_sample(&logic) ||
+       !fps_timing_read(0x6a9038u,&fps_pose_audit.player,4) ||
+       !fps_interp_read_body(fps_pose_audit.player,&fps_pose_audit.pre) ||
+       fps_pose_audit.pre.vtable!=0x53c464u ||
+       !fps_timing_read((uintptr_t)fps_pose_audit.player+0x80u,&fps_pose_audit.dt,4) ||
+       !fps_timing_read((uintptr_t)fps_pose_audit.player+0x141u,anim,sizeof(anim)))return;
+    fps_pose_audit.frame=logic.frame;fps_pose_audit.tick=logic.tick;
+    fps_pose_audit.resource=logic.resource;fps_pose_audit.dir=anim[0];fps_pose_audit.done=anim[1];
+    fps_pose_audit.body=fps_pose_audit.phase=fps_pose_audit.root_applied=fps_pose_audit.camera_applied=0;
+    fps_pose_audit.bones=fps_pose_audit.count=0;
+    fps_pose_audit.native_hash=fps_pose_audit.draw_hash=0;
+    memset(&fps_pose_audit.draw,0,sizeof(fps_pose_audit.draw));
+    fps_pose_audit.active=1;
+}
+static uint32_t fps_pose_audit_hash(const void *p,size_t bytes){
+    const unsigned char *a=(const unsigned char*)p;uint32_t h=2166136261u;
+    for(size_t i=0;i<bytes;++i)h=(h^a[i])*16777619u;
+    return h;
+}
+static void fps_pose_audit_end(void){
+    char line[768];
+    unsigned n;
+    const FPSInterpPose *a=&fps_pose_audit.pre,*b=&fps_pose_audit.draw;
+    if(!fps_pose_audit.active)return;
+    fps_pose_audit.active=0;
+    int len=snprintf(line,sizeof(line),
+        "FPS-POSE-SAMPLE: cap=%u epoch=%u seq=%u resource=%08lx sim=%lu tick=%lu clip=%u frame=%u frac=%u dt=%lu dir=%u done=%u root=%ld,%ld,%ld basis=%d,%d,%d,%d,%d,%d,%d,%d,%d body=%u phase=%u root_applied=%u camera=%u draw_clip=%u draw_frame=%u draw_frac=%u draw_root=%ld,%ld,%ld draw_basis=%d,%d,%d,%d,%d,%d,%d,%d,%d bones=%u count=%u native_hash=%08lx draw_hash=%08lx",
+        fps_timing_script_cap,fps_logic_epoch,fps_pose_audit.lines,
+        (unsigned long)fps_pose_audit.resource,(unsigned long)fps_pose_audit.frame,(unsigned long)fps_pose_audit.tick,
+        a->anim_clip,a->anim_frame,a->anim_frac,(unsigned long)fps_pose_audit.dt,fps_pose_audit.dir,fps_pose_audit.done,
+        (long)a->pos[0],(long)a->pos[1],(long)a->pos[2],
+        a->basis[0],a->basis[1],a->basis[2],a->basis[3],a->basis[4],a->basis[5],a->basis[6],a->basis[7],a->basis[8],
+        fps_pose_audit.body,fps_pose_audit.phase,fps_pose_audit.root_applied,fps_pose_audit.camera_applied,
+        b->anim_clip,b->anim_frame,b->anim_frac,(long)b->pos[0],(long)b->pos[1],(long)b->pos[2],
+        b->basis[0],b->basis[1],b->basis[2],b->basis[3],b->basis[4],b->basis[5],b->basis[6],b->basis[7],b->basis[8],
+        fps_pose_audit.bones,fps_pose_audit.count,(unsigned long)fps_pose_audit.native_hash,(unsigned long)fps_pose_audit.draw_hash);
+    if(len<=0 || (unsigned)len>=sizeof(line))return;
+    n=(unsigned)len;
+    if(fps_pose_audit.used+n+2u>sizeof(fps_pose_audit.buffer))return;
+    if(fps_pose_audit.used)fps_pose_audit.buffer[fps_pose_audit.used++]='\n';
+    memcpy(fps_pose_audit.buffer+fps_pose_audit.used,line,n+1u);
+    fps_pose_audit.used+=n;++fps_pose_audit.pending;++fps_pose_audit.lines;
+    if(fps_pose_audit.pending==FPS_POSE_AUDIT_BATCH || fps_pose_audit.lines==FPS_POSE_AUDIT_LIMIT){
+        fps_timing_log(fps_pose_audit.buffer);
+        fps_pose_audit.pending=fps_pose_audit.used=0;
+    }
+}
 static FPSInterpHistory *fps_interp_slot(uint32_t key,uint32_t frame){
     FPSInterpHistory *candidate=NULL;
     unsigned i;
@@ -1263,7 +1338,7 @@ static int fps_bone_sample(FPSBoneHistory *h,const FPSBoneIdentity *id,uint32_t 
     return 1;
 }
 static void *__cdecl fps_bone_hook(void *actor,unsigned flags,uint32_t render_offset){
-    unsigned cached=(flags&4u)!=0,player;
+    unsigned cached=(flags&4u)!=0,player,audit=0;
     void *native;
     FPSBoneIdentity id={0};FPSBoneHistory *h;FPSBoneMatrix pose[FPS_BONE_MAX];size_t bytes;
     const FPSBoneMatrix *draw;
@@ -1282,6 +1357,11 @@ static void *__cdecl fps_bone_hook(void *actor,unsigned flags,uint32_t render_of
     if(!fps_timing_read((uintptr_t)native,pose,id.count*sizeof(*pose))){
         ++fps_bone_stats.ref_read;goto refused;
     }
+    audit=fps_pose_audit.active && player && !fps_pose_audit.bones;
+    if(audit){
+        fps_pose_audit.bones=1;fps_pose_audit.count=id.count;
+        fps_pose_audit.native_hash=fps_pose_audit.draw_hash=fps_pose_audit_hash(pose,id.count*sizeof(*pose));
+    }
     if(fps_bone_scope.transition){
         /* Root was deliberately left native before the renderer entered.
          * Do not substitute old/mid bones, even if the topology matches.
@@ -1297,6 +1377,9 @@ static void *__cdecl fps_bone_hook(void *actor,unsigned flags,uint32_t render_of
     bytes=id.count*sizeof(*pose);
     draw=fps_interp_phase?h->mid:h->old;
     memcpy(h->draw,draw,bytes); /* native renderer may temporarily swap entries */
+    if(audit){
+        fps_pose_audit.bones=2;fps_pose_audit.draw_hash=fps_pose_audit_hash(draw,bytes);
+    }
     ++fps_bone_stats.applied;
     if(fps_interp_phase)++fps_bone_stats.phase1;else ++fps_bone_stats.phase0;
     if(player)++fps_bone_stats.player;
@@ -1551,6 +1634,12 @@ static void __cdecl fps_interp_body_hook(void *actor,int flags){
         }
     }
     if(profile)fps_interp_perf_add(&fps_interp_perf.body,probe);
+    if(fps_pose_audit.active && (uintptr_t)actor==fps_pose_audit.player &&
+       GetCurrentThreadId()==fps_timing_thread && !fps_pose_audit.body &&
+       fps_interp_read_body((uintptr_t)actor,&fps_pose_audit.draw)){
+        fps_pose_audit.body=1;fps_pose_audit.phase=fps_interp_phase;
+        fps_pose_audit.root_applied=applied!=0;fps_pose_audit.camera_applied=fps_interp_camera_applied;
+    }
     if(fps_bone_installed && h && s && fps_interp_active){
         FPSBoneScope saved=fps_bone_scope;
         fps_bone_scope.actor=actor;fps_bone_scope.slot=h;fps_bone_scope.applied=applied;fps_bone_scope.transition=transition;
@@ -1927,12 +2016,16 @@ static void fps_logic_render_impl(void){
     if(scope){fps_logic_pending_render=0;fps_logic_in_render=1;}
     /* Always draw each frame. Gate ONLY the known camera actor list
      * dispatch within render, never the entire render routine. */
-    if(GetCurrentThreadId()==fps_timing_thread)fps_fixed_rendering=1;
+    if(GetCurrentThreadId()==fps_timing_thread){
+        fps_fixed_rendering=1;
+        fps_pose_audit_begin();
+    }
     if(profile){fps_interp_bench_in_render=1;start=fps_interp_perf_now();}
     fps_logic_render_original();
     if(GetCurrentThreadId()==fps_timing_thread){
         if(profile)restore=fps_interp_perf_now();
         fps_interp_end();
+        fps_pose_audit_end();
         if(profile)fps_interp_perf_add(&fps_interp_perf.restore,restore);
         fps_fixed_rendering=0;fps_fixed_skip_camera=0;
     }
