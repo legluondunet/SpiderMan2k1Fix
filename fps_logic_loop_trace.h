@@ -2,6 +2,7 @@
 #define SPIDER_FPS_LOGIC_LOOP_TRACE_H
 #include <math.h>
 #include "fps_aim_reticle_interp.h"
+#include "fps_anim_transition_policy.h"
 /* Diagnostic boundaries plus a branch-only 60 FPS simulation trial.
  * The trial requires existing opt-in FPSTimingTrace and a 60 FPS cap.
  * Native timing counters are never overwritten; temporary render transforms are restored.
@@ -247,7 +248,7 @@ static int fps_fixed_same(const FPSFixedSample *a,const FPSFixedSample *b){
 typedef struct FPSInterpPose {
     int32_t pos[3];
     int16_t basis[9];
-    uint16_t anim_frame,anim_frac;
+    uint16_t anim_frame,anim_frac,anim_clip;
     uint32_t vtable,model;
 } FPSInterpPose;
 typedef struct FPSInterpHistory {
@@ -278,6 +279,8 @@ static volatile int32_t fps_interp_shadow_pos[3];
 static volatile int16_t fps_interp_shadow_basis[9];
 /* Camera-only opt-in. The rigid actor/bone validator remains unchanged. */
 static unsigned fps_interp_camera_guard;
+/* Opt-in coherent native root/pose at animation selector boundaries. */
+static unsigned fps_anim_transition_guard,fps_anim_transition_lines;
 static unsigned fps_interp_camera_guard_applied,fps_interp_camera_guard_relative,fps_interp_camera_guard_relative_refused;
 
 typedef void (__cdecl *FPSInterpCameraCall)(void *,void *,void *);
@@ -377,7 +380,8 @@ static int fps_interp_same_transform(const FPSInterpPose *a,const FPSInterpPose 
     return !memcmp(a->pos,b->pos,sizeof(a->pos)) && !memcmp(a->basis,b->basis,sizeof(a->basis));
 }
 static int fps_interp_same_anim(const FPSInterpPose *a,const FPSInterpPose *b){
-    return a->anim_frame==b->anim_frame && a->anim_frac==b->anim_frac;
+    return a->anim_frame==b->anim_frame && a->anim_frac==b->anim_frac &&
+        (!fps_anim_transition_guard || a->anim_clip==b->anim_clip);
 }
 static void fps_interp_seed(FPSInterpHistory *h,uint32_t key,uint32_t frame,const FPSInterpPose *p){
     h->valid=1;h->adjacent=0;h->key=key;h->frame=frame;h->current=*p;
@@ -449,6 +453,7 @@ static int fps_interp_read_body(uintptr_t actor,FPSInterpPose *p){
     p->model=((uint32_t)type<<16)|model;
     memcpy(p->pos,data+8,sizeof(p->pos));memcpy(p->basis,data+0x164,sizeof(p->basis));
     memcpy(&p->anim_frame,data+0x128,2);memcpy(&p->anim_frac,data+0x146,2);
+    memcpy(&p->anim_clip,data+0x12a,2); /* same native selector as FPSBoneIdentity.clip */
     return 1;
 }
 static FPSInterpHistory *fps_interp_slot(uint32_t key,uint32_t frame){
@@ -987,11 +992,13 @@ typedef struct FPSBoneStats {
     unsigned player_joint_hold,player_joint_nonrigid,player_joint_ambiguous,player_translation_refused,player_clip_reset,player_cache_reset;
     unsigned player_translation_pairs,player_translation_large,player_translation_hold,player_translation_max;
     unsigned npc_direct,npc_tween,npc_hierarchy,npc_path_refused,npc_count_refused;
+    unsigned transition_body,transition_player,transition_phase0,transition_phase1;
+    unsigned transition_bones,transition_player_bones;
 } FPSBoneStats;
 typedef struct FPSBoneScope {
     void *actor;
     FPSInterpHistory *slot;
-    unsigned applied;
+    unsigned applied,transition;
 } FPSBoneScope;
 static FPSBoneHistory fps_bone_histories[FPS_INTERP_SLOTS];
 static FPSBoneStats fps_bone_stats;
@@ -1233,6 +1240,16 @@ static void *__cdecl fps_bone_hook(void *actor,unsigned flags,uint32_t render_of
     if(!fps_timing_read((uintptr_t)native,pose,id.count*sizeof(*pose))){
         ++fps_bone_stats.ref_read;goto refused;
     }
+    if(fps_bone_scope.transition){
+        /* Root was deliberately left native before the renderer entered.
+         * Do not substitute old/mid bones, even if the topology matches.
+         * Rebase on the native pose so the next adjacent same-clip frame
+         * can immediately resume normal interpolation. */
+        fps_bone_seed(h,&id,fps_interp_frame,pose);
+        ++fps_bone_stats.transition_bones;
+        if(player)++fps_bone_stats.transition_player_bones;
+        return native;
+    }
     if(!fps_bone_sample(h,&id,fps_interp_frame,pose,player))return native;
     if(!fps_bone_scope.applied){++fps_bone_stats.root_refused;if(player)++fps_bone_stats.player_root_refused;return native;}
     bytes=id.count*sizeof(*pose);
@@ -1277,6 +1294,12 @@ static void fps_bone_report(void){
     if(fps_bone_pose_mode){
         snprintf(line,sizeof(line),"FPS-BONE-TRANSLATION: epoch=%u large_pairs=%u large_axes=%u held_joints=%u max_native_delta=%u",
             fps_logic_epoch,w->player_translation_pairs,w->player_translation_large,w->player_translation_hold,w->player_translation_max);
+        fps_timing_log(line);
+    }
+    if(fps_anim_transition_guard){
+        snprintf(line,sizeof(line),"FPS-ANIM-TRANSITION-WINDOW: epoch=%u bodies=%u player=%u phase0=%u phase1=%u native_bones=%u player_native_bones=%u",
+            fps_logic_epoch,w->transition_body,w->transition_player,w->transition_phase0,w->transition_phase1,
+            w->transition_bones,w->transition_player_bones);
         fps_timing_log(line);
     }
     if(fps_bone_npc_mode){
@@ -1343,6 +1366,11 @@ static void fps_interp_select_mode(void){
     }
     snprintf(line,sizeof(line),"FPS-INTERP-MODE: fixed=%s; simulation remains 30Hz",mode);
     fps_timing_log(line);
+    if(fps_bone_installed &&
+       GetEnvironmentVariableA("SPIDERMAN2K1FIX_ANIM_TRANSITION_GUARD",mode,sizeof(mode))==1u && mode[0]=='1'){
+        fps_anim_transition_guard=1;
+        fps_timing_log("FPS-ANIM-TRANSITION: ACTIVE coherent native body and bones on selector changes; same-clip interpolation unchanged");
+    }
     if(fps_interp_affine_camera &&
        GetEnvironmentVariableA("SPIDERMAN2K1FIX_CAMERA_AFFINE_GUARD",mode,sizeof(mode))==1u && mode[0]=='1'){
         fps_interp_camera_guard=1;
@@ -1425,7 +1453,7 @@ static void __cdecl fps_interp_body_hook(void *actor,int flags){
     FPSInterpHistory *h=NULL;
     FPSInterpPose before,after,draw;
     FPSInterpCounts *s=NULL;
-    int applied=0;
+    int applied=0,transition=0;
     uint64_t probe=0;
     int profile=fps_interp_bench_in_render && GetCurrentThreadId()==fps_timing_thread;
     if(fps_interp_bench_mode==FPS_INTERP_BENCH_OFF){fps_interp_body_original(actor,flags);return;}
@@ -1439,7 +1467,28 @@ static void __cdecl fps_interp_body_hook(void *actor,int flags){
             h=fps_interp_slot((uint32_t)(uintptr_t)actor,fps_interp_frame);
             if(h){
                 fps_interp_sample(h,s,(uint32_t)(uintptr_t)actor,fps_interp_frame,fps_interp_phase,4096u,&before);
-                if(fps_interp_pair_ready && fps_interp_test_mode!=FPS_INTERP_TEST_CAMERA && !fps_interp_visible_disabled){
+                transition=fps_anim_transition_native_pair(fps_anim_transition_guard,h->valid,h->adjacent,
+                    h->frame,fps_interp_frame,h->previous.anim_clip,h->current.anim_clip);
+                if(transition){
+                    ++fps_bone_stats.transition_body;
+                    if(s==&fps_interp_stats.player){
+                        ++fps_bone_stats.transition_player;
+                        /* Bounded evidence includes both presentation phases;
+                         * no per-joint logging or new decoder calls. */
+                        if(fps_anim_transition_lines<96u){
+                            char line[256];
+                            ++fps_anim_transition_lines;
+                            snprintf(line,sizeof(line),"FPS-ANIM-TRANSITION-PLAYER: epoch=%u sim=%lu phase=%u clip=%u->%u frame=%u->%u root_y=%ld->%ld",
+                                fps_logic_epoch,(unsigned long)fps_interp_frame,fps_interp_phase,
+                                (unsigned)h->previous.anim_clip,(unsigned)h->current.anim_clip,
+                                (unsigned)h->previous.anim_frame,(unsigned)h->current.anim_frame,
+                                (long)h->previous.pos[1],(long)h->current.pos[1]);
+                            fps_timing_log(line);
+                        }
+                    }
+                    if(fps_interp_phase)++fps_bone_stats.transition_phase1;
+                    else ++fps_bone_stats.transition_phase0;
+                }else if(fps_interp_pair_ready && fps_interp_test_mode!=FPS_INTERP_TEST_CAMERA && !fps_interp_visible_disabled){
                     if(fps_interp_peek(h,(uint32_t)(uintptr_t)actor,fps_interp_frame,fps_interp_phase,4096u,&before,&draw)){
                         if(fps_interp_test_mode==FPS_INTERP_TEST_RELATIVE && fps_interp_camera_applied){
                             FPSInterpPose world=draw;
@@ -1462,7 +1511,7 @@ static void __cdecl fps_interp_body_hook(void *actor,int flags){
     if(profile)fps_interp_perf_add(&fps_interp_perf.body,probe);
     if(fps_bone_installed && h && s && fps_interp_active){
         FPSBoneScope saved=fps_bone_scope;
-        fps_bone_scope.actor=actor;fps_bone_scope.slot=h;fps_bone_scope.applied=applied;
+        fps_bone_scope.actor=actor;fps_bone_scope.slot=h;fps_bone_scope.applied=applied;fps_bone_scope.transition=transition;
         fps_interp_body_original(actor,flags);
         fps_bone_scope=saved;
     }else fps_interp_body_original(actor,flags);
