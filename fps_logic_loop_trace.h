@@ -1694,6 +1694,7 @@ static void fps_fixed_reset(void){
     fps_fixed_valid=0;fps_fixed_clock.credit=0;fps_fixed_skip_camera=0;
     memset(&fps_present_clock,0,sizeof(fps_present_clock));
     memset(&fps_anim_step_clock,0,sizeof(fps_anim_step_clock));fps_anim_step_ticks=0;
+    fps_body_step_candidate=0;memset(&fps_body_step_stats,0,sizeof(fps_body_step_stats));
 }
 static void fps_fixed_report(void){
     const FPSLogicWindow *w=&fps_logic_stats;
@@ -1719,6 +1720,14 @@ static void fps_fixed_report(void){
             w->anim_step_player_from1,w->anim_step_player_from3,w->anim_step_applied,w->anim_step_player_applied,
             w->anim_step_unexpected);
         fps_timing_log(line);
+    }
+    if(fps_body_step_mode){
+        const FPSBodyStepStats *v=&fps_body_step_stats;
+        snprintf(line,sizeof(line),"FPS-BODY-STEP-WINDOW: epoch=%u mode=%s candidates=%u seen=%u player=%u verified=%u player_verified=%u from1=%u from3=%u applied=%u player_applied=%u refused=%u",
+            fps_logic_epoch,fps_body_step_mode==2u?"normalize":"audit",v->candidates,
+            v->seen,v->player,v->verified,v->player_verified,v->from1,v->from3,
+            v->applied,v->player_applied,v->refused);
+        fps_timing_log(line);memset(&fps_body_step_stats,0,sizeof(fps_body_step_stats));
     }
     fps_interp_bench_report();fps_interp_report();fps_interp_bench_next();++fps_logic_windows;
 }
@@ -1759,6 +1768,14 @@ static int fps_fixed_update(void){
             fps_timing_log(fps_anim_step_trial==2u?"FPS-ANIM-STEP: ACTIVE experimental common animation delta normalization on regular pairs; native delta restored immediately":
                 "FPS-ANIM-STEP: ACTIVE audit only; native animation delta unchanged");
         }
+        if(fps_present_trial && GetEnvironmentVariableA("SPIDERMAN2K1FIX_BODY_STEP",mode,sizeof(mode))==1u &&
+           (mode[0]=='1'||mode[0]=='2')){
+            fps_body_step_mode=(unsigned)(mode[0]-'0');
+            fps_anim_step_trial=0; /* mutually exclusive with test K */
+            fps_timing_log(fps_body_step_mode==2u?
+                "FPS-BODY-STEP: ACTIVE experimental common actor delta normalization; animation and virtual update share 2 ticks; native timestamps and accumulators unchanged":
+                "FPS-BODY-STEP: ACTIVE audit only; native actor delta unchanged");
+        }
         if(fps_logic_pacing_watch())
             fps_timing_log("FPS-INTERP-TRACE: bounded 120-opportunity fixed logic, player transform and bone census enabled by pacing trace");
     }
@@ -1772,9 +1789,9 @@ static int fps_fixed_update(void){
         if(stable)effective=fps_present_ticks(&fps_present_clock,delta,regular);
     }
     if(stable)run=fps_fixed_step(&fps_fixed_clock,effective,&missed);
-    fps_anim_step_ticks=fps_anim_step_trial?fps_anim_step_candidate(&fps_anim_step_clock,
+    fps_anim_step_ticks=(fps_anim_step_trial || fps_body_step_mode)?fps_anim_step_candidate(&fps_anim_step_clock,
         a.logic.tick,stable,regular,effective,run,missed):0u;
-    if(watch && fps_anim_step_ticks)++fps_logic_stats.anim_step_candidates;
+    if(watch && fps_anim_step_trial && fps_anim_step_ticks)++fps_logic_stats.anim_step_candidates;
     fps_logic_pending_render=0;
     q=fps_logic_stats.queue_calls;
     if(run){
@@ -1783,7 +1800,10 @@ static int fps_fixed_update(void){
          * Class-402 stationary waits already use the native elapsed clock. */
         cap=fps_timing_script_cap;fps_timing_script_cap=30u;
         fps_logic_in_update=1;
+        fps_body_step_candidate=fps_body_step_mode?fps_anim_step_ticks:0u;
+        if(fps_body_step_candidate)++fps_body_step_stats.candidates;
         fps_logic_update_original();
+        fps_body_step_candidate=0;
         fps_anim_step_ticks=0;
         fps_logic_in_update=0;
         fps_timing_script_cap=cap;
