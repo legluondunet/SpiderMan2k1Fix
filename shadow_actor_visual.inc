@@ -31,6 +31,8 @@ static unsigned shadow_visual_force_full;
  * counts and max upward extent do not assert actual receiver bounds. */
 static unsigned shadow_visual_wall_native,shadow_visual_wall_seen,shadow_visual_wall_fallback,shadow_visual_wall_expanded;
 static uint64_t shadow_visual_wall_top_max;
+static unsigned shadow_visual_wall_clip,shadow_visual_wall_clipped_masks;
+static uint64_t shadow_visual_wall_clipped_texels;
 
 static uint64_t shadow_visual_uploaded_texels;
 static unsigned shadow_visual_pickup_oblique,shadow_visual_pickup_ortho,shadow_visual_pickup_fallback;
@@ -77,8 +79,12 @@ static void shadow_visual_finish_frame(LONG next_flip){
       (long)(next_flip-1),shadow_visual_force_full?"full":"dirty",shadow_visual_partial_uploads,
       shadow_visual_full_uploads,shadow_visual_partial_refused,(unsigned long long)shadow_visual_uploaded_texels);log_line(line);
     snprintf(line,sizeof(line),"SHADOW-WALL-RECEIVER: flip=%ld mode=%s steep-player=%u native=%u expanded=%u max-quad-upward-extra-fixed=%llu; extent of receiver copies only, not wall polygon bounds",
-      (long)(next_flip-1),shadow_visual_wall_native?"native":"expanded",shadow_visual_wall_seen,
+      (long)(next_flip-1),shadow_visual_wall_native?"native":shadow_visual_wall_clip?"top-guard":"expanded",shadow_visual_wall_seen,
       shadow_visual_wall_fallback,shadow_visual_wall_expanded,(unsigned long long)shadow_visual_wall_top_max);log_line(line);
+    if(shadow_visual_wall_clip && !shadow_visual_wall_native){
+      snprintf(line,sizeof(line),"SHADOW-WALL-CLIP: proxy=native-quad-top masks-changed=%u texels-removed=%llu (new masks only; not polygon geometry)",
+        shadow_visual_wall_clipped_masks,(unsigned long long)shadow_visual_wall_clipped_texels);log_line(line);
+    }
     snprintf(line,sizeof(line),"SHADOW-PICKUP-STYLE: flip=%ld oblique25=%u orthogonal=%u native-fallback=%u",
       (long)(next_flip-1),shadow_visual_pickup_oblique,shadow_visual_pickup_ortho,shadow_visual_pickup_fallback);log_line(line);
   }
@@ -263,7 +269,7 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
   if(pickup && shadow_visual_pickups>=SA_VISUAL_PICKUP_CAP){++shadow_visual_pickup_budget;return original;}
   if(shadow_visual_used>=SA_VISUAL_CAP || shadow_visual_work>=SA_VISUAL_FRAME_WORK){++shadow_visual_budget;return original;}
   for(unsigned i=0;i<4u;++i)memcpy(corners[i],(const BYTE*)quad+offsets[i],12);
-  unsigned steep=(debug_log_enabled || shadow_visual_wall_native) &&
+  unsigned steep=(debug_log_enabled || shadow_visual_wall_native || shadow_visual_wall_clip) &&
     shadow_mesh_actors[index].vtable==0x53c464u && sa_receiver_steep(corners);
   if(steep){
     ++shadow_visual_wall_seen;
@@ -296,6 +302,11 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
     unsigned cropped=pickup?
       sa_feather_cropped(shadow_projection_mask,shadow_projection_alpha,5,80):
       sa_feather_cropped(shadow_projection_mask,shadow_projection_alpha,4,96);
+    if(steep && shadow_visual_wall_clip){
+      unsigned removed=sa_clip_wall_top(shadow_projection_alpha,&fit,sa_receiver_top(corners));
+      shadow_visual_wall_clipped_masks+=(removed!=0);
+      shadow_visual_wall_clipped_texels+=removed;
+    }
     shadow_visual_feather_crop+=cropped;shadow_visual_feather_full+=!cropped;
     shadow_visual_time(1,t,flip);
     t=shadow_visual_clock(flip);
@@ -332,6 +343,10 @@ static int shadow_visual_install(void){
   shadow_visual_force_full=n==4u && !memcmp(upload,"full",4);
   n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_WALL_NATIVE",upload,sizeof(upload));
   shadow_visual_wall_native=n==1u && upload[0]=='1';
+  n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_WALL_CLIP",upload,sizeof(upload));
+  shadow_visual_wall_clip=n==1u && upload[0]=='1';
+  if(shadow_visual_wall_clip && !shadow_visual_wall_native)
+    log_line("SHADOW-WALL-CLIP: experimental native receiver top guard; silhouettes remain dynamic; actual polygon bounds not established");
   if(shadow_visual_wall_native)
     log_line("SHADOW-WALL-RECEIVER: targeted diagnostic native steep player receivers; floor/ceiling and other casters unchanged");
 

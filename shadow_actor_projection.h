@@ -47,6 +47,33 @@ static inline int32_t sa_receiver_top(const int32_t corners[4][3]){
   for(unsigned i=1;i<4u;++i)if(corners[i][1]<y)y=corners[i][1];
   return y;
 }
+/* Experimental upper-edge guard: the native receiver top is a proxy,
+ * not the top of the actual collision/render polygon. Retain the
+ * expanded silhouette everywhere else. Clip AFTER feathering, including
+ * one texel of bilinear support and fixed-point corner rounding.
+ * Integer row spans make the cost proportional to the removed area. */
+static inline unsigned sa_clip_wall_top(uint8_t *alpha,const SAReceiverFit *fit,int32_t top){
+  const int64_t n=SA_MASK_SIZE;
+  const int64_t du=(int64_t)fit->corners[1][1]-fit->corners[0][1];
+  const int64_t dv=(int64_t)fit->corners[2][1]-fit->corners[0][1];
+  const int64_t threshold=2*n*((int64_t)top+2)+2*((du<0?-du:du)+(dv<0?-dv:dv));
+  const int64_t step=2*du;
+  unsigned removed=0;
+  for(int y=0;y<SA_MASK_SIZE;++y){
+    int64_t first=2*n*(int64_t)fit->corners[0][1]+du+(2*y+1)*dv;
+    int64_t last=first+(n-1)*step;
+    int lo=0,hi=SA_MASK_SIZE;
+    if(first>=threshold && last>=threshold)continue;
+    if(first<threshold && last<threshold){/* entire row */}
+    else if(step>0)hi=(int)((threshold-first+step-1)/step);
+    else if(step<0)lo=(int)((first-threshold)/(-step)+1);
+    /* Crossing rows have a proven in-range cut; equality is retained. */
+    for(int x=lo;x<hi;++x)if(alpha[y*SA_MASK_SIZE+x]){
+      alpha[y*SA_MASK_SIZE+x]=0;++removed;
+    }
+  }
+  return removed;
+}
 static inline int sa_finite(SA3 a){return isfinite(a.x)&&isfinite(a.y)&&isfinite(a.z)&&
   fabsf(a.x)<1000000.f&&fabsf(a.y)<1000000.f&&fabsf(a.z)<1000000.f;}
 static inline int sa_matrix_valid(const float m[16]){

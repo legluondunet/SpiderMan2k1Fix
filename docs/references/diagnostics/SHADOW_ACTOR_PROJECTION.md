@@ -445,3 +445,31 @@ clipping solution; if the native shadow also extends past a wall,
 both paths need genuine receiver geometry clipping. Keep the player
 near a ledge when comparing and use screenshots or a video if the
 transition is too fast.
+
+## Phase I — dynamic wall upper-bound comparison
+
+Keep the camera-affine guard and presentation clock from test H. Test only
+the new opt-in SPIDERMAN2K1FIX_SHADOW_WALL_CLIP=1 (unset
+SPIDERMAN2K1FIX_SHADOW_WALL_NATIVE). No changes to pose interpolation,
+the native receiver material, the projection fit, floor/ceiling shadows,
+pickups, or other actors.
+
+For steep player receivers, clip the final feathered alpha above the top
+(world Y minimum) of the original native receiver, conservatively including
+the linear-filter support and two fixed-point units for corner rounding.
+Only the private shadow texture changes. The expanded quad and its
+dynamic silhouette remain in use. The clipping uses integer row spans
+and is included in the existing sampled feather time. Cached masks
+already include the option (constant during the process).
+SHADOW-WALL-CLIP counts only newly prepared masks changed and nonzero
+texels removed. SHADOW-WALL-RECEIVER still refers to the expanded quad,
+not the remaining alpha. The native fallback diagnostic takes precedence
+if both switches are enabled.
+
+This is a receiver-top proxy, **not** actual wall polygon clipping.
+Static analysis shows 0x4c2840 builds its native receiver from player
+joint samples and the attachment plane, so the proxy can truncate a
+silhouette even on an uninterrupted wall or fail to match a ledge.
+The runtime comparison must check both a long uninterrupted climb and
+the crest, with floor/ceiling transitions. Actual collision/render polygon
+coverage remains the longer-term solution if the proxy is inadequate.

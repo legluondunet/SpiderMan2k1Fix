@@ -130,8 +130,40 @@ static void check_receiver_steep(void){
   assert(sa_receiver_top(wall)==-409600 && sa_receiver_top(reverse)==-409600);
   assert(sa_receiver_top(floor)==0);
 }
+static void check_wall_top_clip(void){
+  static uint8_t alpha[SA_MASK_SIZE*SA_MASK_SIZE];
+  SAReceiverFit fit={0};
+  uint32_t rng=37;
+  /* Compare optimized row clipping to independent full-mask reference
+     including reversed, axis-aligned and rotated receiver bases. */
+  for(unsigned test=0;test<384;++test){
+    int32_t y0,du,dv,top;
+    rng=rng*1664525u+1013904223u;y0=(int32_t)(rng%1000000u)-500000;
+    rng=rng*1664525u+1013904223u;du=(int32_t)(rng%1000000u)-500000;
+    rng=rng*1664525u+1013904223u;dv=(int32_t)(rng%1000000u)-500000;
+    rng=rng*1664525u+1013904223u;top=(int32_t)(rng%1000000u)-500000;
+    if(test%3==0)du=0;
+    if(test%7==0)dv=0;
+    fit.corners[0][1]=y0;fit.corners[1][1]=y0+du;
+    fit.corners[2][1]=y0+dv;fit.corners[3][1]=y0+du+dv;
+    memset(alpha,96,sizeof(alpha));
+    unsigned removed=sa_clip_wall_top(alpha,&fit,top),expected=0;
+    for(int y=0;y<SA_MASK_SIZE;++y)for(int x=0;x<SA_MASK_SIZE;++x){
+      double minimum=y0+((x+.5)*du+(y+.5)*dv-fabs((double)du)-fabs((double)dv))/SA_MASK_SIZE;
+      int clipped=minimum<(double)top+2.;
+      assert(alpha[y*SA_MASK_SIZE+x]==(clipped?0:96));
+      expected+=clipped;
+    }
+    assert(removed==expected);
+    assert(sa_clip_wall_top(alpha,&fit,top)==0);
+  }
+  /* A complete shadow wholly below the native bound stays intact. */
+  fit.corners[0][1]=409600;fit.corners[1][1]=409600;
+  fit.corners[2][1]=819200;fit.corners[3][1]=819200;
+  memset(alpha,80,sizeof(alpha));assert(!sa_clip_wall_top(alpha,&fit,0));
+}
 int main(void){
-  check_receiver_steep();check_feather();check_cropped_feather();check_raster();check_pickup();
+  check_receiver_steep();check_wall_top_clip();check_feather();check_cropped_feather();check_raster();check_pickup();
   static SAGeometry g;
   uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],alpha[SA_MASK_SIZE*SA_MASK_SIZE];
   SAProjection p;
