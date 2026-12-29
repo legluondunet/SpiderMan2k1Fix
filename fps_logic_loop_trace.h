@@ -290,7 +290,7 @@ static int fps_fixed_same(const FPSFixedSample *a,const FPSFixedSample *b){
 typedef struct FPSInterpPose {
     int32_t pos[3];
     int16_t basis[9];
-    uint16_t anim_frame,anim_frac,anim_clip;
+    uint16_t anim_frame,anim_frac,anim_clip,render_flags;
     uint32_t vtable,model;
 } FPSInterpPose;
 typedef struct FPSInterpHistory {
@@ -496,6 +496,7 @@ static int fps_interp_read_body(uintptr_t actor,FPSInterpPose *p){
     memcpy(p->pos,data+8,sizeof(p->pos));memcpy(p->basis,data+0x164,sizeof(p->basis));
     memcpy(&p->anim_frame,data+0x128,2);memcpy(&p->anim_frac,data+0x146,2);
     memcpy(&p->anim_clip,data+0x12a,2); /* same native selector as FPSBoneIdentity.clip */
+    memcpy(&p->render_flags,data+0x12c,2);
     return 1;
 }
 /* Test O: read-only per-presentation census. Same pre-render sample at
@@ -1116,11 +1117,13 @@ typedef struct FPSBoneScope {
     void *actor;
     FPSInterpHistory *slot;
     unsigned applied,transition;
+    const FPSInterpPose *draw_root;
 } FPSBoneScope;
 static FPSBoneHistory fps_bone_histories[FPS_INTERP_SLOTS];
 static FPSBoneStats fps_bone_stats;
 static FPSBoneScope fps_bone_scope;
 static unsigned fps_bone_installed;
+static unsigned fps_pose_rebase,fps_pose_rebase_lines;
 typedef void *(__cdecl *FPSBoneCall)(void *);
 static FPSBoneCall const fps_bone_original=(FPSBoneCall)(uintptr_t)0x433d60u;
 static unsigned fps_bone_npc_probe_lines;
@@ -1337,6 +1340,67 @@ static int fps_bone_sample(FPSBoneHistory *h,const FPSBoneIdentity *id,uint32_t 
     if(!h->blend_valid){++fps_bone_stats.invalid;if(player)++fps_bone_stats.player_invalid;return 0;}
     return 1;
 }
+/* Test P: the native render path combines root and decoded part matrices,
+ * with native part translations scaled by 1/16 (0x4755f1..0x47561d).
+ * A clip switch may re-express the same physical pose in a rotated /
+ * relocated root. Blending root and parts independently is not invariant
+ * to this change of coordinates. Compose both endpoints in world space,
+ * interpolate each part there, and encode in the *actual* drawn root.
+ * The native simulation and the previous presentation remain untouched. */
+static int fps_pose_rebase_candidate(const FPSInterpPose *a,const FPSInterpPose *b){
+    int64_t dot=0;unsigned i;
+    if(a->anim_clip==b->anim_clip)return 0;
+    for(i=0;i<9u;++i)dot+=(int64_t)a->basis[i]*b->basis[i];
+    /* trace(Ra^T Rb) < 1+2*cos(45deg); also admit a large origin shift.
+     * Gate on the change of representation, not a clip or level ID. */
+    if(dot<40503782LL)return 1;
+    for(i=0;i<3u;++i){
+        int64_t d=(int64_t)b->pos[i]-a->pos[i];
+        if(d>262144LL || d< -262144LL)return 1;
+    }
+    return 0;
+}
+static int fps_pose_rebase_parts(const FPSInterpPose *a,const FPSInterpPose *b,
+    const FPSInterpPose *root,const FPSBoneMatrix *old,const FPSBoneMatrix *now,
+    FPSBoneMatrix *out,unsigned count){
+    double invt[9];unsigned i,j,k;
+    if(!count || count>FPS_BONE_MAX || ((a->render_flags|b->render_flags)&2u) ||
+       !fps_interp_basis_valid(a->basis) || !fps_interp_basis_valid(b->basis) ||
+       !fps_interp_basis_valid(root->basis) ||
+       !fps_interp_camera_inv_transpose(root->basis,invt))return 0;
+    for(i=0;i<count;++i){
+        int16_t wa[9],wb[9],mid[9],rot[9];
+        double d[3];
+        if(!fps_interp_relative_basis(a->basis,old[i].basis,wa,0) ||
+           !fps_interp_relative_basis(b->basis,now[i].basis,wb,0))return 0;
+        if(!memcmp(wa,wb,sizeof(wa)))memcpy(mid,wa,sizeof(mid));
+        else if(!fps_interp_mid_basis(wa,wb,mid))return 0;
+        /* invt is (R^T)^-1; its transpose is R^-1. */
+        for(j=0;j<3u;++j)for(k=0;k<3u;++k){
+            double v=0;unsigned l;
+            for(l=0;l<3u;++l)v+=invt[l*3u+j]*mid[l*3u+k];
+            if(!(v>=-32767.0 && v<=32767.0))return 0;
+            rot[j*3u+k]=(int16_t)(v+(v<0?-0.5:0.5));
+        }
+        if(!fps_interp_basis_valid(rot))return 0;
+        memcpy(out[i].basis,rot,sizeof(rot));
+        /* Convert 20.12 root positions to native part units (16/world).
+         * Subtract the actual rendered origin, not a theoretical midpoint. */
+        for(j=0;j<3u;++j){
+            d[j]=((double)a->pos[j]+b->pos[j]-2.0*root->pos[j])/512.0;
+            for(k=0;k<3u;++k)
+                d[j]+=((double)a->basis[j*3u+k]*old[i].pos[k]+
+                       (double)b->basis[j*3u+k]*now[i].pos[k])/8192.0;
+        }
+        for(j=0;j<3u;++j){
+            double v=0;
+            for(k=0;k<3u;++k)v+=invt[k*3u+j]*d[k];
+            if(!(v>=-32767.0 && v<=32767.0))return 0;
+            out[i].pos[j]=(int16_t)(v+(v<0?-0.5:0.5));
+        }
+    }
+    return 1;
+}
 static void *__cdecl fps_bone_hook(void *actor,unsigned flags,uint32_t render_offset){
     unsigned cached=(flags&4u)!=0,player,audit=0;
     void *native;
@@ -1376,7 +1440,25 @@ static void *__cdecl fps_bone_hook(void *actor,unsigned flags,uint32_t render_of
     if(!fps_bone_scope.applied){++fps_bone_stats.root_refused;if(player)++fps_bone_stats.player_root_refused;return native;}
     bytes=id.count*sizeof(*pose);
     draw=fps_interp_phase?h->mid:h->old;
-    memcpy(h->draw,draw,bytes); /* native renderer may temporarily swap entries */
+    if(fps_pose_rebase && fps_interp_phase && fps_bone_scope.draw_root &&
+       fps_bone_scope.slot->adjacent && fps_bone_scope.slot->frame==fps_interp_frame &&
+       fps_pose_rebase_candidate(&fps_bone_scope.slot->previous,&fps_bone_scope.slot->current)){
+        const FPSInterpPose *a=&fps_bone_scope.slot->previous,*b=&fps_bone_scope.slot->current;
+        /* Work on the stack, then commit the complete part array or none.
+         * Keep the previously accepted midpoint on an unsupported pose. */
+        FPSBoneMatrix rebased[FPS_BONE_MAX];
+        int ok=fps_pose_rebase_parts(a,b,fps_bone_scope.draw_root,h->old,h->current,rebased,id.count);
+        if(ok){memcpy(h->draw,rebased,bytes);draw=h->draw;}
+        if(fps_pose_rebase_lines<80u){
+            char line[256];
+            ++fps_pose_rebase_lines;
+            snprintf(line,sizeof(line),"FPS-POSE-REBASE: sim=%lu player=%u clip=%u->%u count=%u applied=%d flags=%x->%x",
+                (unsigned long)fps_interp_frame,player,(unsigned)a->anim_clip,(unsigned)b->anim_clip,
+                (unsigned)id.count,ok,(unsigned)a->render_flags,(unsigned)b->render_flags);
+            fps_timing_log(line);
+        }
+    }
+    if(draw!=h->draw)memcpy(h->draw,draw,bytes); /* native renderer may temporarily swap entries */
     if(audit){
         fps_pose_audit.bones=2;fps_pose_audit.draw_hash=fps_pose_audit_hash(draw,bytes);
     }
@@ -1495,6 +1577,15 @@ static void fps_interp_select_mode(void){
        GetEnvironmentVariableA("SPIDERMAN2K1FIX_ANIM_TRANSITION_GUARD",mode,sizeof(mode))==1u && mode[0]=='1'){
         fps_anim_transition_guard=1;
         fps_timing_log("FPS-ANIM-TRANSITION: ACTIVE coherent native body and bones on selector changes; same-clip interpolation unchanged");
+    }
+    if(fps_bone_pose_mode && fps_bone_installed &&
+       GetEnvironmentVariableA("SPIDERMAN2K1FIX_POSE_REBASE",mode,sizeof(mode))==1u && mode[0]=='1'){
+        static const BYTE part_scale[]={0x68,0x00,0x00,0x80,0x3d,0x57,0x57,0x57,0x57,
+            0x68,0x00,0x00,0x80,0x3d,0x57,0x57,0x57,0x57,0x68,0x00,0x00,0x80,0x3d};
+        fps_pose_rebase=!fps_anim_transition_guard && fps_timing_sig(0x475606u,part_scale,sizeof(part_scale));
+        fps_timing_log(fps_pose_rebase?
+            "FPS-POSE-REBASE: ACTIVE world-space part midpoint across large clip-boundary root changes; render only":
+            "FPS-POSE-REBASE: refused (native scale signature or incompatible transition guard)");
     }
     if(fps_interp_affine_camera &&
        GetEnvironmentVariableA("SPIDERMAN2K1FIX_CAMERA_AFFINE_GUARD",mode,sizeof(mode))==1u && mode[0]=='1'){
@@ -1643,6 +1734,7 @@ static void __cdecl fps_interp_body_hook(void *actor,int flags){
     if(fps_bone_installed && h && s && fps_interp_active){
         FPSBoneScope saved=fps_bone_scope;
         fps_bone_scope.actor=actor;fps_bone_scope.slot=h;fps_bone_scope.applied=applied;fps_bone_scope.transition=transition;
+        fps_bone_scope.draw_root=applied?&draw:NULL;
         fps_interp_body_original(actor,flags);
         fps_bone_scope=saved;
     }else fps_interp_body_original(actor,flags);
