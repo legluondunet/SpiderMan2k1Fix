@@ -3,6 +3,7 @@
 #include <math.h>
 #include "fps_aim_reticle_interp.h"
 #include "fps_anim_transition_policy.h"
+#include "fps_anim_step_policy.h"
 /* Diagnostic boundaries plus a branch-only 60 FPS simulation trial.
  * The trial requires existing opt-in FPSTimingTrace and a 60 FPS cap.
  * Native timing counters are never overwritten; temporary render transforms are restored.
@@ -34,6 +35,9 @@ typedef struct FPSLogicWindow {
     unsigned anim_samples,anim_dropped;
     unsigned opportunities,skipped,cam_run,cam_skip,cam_refused,missed_steps;
     unsigned present_regular,present_adjusted,present_hist[7];
+    unsigned anim_step_candidates,anim_step_calls,anim_step_player,anim_step_from1,anim_step_from3;
+    unsigned anim_step_player_from1,anim_step_player_from3,anim_step_unexpected;
+    unsigned anim_step_applied,anim_step_player_applied;
 } FPSLogicWindow;
 static FPSLogicWindow fps_logic_stats;
 static FPSLogicSample fps_logic_prev;
@@ -67,6 +71,10 @@ typedef struct FPSPresentClock {
 } FPSPresentClock;
 static FPSPresentClock fps_present_clock;
 static unsigned fps_present_trial;
+/* Test K: audit the common animation clock independently of the renderer.
+ * 1 = measure, 2 = normalize only authenticated regular pairs. */
+static unsigned fps_anim_step_trial,fps_anim_step_ticks;
+static FPSAnimStepClock fps_anim_step_clock;
 static unsigned fps_present_ticks(FPSPresentClock *c,unsigned native,int regular){
     int balance,wanted=1;
     if(!regular || native>2u)return native;
@@ -153,30 +161,64 @@ static void fps_anim_count(FPSAnimStats *a,uint32_t dt,uint32_t after,
 }
 static void fps_anim_observe(unsigned site,void *obj,void *edx){
     FPSAnimStats *a;
-    const volatile BYTE *p=(const volatile BYTE *)obj;
-    uint32_t dt;
+    volatile BYTE *p=(volatile BYTE *)obj;
+    uint32_t dt,after;
     unsigned dir,frame,fraction,done,player,phase,frame_changed,fraction_changed,finished;
-    uint32_t after;
-    if(!obj || (!fps_logic_in_update && !fps_logic_in_render) || !fps_logic_watch()){
+    int watch,eligible,override;
+    if(!obj || (!fps_logic_in_update && !fps_logic_in_render) ||
+       GetCurrentThreadId()!=fps_timing_thread){
         fps_anim_original(obj,edx);return;
     }
-    if(fps_logic_stats.anim_samples>=FPS_ANIM_SAMPLE_LIMIT){
+    watch=fps_logic_watch();
+    if(watch && fps_logic_stats.anim_samples>=FPS_ANIM_SAMPLE_LIMIT){
         if(fps_logic_stats.anim_dropped<UINT32_MAX)++fps_logic_stats.anim_dropped;
+        watch=0;
+    }
+    if(!watch && !(fps_anim_step_trial==2u && fps_logic_in_update && fps_anim_step_ticks)){
         fps_anim_original(obj,edx);return;
     }
-    ++fps_logic_stats.anim_samples;
     phase=fps_logic_in_update?0u:1u;
-    a=&fps_logic_stats.anim[phase][site];
-    /* Every field except the opaque player-class label is accessed by
-     * the authenticated native animation routine itself. It makes no
-     * further calls and does not free or replace the live actor. */
+    /* The authenticated native animation routine accesses these fields,
+     * makes no further calls, and cannot free/replace the object. */
     dt=*(const volatile uint32_t *)(p+0x80);
     frame=*(const volatile uint16_t *)(p+0x128);
     fraction=*(const volatile uint16_t *)(p+0x146);
     dir=p[0x141];done=p[0x142];
     player=*(const volatile uint32_t *)p==0x53c464u;
+    eligible=fps_anim_step_trial && !phase &&
+        fps_anim_step_override(fps_anim_step_ticks,dt,dir);
+    override=eligible && fps_anim_step_trial==2u;
+    if(eligible && watch){
+        ++fps_logic_stats.anim_step_calls;
+        if(override){
+            ++fps_logic_stats.anim_step_applied;
+            if(player)++fps_logic_stats.anim_step_player_applied;
+        }
+        if(dt==1u)++fps_logic_stats.anim_step_from1;
+        else ++fps_logic_stats.anim_step_from3;
+        if(player){
+            ++fps_logic_stats.anim_step_player;
+            if(dt==1u)++fps_logic_stats.anim_step_player_from1;
+            else ++fps_logic_stats.anim_step_player_from3;
+        }
+    }
+    /* Restore the exact input delta BEFORE the caller can use it for
+     * physics, AI or scripts. In mode 1 nothing is written. */
+    if(override)*(volatile uint32_t *)(p+0x80)=2u;
     fps_anim_original(obj,edx);
     after=*(const volatile uint32_t *)(p+0x80);
+    if(override){
+        *(volatile uint32_t *)(p+0x80)=dt;
+        if(after!=2u){
+            if(watch)++fps_logic_stats.anim_step_unexpected;
+            fps_anim_step_trial=1u;
+            fps_timing_log("FPS-ANIM-STEP: unexpected native delta output; normalization disabled, audit only");
+        }
+        after=dt; /* report original delta in pre-existing census */
+    }
+    if(!watch)return;
+    ++fps_logic_stats.anim_samples;
+    a=&fps_logic_stats.anim[phase][site];
     frame_changed=frame!=*(const volatile uint16_t *)(p+0x128);
     fraction_changed=fraction!=*(const volatile uint16_t *)(p+0x146);
     finished=!done && p[0x142]!=0;
@@ -1651,6 +1693,7 @@ static void fps_fixed_reset(void){
     if(fps_fixed_valid)fps_logic_reset();
     fps_fixed_valid=0;fps_fixed_clock.credit=0;fps_fixed_skip_camera=0;
     memset(&fps_present_clock,0,sizeof(fps_present_clock));
+    memset(&fps_anim_step_clock,0,sizeof(fps_anim_step_clock));fps_anim_step_ticks=0;
 }
 static void fps_fixed_report(void){
     const FPSLogicWindow *w=&fps_logic_stats;
@@ -1667,6 +1710,14 @@ static void fps_fixed_report(void){
             fps_logic_epoch,w->opportunities,w->present_regular,w->present_adjusted,fps_present_clock.debt,
             w->present_hist[0],w->present_hist[1],w->present_hist[2],w->present_hist[3],
             w->present_hist[4],w->present_hist[5],w->present_hist[6]);
+        fps_timing_log(line);
+    }
+    if(fps_anim_step_trial){
+        snprintf(line,sizeof(line),"FPS-ANIM-STEP-WINDOW: epoch=%u mode=%s candidates=%u calls=%u player=%u from1=%u from3=%u player_from1=%u player_from3=%u applied=%u player_applied=%u unexpected=%u",
+            fps_logic_epoch,fps_anim_step_trial==2u?"normalize":"audit",w->anim_step_candidates,
+            w->anim_step_calls,w->anim_step_player,w->anim_step_from1,w->anim_step_from3,
+            w->anim_step_player_from1,w->anim_step_player_from3,w->anim_step_applied,w->anim_step_player_applied,
+            w->anim_step_unexpected);
         fps_timing_log(line);
     }
     fps_interp_bench_report();fps_interp_report();fps_interp_bench_next();++fps_logic_windows;
@@ -1702,6 +1753,12 @@ static int fps_fixed_update(void){
 #endif
         fps_timing_log("FPS-FIXED-LOGIC: built-in ACTIVE; 30Hz simulation, 60 FPS presentation; guarded interpolation");
         if(fps_present_trial)fps_timing_log("FPS-PRESENT-CLOCK: ACTIVE consecutive successful 60 FPS presentations; native tick budget bounded to one tick");
+        if(fps_present_trial && GetEnvironmentVariableA("SPIDERMAN2K1FIX_ANIM_STEP",mode,sizeof(mode))==1u &&
+           (mode[0]=='1'||mode[0]=='2')){
+            fps_anim_step_trial=(unsigned)(mode[0]-'0');
+            fps_timing_log(fps_anim_step_trial==2u?"FPS-ANIM-STEP: ACTIVE experimental common animation delta normalization on regular pairs; native delta restored immediately":
+                "FPS-ANIM-STEP: ACTIVE audit only; native animation delta unchanged");
+        }
         if(fps_logic_pacing_watch())
             fps_timing_log("FPS-INTERP-TRACE: bounded 120-opportunity fixed logic, player transform and bone census enabled by pacing trace");
     }
@@ -1715,6 +1772,9 @@ static int fps_fixed_update(void){
         if(stable)effective=fps_present_ticks(&fps_present_clock,delta,regular);
     }
     if(stable)run=fps_fixed_step(&fps_fixed_clock,effective,&missed);
+    fps_anim_step_ticks=fps_anim_step_trial?fps_anim_step_candidate(&fps_anim_step_clock,
+        a.logic.tick,stable,regular,effective,run,missed):0u;
+    if(watch && fps_anim_step_ticks)++fps_logic_stats.anim_step_candidates;
     fps_logic_pending_render=0;
     q=fps_logic_stats.queue_calls;
     if(run){
@@ -1724,6 +1784,7 @@ static int fps_fixed_update(void){
         cap=fps_timing_script_cap;fps_timing_script_cap=30u;
         fps_logic_in_update=1;
         fps_logic_update_original();
+        fps_anim_step_ticks=0;
         fps_logic_in_update=0;
         fps_timing_script_cap=cap;
     }
