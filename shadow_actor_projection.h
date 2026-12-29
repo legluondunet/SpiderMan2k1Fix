@@ -319,8 +319,25 @@ static inline int sa_project_pickup(const SAGeometry *g,const int32_t corners[4]
     uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o,SAReceiverFit *fit){
   return fit && sa_project_internal(g,corners,mask,o,fit,1) && !o->clipped && !o->border;
 }
-/* Same opacity and four-texel triangular feather as the maintained
- * 2002 fix. Separable, coverage union first; no opacity accumulation. */
+/* The original intensity is 100% of these established alpha peaks.
+ * Trial density is parsed once; adjust just the feather amplitude. Keep
+ * a moderate minimum to avoid inadvertently making the shadows invisible. */
+enum { SA_ACTOR_ALPHA=96, SA_PICKUP_ALPHA=80, SA_DENSITY_MIN=25, SA_DENSITY_DEFAULT=100 };
+static inline unsigned sa_density_percent(const char *s,size_t n){
+  unsigned value=0;
+  if(!s || !n || n>3u)return SA_DENSITY_DEFAULT;
+  for(size_t i=0;i<n;++i){
+    if(s[i]<'0' || s[i]>'9')return SA_DENSITY_DEFAULT;
+    value=value*10u+(unsigned)(s[i]-'0');
+  }
+  return value>=SA_DENSITY_MIN && value<=SA_DENSITY_DEFAULT?value:SA_DENSITY_DEFAULT;
+}
+static inline int sa_density_peak(unsigned pickup,unsigned percent){
+  if(percent<SA_DENSITY_MIN || percent>SA_DENSITY_DEFAULT)percent=SA_DENSITY_DEFAULT;
+  return (int)(((pickup?SA_PICKUP_ALPHA:SA_ACTOR_ALPHA)*percent+50u)/100u);
+}
+/* Same triangular feather as the maintained 2002 fix. Separable,
+ * coverage union first; no opacity accumulation. */
 /* A triangular nine-tap filter can be evaluated via rolling sums, exactly
  * (integer arithmetic, same zero padding and rounding as phase D). */
 static inline void sa_feather_style(const uint8_t *mask,uint8_t *alpha,int radius,int peak){
@@ -414,9 +431,9 @@ static inline unsigned sa_feather_cropped(const uint8_t *mask,uint8_t *alpha,int
   return 1;
 }
 static inline void sa_feather(const uint8_t *mask,uint8_t *alpha){
-  sa_feather_style(mask,alpha,4,96);
+  sa_feather_style(mask,alpha,4,SA_ACTOR_ALPHA);
 }
 static inline void sa_feather_pickup(const uint8_t *mask,uint8_t *alpha){
-  sa_feather_style(mask,alpha,5,80);
+  sa_feather_style(mask,alpha,5,SA_PICKUP_ALPHA);
 }
 #endif

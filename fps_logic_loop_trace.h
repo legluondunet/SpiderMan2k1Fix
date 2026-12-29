@@ -1578,14 +1578,18 @@ static void fps_interp_select_mode(void){
         fps_anim_transition_guard=1;
         fps_timing_log("FPS-ANIM-TRANSITION: ACTIVE coherent native body and bones on selector changes; same-clip interpolation unchanged");
     }
-    if(fps_bone_pose_mode && fps_bone_installed &&
-       GetEnvironmentVariableA("SPIDERMAN2K1FIX_POSE_REBASE",mode,sizeof(mode))==1u && mode[0]=='1'){
+    if(fps_bone_pose_mode && fps_bone_installed){
+        /* Test P validated: enable the guarded world-space midpoint by
+         * default on the pose-capable path. Keep =0 as an A/B override. */
         static const BYTE part_scale[]={0x68,0x00,0x00,0x80,0x3d,0x57,0x57,0x57,0x57,
             0x68,0x00,0x00,0x80,0x3d,0x57,0x57,0x57,0x57,0x68,0x00,0x00,0x80,0x3d};
-        fps_pose_rebase=!fps_anim_transition_guard && fps_timing_sig(0x475606u,part_scale,sizeof(part_scale));
-        fps_timing_log(fps_pose_rebase?
-            "FPS-POSE-REBASE: ACTIVE world-space part midpoint across large clip-boundary root changes; render only":
-            "FPS-POSE-REBASE: refused (native scale signature or incompatible transition guard)");
+        len=GetEnvironmentVariableA("SPIDERMAN2K1FIX_POSE_REBASE",mode,sizeof(mode));
+        if(!len || (len==1u && mode[0]=='1')){
+            fps_pose_rebase=!fps_anim_transition_guard && fps_timing_sig(0x475606u,part_scale,sizeof(part_scale));
+            fps_timing_log(fps_pose_rebase?
+                "FPS-POSE-REBASE: ACTIVE world-space part midpoint across large clip-boundary root changes; render only":
+                "FPS-POSE-REBASE: refused (native scale signature or incompatible transition guard)");
+        }else fps_timing_log("FPS-POSE-REBASE: disabled by override");
     }
     if(fps_interp_affine_camera &&
        GetEnvironmentVariableA("SPIDERMAN2K1FIX_CAMERA_AFFINE_GUARD",mode,sizeof(mode))==1u && mode[0]=='1'){

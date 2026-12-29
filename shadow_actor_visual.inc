@@ -27,6 +27,9 @@ static unsigned shadow_visual_refused,shadow_visual_failed,shadow_visual_unused,
 static unsigned shadow_visual_cache_hits,shadow_visual_upload_hits,shadow_visual_uploads;
 static unsigned shadow_visual_partial_uploads,shadow_visual_full_uploads,shadow_visual_partial_refused;
 static unsigned shadow_visual_force_full;
+/* Read once at installation; cache identity remains valid throughout
+ * the runtime. Density never changes geometry or upload scheduling. */
+static int shadow_visual_actor_peak=SA_ACTOR_ALPHA,shadow_visual_pickup_peak=SA_PICKUP_ALPHA;
 /* Targeted player-wall comparison only. Native fallback is opt-in;
  * counts and max upward extent do not assert actual receiver bounds. */
 static unsigned shadow_visual_wall_native,shadow_visual_wall_seen,shadow_visual_wall_fallback,shadow_visual_wall_expanded;
@@ -300,8 +303,8 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
     if(shadow_visual_work>SA_VISUAL_FRAME_WORK){++shadow_visual_budget;return original;}
     t=shadow_visual_clock(flip);
     unsigned cropped=pickup?
-      sa_feather_cropped(shadow_projection_mask,shadow_projection_alpha,5,80):
-      sa_feather_cropped(shadow_projection_mask,shadow_projection_alpha,4,96);
+      sa_feather_cropped(shadow_projection_mask,shadow_projection_alpha,5,shadow_visual_pickup_peak):
+      sa_feather_cropped(shadow_projection_mask,shadow_projection_alpha,4,shadow_visual_actor_peak);
     if(steep && shadow_visual_wall_clip){
       unsigned removed=sa_clip_wall_top(shadow_projection_alpha,&fit,sa_receiver_top(corners));
       shadow_visual_wall_clipped_masks+=(removed!=0);
@@ -338,8 +341,15 @@ static void __attribute__((naked,noinline,used)) shadow_visual_quad_entry(void){
     "pushl $0x4098b7\n\tret");
 }
 static int shadow_visual_install(void){
-  char upload[8];
-  DWORD n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_UPLOAD",upload,sizeof(upload));
+  char upload[8],density_line[128];
+  DWORD n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_DENSITY",upload,sizeof(upload));
+  unsigned density=sa_density_percent(upload,n<sizeof(upload)?(size_t)n:0u);
+  shadow_visual_actor_peak=sa_density_peak(0,density);
+  shadow_visual_pickup_peak=sa_density_peak(1,density);
+  snprintf(density_line,sizeof(density_line),"SHADOW-DENSITY: percent=%u actor-alpha=%d pickup-alpha=%d; geometry and feather radii unchanged",
+    density,shadow_visual_actor_peak,shadow_visual_pickup_peak);
+  log_line(density_line);
+  n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_UPLOAD",upload,sizeof(upload));
   shadow_visual_force_full=n==4u && !memcmp(upload,"full",4);
   n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_WALL_NATIVE",upload,sizeof(upload));
   shadow_visual_wall_native=n==1u && upload[0]=='1';

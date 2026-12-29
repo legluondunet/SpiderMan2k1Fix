@@ -35,6 +35,31 @@ static void check_feather(void){
     reference_feather(mask,a,5,80);sa_feather_pickup(mask,b);assert(!memcmp(a,b,sizeof(a)));
   }
 }
+static void check_density(void){
+  static uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],old[sizeof(mask)],light[sizeof(mask)],ref[sizeof(mask)];
+  assert(sa_density_percent(NULL,0)==100u);
+  assert(sa_density_percent("75",2)==75u);
+  assert(sa_density_percent("100",3)==100u);
+  assert(sa_density_percent("25",2)==25u);
+  assert(sa_density_percent("0",1)==100u);
+  assert(sa_density_percent("101",3)==100u);
+  assert(sa_density_percent("oops",4)==100u);
+  assert(sa_density_percent("7x",2)==100u);
+  assert(sa_density_peak(0,100)==96 && sa_density_peak(1,100)==80);
+  assert(sa_density_peak(0,75)==72 && sa_density_peak(1,75)==60);
+  assert(sa_density_peak(0,0)==96);
+  for(unsigned y=24;y<72;++y)for(unsigned x=24;x<72;++x)
+    mask[y*SA_MASK_SIZE+x]=255;
+  for(unsigned pickup=0;pickup<=1;++pickup){
+    int radius=pickup?5:4,peak=sa_density_peak(pickup,75);
+    sa_feather_cropped(mask,old,radius,sa_density_peak(pickup,100));
+    sa_feather_cropped(mask,light,radius,peak);
+    reference_feather(mask,ref,radius,(unsigned)peak);
+    assert(!memcmp(light,ref,sizeof(light)));
+    assert(light[48*SA_MASK_SIZE+48]==peak && light[0]==0);
+    for(unsigned i=0;i<sizeof(mask);++i)assert(light[i]<=old[i]);
+  }
+}
 static void check_cropped_feather(void){
   static uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],a[sizeof(mask)],b[sizeof(mask)];
   uint32_t rng=516;
@@ -163,7 +188,7 @@ static void check_wall_top_clip(void){
   memset(alpha,80,sizeof(alpha));assert(!sa_clip_wall_top(alpha,&fit,0));
 }
 int main(void){
-  check_receiver_steep();check_wall_top_clip();check_feather();check_cropped_feather();check_raster();check_pickup();
+  check_receiver_steep();check_wall_top_clip();check_feather();check_density();check_cropped_feather();check_raster();check_pickup();
   static SAGeometry g;
   uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],alpha[SA_MASK_SIZE*SA_MASK_SIZE];
   SAProjection p;
