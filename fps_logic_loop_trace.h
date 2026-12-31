@@ -514,6 +514,36 @@ static struct {
     char buffer[FPS_POSE_AUDIT_BATCH*768u];
 } fps_pose_audit;
 
+/* R4: opt-in, read-only joint census. Each accepted midpoint records the
+ * actual endpoint and submitted part matrices, before native renderer swaps.
+ * This intentionally makes no assumptions about a precomputed pose's
+ * hierarchy, and does not change any interpolation or draw decision.
+ * Binary words are logged as bytewise little-endian hex, batched after render. */
+#define FPS_JOINT_AUDIT_LIMIT 2400u
+#define FPS_JOINT_AUDIT_BATCH 8u
+#define FPS_JOINT_AUDIT_LINE 10240u
+static struct {
+    unsigned enabled,parent_supported,lines,pending,used;
+    char buffer[FPS_JOINT_AUDIT_BATCH*FPS_JOINT_AUDIT_LINE];
+} fps_joint_audit;
+static void fps_joint_audit_flush(void){
+    if(!fps_joint_audit.pending)return;
+    fps_timing_log(fps_joint_audit.buffer);
+    fps_joint_audit.pending=fps_joint_audit.used=0;
+}
+static void fps_joint_audit_enable(void){
+    char mode[4];
+    /* The hierarchy decoder reads the exact parent-index table here.
+     * Its interpretation is authenticated only for format 0x2c. */
+    static const BYTE parent_read[]={0x8b,0x4c,0x24,0x18,0x8b,0xb7,0x34,0x01,0x00,0x00,
+        0x25,0xff,0xff,0x00,0x00,0x8b,0x51,0x20,0x33,0xc9,0x66,0x8b,0x0c,0x42};
+    fps_joint_audit.enabled=fps_pose_audit.enabled &&
+        GetEnvironmentVariableA("SPIDERMAN2K1FIX_JOINT_AUDIT",mode,sizeof(mode))==1u && mode[0]=='1';
+    if(!fps_joint_audit.enabled)return;
+    fps_joint_audit.parent_supported=fps_timing_sig(0x434149u,parent_read,sizeof(parent_read));
+    fps_timing_log("FPS-JOINT-AUDIT: ACTIVE read-only phase1 old/current/submitted matrices; little-endian i16[9+3]; parent table only authenticated hierarchy; batch=8 limit=2400");
+}
+
 static void fps_pose_audit_begin(void){
     FPSLogicSample logic;
     unsigned char anim[2];
@@ -525,6 +555,7 @@ static void fps_pose_audit_begin(void){
             GetEnvironmentVariableA("SPIDERMAN2K1FIX_POSE_AUDIT",mode,sizeof(mode))==1u && mode[0]=='1';
         if(fps_pose_audit.enabled)
             fps_timing_log("FPS-POSE-AUDIT: read-only pre-render snapshots at 30/60; fixed-60 body/bone observation; batch=16 limit=7200");
+        fps_joint_audit_enable();
     }
     if(!fps_pose_audit.enabled || !fps_logic_eligible || !fps_timing_enabled ||
        fps_pose_audit.lines>=FPS_POSE_AUDIT_LIMIT || !fps_logic_sample(&logic) ||
@@ -550,7 +581,9 @@ static void fps_pose_audit_end(void){
     char line[768];
     unsigned n;
     const FPSInterpPose *a=&fps_pose_audit.pre,*b=&fps_pose_audit.draw;
-    if(!fps_pose_audit.active)return;
+    if(!fps_pose_audit.active){fps_joint_audit_flush();return;}
+    if(fps_joint_audit.pending>=FPS_JOINT_AUDIT_BATCH ||
+       fps_joint_audit.lines==FPS_JOINT_AUDIT_LIMIT)fps_joint_audit_flush();
     fps_pose_audit.active=0;
     int len=snprintf(line,sizeof(line),
         "FPS-POSE-SAMPLE: cap=%u epoch=%u seq=%u resource=%08lx sim=%lu tick=%lu clip=%u frame=%u frac=%u dt=%lu dir=%u done=%u root=%ld,%ld,%ld basis=%d,%d,%d,%d,%d,%d,%d,%d,%d body=%u phase=%u root_applied=%u camera=%u draw_clip=%u draw_frame=%u draw_frac=%u draw_root=%ld,%ld,%ld draw_basis=%d,%d,%d,%d,%d,%d,%d,%d,%d bones=%u count=%u native_hash=%08lx draw_hash=%08lx",
@@ -1401,8 +1434,82 @@ static int fps_pose_rebase_parts(const FPSInterpPose *a,const FPSInterpPose *b,
     }
     return 1;
 }
+/* Verify one rooted, acyclic, in-range parent table. A self-parent is
+ * the native hierarchy root; absence of a verified tree is not an error. */
+static int fps_joint_audit_tree(const uint16_t *parent,unsigned n){
+    unsigned i,k,p,roots=0;
+    if(!n || n>FPS_BONE_MAX)return 0;
+    for(i=0;i<n;++i){
+        if(parent[i]>=n)return 0;
+        if(parent[i]==i)++roots;
+    }
+    if(roots!=1u)return 0;
+    for(i=0;i<n;++i){
+        p=i;
+        for(k=0;k<n && parent[p]!=p;++k)p=parent[p];
+        if(k==n)return 0;
+    }
+    return 1;
+}
+static int fps_joint_audit_parents(const FPSBoneIdentity *id,uint32_t render_offset,
+    uint16_t parent[FPS_BONE_MAX]){
+    uint32_t ptr;
+    if(!fps_joint_audit.parent_supported || id->cached || id->format!=0x2cu ||
+       id->count!=id->mesh_count || id->count!=id->decode_count ||
+       !id->count || id->count>FPS_BONE_MAX || id->resource>255u ||
+       render_offset!=68u*id->resource)return 0;
+    return fps_timing_read(0x6b2460u+render_offset,&ptr,4) && ptr &&
+        fps_timing_read(ptr,parent,id->count*sizeof(*parent)) &&
+        fps_joint_audit_tree(parent,id->count);
+}
+static char *fps_joint_audit_hex(char *out,const void *data,size_t bytes){
+    static const char digits[]="0123456789abcdef";
+    const unsigned char *p=(const unsigned char*)data;
+    while(bytes--){
+        unsigned v=*p++;
+        *out++=digits[v>>4];*out++=digits[v&15u];
+    }
+    *out=0;
+    return out;
+}
+static void fps_joint_audit_record(const FPSBoneIdentity *id,uint32_t render_offset,
+    const FPSBoneHistory *h,const FPSBoneMatrix *submitted,unsigned rebased){
+    uint16_t parent[FPS_BONE_MAX];
+    unsigned tree;
+    size_t bytes,need;
+    char *start,*out;
+    int len;
+    if(!fps_joint_audit.enabled || !fps_pose_audit.active || !fps_interp_phase ||
+       fps_joint_audit.lines>=FPS_JOINT_AUDIT_LIMIT ||
+       fps_joint_audit.pending>=FPS_JOINT_AUDIT_BATCH ||
+       !id->count || id->count>FPS_BONE_MAX)return;
+    bytes=id->count*sizeof(*submitted);
+    tree=fps_joint_audit_parents(id,render_offset,parent);
+    /* Worst-case budget includes three matrices, table, bounded metadata,
+     * separators, terminator and previous line separator. */
+    need=6u*bytes+4u*id->count+512u;
+    if(need>FPS_JOINT_AUDIT_LINE || sizeof(fps_joint_audit.buffer)-fps_joint_audit.used<need)return;
+    start=fps_joint_audit.buffer+fps_joint_audit.used;
+    out=start;
+    if(fps_joint_audit.used)*out++='\n';
+    len=snprintf(out,256u,
+        "FPS-JOINT-SAMPLE: epoch=%u seq=%u sim=%lu tick=%lu clip=%u frame=%u format=%x cached=%u resource=%u count=%u render_count=%u rebase=%u parents=",
+        fps_logic_epoch,fps_pose_audit.lines,(unsigned long)fps_pose_audit.frame,
+        (unsigned long)fps_pose_audit.tick,fps_pose_audit.pre.anim_clip,fps_pose_audit.pre.anim_frame,
+        (unsigned)id->format,(unsigned)id->cached,(unsigned)id->resource,(unsigned)id->count,
+        (unsigned)id->render_count,rebased);
+    if(len<=0 || len>=256){*start=0;return;}
+    out+=(unsigned)len;
+    if(tree)out=fps_joint_audit_hex(out,parent,id->count*sizeof(*parent));
+    else {*out++='-';*out=0;}
+    memcpy(out," old=",5);out+=5;out=fps_joint_audit_hex(out,h->old,bytes);
+    memcpy(out," now=",5);out+=5;out=fps_joint_audit_hex(out,h->current,bytes);
+    memcpy(out," draw=",6);out+=6;out=fps_joint_audit_hex(out,submitted,bytes);
+    fps_joint_audit.used+=(unsigned)(out-start);
+    ++fps_joint_audit.pending;++fps_joint_audit.lines;
+}
 static void *__cdecl fps_bone_hook(void *actor,unsigned flags,uint32_t render_offset){
-    unsigned cached=(flags&4u)!=0,player,audit=0;
+    unsigned cached=(flags&4u)!=0,player,audit=0,rebased_pose=0;
     void *native;
     FPSBoneIdentity id={0};FPSBoneHistory *h;FPSBoneMatrix pose[FPS_BONE_MAX];size_t bytes;
     const FPSBoneMatrix *draw;
@@ -1448,7 +1555,7 @@ static void *__cdecl fps_bone_hook(void *actor,unsigned flags,uint32_t render_of
          * Keep the previously accepted midpoint on an unsupported pose. */
         FPSBoneMatrix rebased[FPS_BONE_MAX];
         int ok=fps_pose_rebase_parts(a,b,fps_bone_scope.draw_root,h->old,h->current,rebased,id.count);
-        if(ok){memcpy(h->draw,rebased,bytes);draw=h->draw;}
+        if(ok){memcpy(h->draw,rebased,bytes);draw=h->draw;rebased_pose=1;}
         if(fps_pose_rebase_lines<80u){
             char line[256];
             ++fps_pose_rebase_lines;
@@ -1461,6 +1568,7 @@ static void *__cdecl fps_bone_hook(void *actor,unsigned flags,uint32_t render_of
     if(draw!=h->draw)memcpy(h->draw,draw,bytes); /* native renderer may temporarily swap entries */
     if(audit){
         fps_pose_audit.bones=2;fps_pose_audit.draw_hash=fps_pose_audit_hash(draw,bytes);
+        fps_joint_audit_record(&id,render_offset,h,h->draw,rebased_pose);
     }
     ++fps_bone_stats.applied;
     if(fps_interp_phase)++fps_bone_stats.phase1;else ++fps_bone_stats.phase0;
