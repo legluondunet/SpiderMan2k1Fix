@@ -1451,9 +1451,219 @@ static int fps_joint_audit_tree(const uint16_t *parent,unsigned n){
     }
     return 1;
 }
+/* R5: repair only the submitted phase-1 positions. The HIER chunk is
+ * independent of the animation format (including cached matrices). Its
+ * loader stores the payload at resource+0x20, and the decoder reads u16
+ * parent indices. Require its exact header, length and rooted tree.
+ * If absent, learn only unambiguous rigid attachments from native poses.
+ * This experiment is player-only; no level/clip/part IDs are hardcoded. */
+static unsigned fps_joint_coherence,fps_joint_hier_supported;
+typedef struct FPSJointCoherence {
+    FPSBoneIdentity id;
+    FPSBoneMatrix ref[FPS_BONE_MAX];
+    uint64_t candidates[FPS_BONE_MAX];
+    uint16_t parent[FPS_BONE_MAX];
+    uint32_t last_frame;
+    unsigned valid,source,observations,ready,edges,applied,changed,refused,logs;
+} FPSJointCoherence;
+static FPSJointCoherence fps_joint_coh;
+static int fps_joint_native_tree(const FPSBoneIdentity *id,uint32_t render_offset,uint16_t *parent){
+    uint32_t ptr,header[2];
+    if(!fps_joint_hier_supported || !id->count || id->count>FPS_BONE_MAX ||
+       id->count!=id->render_count || id->resource>255u || render_offset!=68u*id->resource)return 0;
+    return fps_timing_read(0x6b2460u+render_offset,&ptr,4) && ptr>=8u &&
+        fps_timing_read(ptr-8u,header,sizeof(header)) && header[0]==0x52454948u &&
+        header[1]==2u*id->count &&
+        fps_timing_read(ptr,parent,id->count*sizeof(*parent)) &&
+        fps_joint_audit_tree(parent,id->count);
+}
+static double fps_joint_norm2(const double v[3]){
+    return v[0]*v[0]+v[1]*v[1]+v[2]*v[2];
+}
+static void fps_joint_local(const FPSBoneMatrix *p,const FPSBoneMatrix *c,double out[3]){
+    unsigned i,k;
+    for(i=0;i<3u;++i){
+        out[i]=0;
+        for(k=0;k<3u;++k)out[i]+=(double)p->basis[k*3u+i]*((int)c->pos[k]-p->pos[k])/4096.0;
+    }
+}
+static int fps_joint_close(const double a[3],const double b[3],double ratio){
+    double v[3],lim=fps_joint_norm2(a)*ratio*ratio;
+    unsigned i;
+    if(lim<64.0)lim=64.0; /* native fixed-point rounding: 8 part units */
+    for(i=0;i<3u;++i)v[i]=a[i]-b[i];
+    return fps_joint_norm2(v)<=lim;
+}
+/* A forest is allowed: uncertain or animated attachments are roots. */
+static int fps_joint_forest(const uint16_t *parent,unsigned n){
+    unsigned i,k,p;
+    if(!n || n>FPS_BONE_MAX)return 0;
+    for(i=0;i<n;++i)if(parent[i]>=n)return 0;
+    for(i=0;i<n;++i){
+        p=i;
+        for(k=0;k<n && parent[p]!=p;++k)p=parent[p];
+        if(k==n)return 0;
+    }
+    return 1;
+}
+static void fps_joint_coh_report_tree(FPSJointCoherence *s){
+    char line[512];unsigned i;int used;
+    if(s->logs>=12u)return;
+    ++s->logs;
+    used=snprintf(line,sizeof(line),"FPS-JOINT-COHERENCE: source=%s count=%u observations=%u edges=%u parents=",
+        s->source==1u?"HIER":"inferred",s->id.count,s->observations,s->edges);
+    if(used<0 || (size_t)used>=sizeof(line))return;
+    for(i=0;i<s->id.count;++i){
+        int add=snprintf(line+used,sizeof(line)-(size_t)used,"%s%u",i?",":"",(unsigned)s->parent[i]);
+        if(add<0 || (size_t)add>=sizeof(line)-(size_t)used)return;
+        used+=add;
+    }
+    fps_timing_log(line);
+}
+static void fps_joint_coh_seed(FPSJointCoherence *s,const FPSBoneIdentity *id,uint32_t render_offset,
+    const FPSBoneMatrix *ref,uint32_t frame){
+    uint16_t tree[FPS_BONE_MAX];unsigned c,p;
+    memset(s,0,sizeof(*s));s->id=*id;s->valid=1;s->last_frame=frame-1u;
+    memcpy(s->ref,ref,id->count*sizeof(*ref));
+    s->source=fps_joint_native_tree(id,render_offset,tree)?1u:2u;
+    if(s->source==1u){
+        /* An authenticated native hierarchy stays valid even for animated
+         * local translations. Vet the actual endpoints in the repair,
+         * rather than deleting an authoritative link on a moving joint. */
+        memcpy(s->parent,tree,id->count*sizeof(*tree));
+        s->edges=id->count-1u;s->ready=1;fps_joint_coh_report_tree(s);return;
+    }
+    for(c=0;c<id->count;++c){
+        s->parent[c]=(uint16_t)c;
+        for(p=0;p<id->count;++p){
+            double v[3];
+            if(p==c || !fps_interp_basis_valid(ref[p].basis))continue;
+            fps_joint_local(&ref[p],&ref[c],v);
+            /* A coincident origin cannot identify a parent reliably. */
+            if(fps_joint_norm2(v)>=256.0)s->candidates[c]|=UINT64_C(1)<<p;
+        }
+    }
+}
+/* Eliminate candidates contradicted by either native endpoint. Do not
+ * learn from the submitted/interpolated pose. After the warm-up retain
+ * only unique links, keep vetting them, and permanently drop a link if
+ * later native evidence contradicts it. Never guess a cyclic graph. */
+static void fps_joint_coh_observe(FPSJointCoherence *s,const FPSBoneIdentity *id,uint32_t render_offset,
+    const FPSBoneMatrix *old,const FPSBoneMatrix *now,uint32_t frame){
+    unsigned c,p,edges=0,threshold,was_ready,old_edges;
+    uint16_t tree[FPS_BONE_MAX];
+    if(!s->valid || !fps_bone_same_skeleton(&s->id,id)){
+        s->valid=s->ready=0;
+        for(p=0;p<id->count;++p)if(!fps_interp_basis_valid(old[p].basis))return;
+        fps_joint_coh_seed(s,id,render_offset,old,frame);
+    }
+    if(s->last_frame==frame)return;
+    s->last_frame=frame;
+    if(!memcmp(old,now,id->count*sizeof(*old)))return;
+    if(s->source==2u){
+        for(p=0;p<id->count;++p)if(!fps_interp_basis_valid(old[p].basis) || !fps_interp_basis_valid(now[p].basis))return;
+    }
+    if(s->observations<UINT32_MAX)++s->observations;
+    if(s->source==1u)return;
+    threshold=60u;
+    for(c=0;c<id->count;++c){
+        uint64_t bits=s->candidates[c];
+        for(p=0;p<id->count;++p)if(bits&(UINT64_C(1)<<p)){
+            double ref[3],a[3],b[3];
+            if(!fps_interp_basis_valid(old[p].basis) || !fps_interp_basis_valid(now[p].basis)){
+                /* An unsupported basis is not evidence against topology. */
+                continue;
+            }
+            fps_joint_local(&s->ref[p],&s->ref[c],ref);
+            fps_joint_local(&old[p],&old[c],a);
+            fps_joint_local(&now[p],&now[c],b);
+            if(!fps_joint_close(ref,a,0.045) || !fps_joint_close(ref,b,0.045))
+                s->candidates[c]&=~(UINT64_C(1)<<p);
+        }
+        bits=s->candidates[c];
+        tree[c]=(uint16_t)c;
+        if(bits && !(bits&(bits-1u))){
+            for(p=0;p<id->count;++p)if(bits&(UINT64_C(1)<<p)){tree[c]=(uint16_t)p;++edges;break;}
+        }
+    }
+    if(s->observations<threshold)return;
+    was_ready=s->ready;old_edges=s->edges;
+    s->ready=edges>=id->count/2u && fps_joint_forest(tree,id->count);
+    s->edges=edges;
+    if(!s->ready)return;
+    memcpy(s->parent,tree,id->count*sizeof(*tree));
+    if(!was_ready || old_edges!=edges)fps_joint_coh_report_tree(s);
+    /* Once established, no further activation of ambiguous links. */
+    for(c=0;c<id->count;++c)
+        if(tree[c]==c)s->candidates[c]=0;
+}
+/* Preserve the native attachment in the actual interpolated parent's
+ * basis. Compose positions parent-first; orientations, root, simulation,
+ * endpoints and native caches remain untouched. Entire result is committed
+ * atomically. For an unstable/unusable edge preserve its baseline relative
+ * displacement while inheriting any accepted parent translation. */
+static int fps_joint_coh_positions(const uint16_t *parent,unsigned n,
+    const FPSBoneMatrix *old,const FPSBoneMatrix *now,FPSBoneMatrix *draw){
+    FPSBoneMatrix result[FPS_BONE_MAX];unsigned done[FPS_BONE_MAX]={0},pass,c,k,j,changed=0,total=0;
+    if(!fps_joint_forest(parent,n))return -1;
+    memcpy(result,draw,n*sizeof(*draw));
+    for(pass=0;pass<n && total<n;++pass){
+        for(c=0;c<n;++c){
+            unsigned p=parent[c];double a[3],b[3],v[3],inv[9];int stable;
+            if(done[c] || (p!=c && !done[p]))continue;
+            done[c]=1;++total;
+            if(p==c)continue;
+            stable=fps_interp_basis_valid(old[p].basis) && fps_interp_basis_valid(now[p].basis) &&
+                fps_interp_basis_valid(draw[p].basis);
+            if(stable){
+                fps_joint_local(&old[p],&old[c],a);fps_joint_local(&now[p],&now[c],b);
+                stable=fps_joint_close(a,b,0.03) && fps_joint_norm2(a)>=256.0 &&
+                    fps_interp_camera_inv_transpose(draw[p].basis,inv);
+            }
+            if(stable)for(j=0;j<3u;++j)v[j]=(a[j]+b[j])*0.5;
+            for(j=0;j<3u;++j){
+                double pos=result[p].pos[j];
+                if(stable){
+                    for(k=0;k<3u;++k)pos+=inv[j*3u+k]*v[k];
+                }else pos+=(int)draw[c].pos[j]-draw[p].pos[j];
+                /* The native part translation is an i16. Reject a result
+                 * exceeding the native range or a very large correction. */
+                if(!(pos>=-32768.0 && pos<=32767.0) || fabs(pos-draw[c].pos[j])>4096.0)return -1;
+                result[c].pos[j]=(int16_t)(int32_t)(pos+(pos<0?-0.5:0.5));
+            }
+            if(memcmp(result[c].pos,draw[c].pos,sizeof(result[c].pos)))++changed;
+        }
+    }
+    if(total!=n)return -1;
+    memcpy(draw,result,n*sizeof(*draw));
+    return (int)changed;
+}
+static void fps_joint_coh_apply(const FPSBoneIdentity *id,uint32_t render_offset,FPSBoneHistory *h){
+    FPSJointCoherence *s=&fps_joint_coh;int changed;
+    if(!fps_joint_coherence || !fps_interp_phase)return;
+    fps_joint_coh_observe(s,id,render_offset,h->old,h->current,fps_interp_frame);
+    if(!s->ready)return;
+    /* Identical native poses need no adjustment, except when the existing
+     * root-rebase midpoint has itself changed the part matrices. */
+    if(!memcmp(h->old,h->current,id->count*sizeof(*h->old)) &&
+       !memcmp(h->current,h->draw,id->count*sizeof(*h->draw)))return;
+    changed=fps_joint_coh_positions(s->parent,id->count,h->old,h->current,h->draw);
+    if(changed<0){++s->refused;return;}
+    ++s->applied;s->changed+=(unsigned)changed;
+}
+static void fps_joint_coh_enable(void){
+    char mode[4];
+    static const BYTE loader[]={0x3d,0x48,0x49,0x45,0x52,0x75,0x6e,0x89,0xb5,0x60,0x24,0x6b,0x00};
+    fps_joint_coherence=GetEnvironmentVariableA("SPIDERMAN2K1FIX_JOINT_COHERENCE",mode,sizeof(mode))==1u && mode[0]=='1';
+    if(!fps_joint_coherence)return;
+    fps_joint_hier_supported=fps_timing_sig(0x4ca43bu,loader,sizeof(loader));
+    fps_timing_log("FPS-JOINT-COHERENCE: ACTIVE R5 player phase1 positions only; verified HIER or native-pose inference; no clip/part overrides");
+}
+
 static int fps_joint_audit_parents(const FPSBoneIdentity *id,uint32_t render_offset,
     uint16_t parent[FPS_BONE_MAX]){
     uint32_t ptr;
+    if(fps_joint_native_tree(id,render_offset,parent))return 1;
     if(!fps_joint_audit.parent_supported || id->cached || id->format!=0x2cu ||
        id->count!=id->mesh_count || id->count!=id->decode_count ||
        !id->count || id->count>FPS_BONE_MAX || id->resource>255u ||
@@ -1566,6 +1776,9 @@ static void *__cdecl fps_bone_hook(void *actor,unsigned flags,uint32_t render_of
         }
     }
     if(draw!=h->draw)memcpy(h->draw,draw,bytes); /* native renderer may temporarily swap entries */
+    if(player && fps_joint_coherence && fps_interp_phase){
+        fps_joint_coh_apply(&id,render_offset,h);draw=h->draw;
+    }
     if(audit){
         fps_pose_audit.bones=2;fps_pose_audit.draw_hash=fps_pose_audit_hash(draw,bytes);
         fps_joint_audit_record(&id,render_offset,h,h->draw,rebased_pose);
@@ -1588,11 +1801,17 @@ refused:
 static void fps_bone_reset(void){
     if(!fps_bone_installed)return;
     memset(fps_bone_histories,0,sizeof(fps_bone_histories));
+    memset(&fps_joint_coh,0,sizeof(fps_joint_coh));
     memset(&fps_bone_stats,0,sizeof(fps_bone_stats));
 }
 static void fps_bone_report(void){
     char line[768];const FPSBoneStats *w=&fps_bone_stats;
     if(!fps_bone_installed)return;
+    if(fps_joint_coherence){
+        snprintf(line,sizeof(line),"FPS-JOINT-COHERENCE-WINDOW: source=%u observations=%u ready=%u edges=%u applied=%u changed_parts=%u refused=%u",
+            fps_joint_coh.source,fps_joint_coh.observations,fps_joint_coh.ready,fps_joint_coh.edges,fps_joint_coh.applied,fps_joint_coh.changed,fps_joint_coh.refused);
+        fps_timing_log(line);
+    }
     snprintf(line,sizeof(line),"FPS-BONE-WINDOW: epoch=%u calls=%u unsupported=%u seed=%u pairs=%u repeat=%u gap=%u drift=%u invalid=%u applied=%u phase0=%u phase1=%u player=%u changed=%u root_refused=%u",
         fps_logic_epoch,w->calls,w->unsupported,w->seed,w->pairs,w->repeat,w->gap,w->drift,w->invalid,w->applied,w->phase0,w->phase1,w->player,w->changed,w->root_refused);
     fps_timing_log(line);
@@ -1687,6 +1906,7 @@ static void fps_interp_select_mode(void){
         fps_timing_log("FPS-ANIM-TRANSITION: ACTIVE coherent native body and bones on selector changes; same-clip interpolation unchanged");
     }
     if(fps_bone_pose_mode && fps_bone_installed){
+        fps_joint_coh_enable();
         /* Test P validated: enable the guarded world-space midpoint by
          * default on the pose-capable path. Keep =0 as an A/B override. */
         static const BYTE part_scale[]={0x68,0x00,0x00,0x80,0x3d,0x57,0x57,0x57,0x57,
