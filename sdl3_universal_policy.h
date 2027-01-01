@@ -163,6 +163,31 @@ enum {
   SPIDER_UNIVERSAL_CTX_BINK=2,
   SPIDER_UNIVERSAL_CTX_NATIVE_PAUSE=3
 };
+/* SDL samples at Flip, while gameplay checks Pause inside its own update.
+ * Retain ONE rising edge across render-only frames, including a release.
+ * The deadline only prevents replay after a stall. It never delays input. */
+typedef struct {
+  uint32_t owner,queued_ms;
+} SpiderSDL3PauseRequest;
+static inline void spider_sdl3_pause_queue(SpiderSDL3PauseRequest *p,
+    uint32_t id,uint32_t now) {
+  if(!p->owner && id) {
+    p->owner=id;
+    p->queued_ms=now;
+  }
+}
+static inline int spider_sdl3_pause_valid(SpiderSDL3PauseRequest *p,
+    uint32_t id,uint32_t now,int gameplay) {
+  if(!gameplay || id!=p->owner || (uint32_t)(now-p->queued_ms)>150u)
+    p->owner=0;
+  return p->owner!=0;
+}
+static inline int spider_sdl3_pause_take(SpiderSDL3PauseRequest *p,
+    uint32_t id,uint32_t now,int eligible,int original) {
+  if(!spider_sdl3_pause_valid(p,id,now,eligible))return 0;
+  p->owner=0; /* A simultaneous native Escape already satisfies this press. */
+  return !original;
+}
 /* Keep a menu-confirm synthetic key down during one additional original
  * Flip so DirectInput can observe it. Never defer release more than once.
  * This applies ONLY to menu Confirm, not Bink/3D/Game Over/Pause pulses. */

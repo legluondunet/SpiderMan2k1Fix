@@ -183,7 +183,12 @@ def test_detected_pause_reaches_the_real_sdl3_gameplay_input_owner():
     diagnostic = CORE.split("SpiderFPSTiming_OnFlip(count,", 1)[1].split(";", 1)[0]
     assert "native_pause_source_visible_near_flip(count)" in diagnostic
     assert "native_pause43_visible_near_flip(count)" in diagnostic
-    assert CORE.count("native_pause_source_visible_near_flip(count)") == 5
+    # The limiter also observes Pause, in the opposite direction. It must
+    # never treat a visible native Pause menu as active gameplay.
+    pacing = CORE.split("static int pacing_gameplay(LONG count) {", 1)[1].split("}", 1)[0]
+    assert "!native_pause43_visible_near_flip(count)" in pacing
+    assert "!native_pause_source_visible_near_flip(count)" in pacing
+    assert CORE.count("native_pause_source_visible_near_flip(count)") == 6
     universal = CORE.split("SpiderSDL3Universal_OnFlip(game_hwnd,", 1)[1].split(
         "));", 1)[0]
     assert universal.index("native_pause43_visible_near_flip(count)") < (

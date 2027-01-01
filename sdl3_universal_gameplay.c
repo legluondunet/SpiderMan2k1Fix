@@ -56,6 +56,10 @@ static int native_shell_routed=0;
 static unsigned native_shell_trace_reports=0;
 static unsigned pause_context_reports=0,pause_command_reports=0;
 static unsigned pause_confirm_reports=0; /* independent of normal 100-line budget */
+static SpiderSDL3PauseRequest pause_request;
+static int pause_reader_ready=0;
+static unsigned pause_request_reports=0;
+static const char *pause_poll_result=NULL;
 static SpiderSDL3UniversalState state;
 static SpiderSDL3UniversalFocusRelease focus_release;
 static SpiderSDL3FocusDirectionResync focus_dir;
@@ -105,6 +109,12 @@ static void log_native_pause_menu(const char *msg) {
 }
 static void log_native_pause_confirm(const char *msg) {
   if(report && pause_confirm_reports++<24u)report(msg);
+}
+static void log_pause_request(const char *msg) {
+  if(report && pause_request_reports<64u) {
+    ++pause_request_reports;
+    report(msg);
+  }
 }
 static void log_menu_confirm(const char *msg) {
   /* Separate, bounded late-menu diagnostics: ordinary universal trace
@@ -330,6 +340,8 @@ static int update_keys(unsigned wanted,const unsigned *scans) {
 }
 static void restore_original(const char *reason) {
   PVOID old;
+  if(pause_request.owner)log_pause_request("SDL3-PAUSE: cancelled on owner release");
+  pause_request.owner=0;
   SpiderSDL3Probe_RumbleReset(); /* before native owner restoration */
   SpiderTextEntry_ResetPad();
   if(reason &&
@@ -454,6 +466,8 @@ static int suspend_original(void) {
 void SpiderSDL3Universal_Init(const char *ini,void (*logger)(const char *)) {
   (void)ini; /* Production GAME OVER owner is permanently verified, not optional. */
   requested=0;report=logger;trace=0;game_thread=0;
+  pause_reader_ready=0;pause_request.owner=0;
+  pause_request_reports=0;pause_poll_result=NULL;
   key_transition_reports=0;owner_reports=0;refusal_reports=0;
   focus_release_reports=0;
   native_host_focus_blocked=0;
@@ -566,6 +580,10 @@ void SpiderSDL3Universal_BeforeUI(HWND hwnd) {
   if(!requested)return;
   if(!game_thread)game_thread=GetCurrentThreadId();
   if(game_thread!=GetCurrentThreadId())return;
+  if(pause_poll_result) {
+    log_pause_request(pause_poll_result);
+    pause_poll_result=NULL;
+  }
   /* Never inherit a prior Flip's menu deferral into an unrelated pulse. */
   menu_confirm_deferred_this_flip=0;
   /* MUST run before focus pause blocks the original game render thread.
@@ -778,6 +796,37 @@ static void pulse(unsigned scan,const char *context) {
   pulse_scan=scan;
   (void)context;
 }
+void SpiderSDL3Universal_SetPauseReader(int available) {
+  pause_reader_ready=available!=0;
+  pause_request.owner=0;
+}
+/* Called only on a new or pending request. Reject native transitions and
+ * the other 0x440EF0 branch (0x5FAECC != 0) even before menu art appears. */
+static int pause_gameplay_active(void) {
+  uint32_t v;
+  return active && suspended && !native_unclaimed_guard && !native_host_focus_blocked &&
+    previous_context==SPIDER_UNIVERSAL_CTX_3D && !SpiderTextEntry_Active() &&
+    !InterlockedCompareExchange(&gameover_native_owner_depth,0,0) &&
+    gameover_probe_read_u32(0x006B78F0u,&v) && v==1u &&
+    gameover_probe_read_u32(0x0060CFA4u,&v) && !v &&
+    gameover_probe_read_u32(0x0054D38Cu,&v) && !v &&
+    gameover_probe_read_u32(0x006151F8u,&v) && !v &&
+    gameover_probe_read_u32(0x0068293Cu,&v) && !v &&
+    gameover_probe_read_u32(0x00682950u,&v) && !v &&
+    gameover_probe_read_u32(0x005FAECCu,&v) && !v;
+}
+int SpiderSDL3Universal_TakePauseRequest(int opening,int original) {
+  int delivered;
+  if(!pause_reader_ready || !pause_request.owner ||
+     game_thread!=GetCurrentThreadId())return 0;
+  delivered=spider_sdl3_pause_take(&pause_request,selected_id,GetTickCount(),
+    opening && pause_gameplay_active(),original);
+  /* Defer log I/O out of the game's native input reader. */
+  pause_poll_result=delivered?"SDL3-PAUSE: delivered once at native open poll":
+    (opening && original?"SDL3-PAUSE: native input already accepted":
+                         "SDL3-PAUSE: cancelled at poll (context or timeout)");
+  return delivered;
+}
 void SpiderSDL3Universal_OnFlip(HWND hwnd,int menu,int gameplay,
                                  int bink,int native_pause) {
   uint32_t id=0,desired=0;
@@ -851,6 +900,9 @@ void SpiderSDL3Universal_OnFlip(HWND hwnd,int menu,int gameplay,
     return;
   }
   fresh_activity_claim=SpiderSDL3Probe_FreshActivityClaim(id);
+  if(pause_request.owner && !spider_sdl3_pause_valid(&pause_request,id,GetTickCount(),
+        gameplay && !menu && !bink && !native_pause && pause_gameplay_active()))
+    log_pause_request("SDL3-PAUSE: cancelled before poll (owner, context or timeout)");
   profile=SpiderSDL3Probe_SetupProfile(vid,pid);
   if(!profile || !spider_sdl3_profile_valid(profile)) {
     if(refusal_reports++<6u)
@@ -1085,6 +1137,7 @@ void SpiderSDL3Universal_OnFlip(HWND hwnd,int menu,int gameplay,
   gameover_probe_snapshot(id,context,menu,gameplay,bink,native_pause,
                           profile,&sample);
   if(context!=previous_context) {
+    pause_request.owner=0;
     /* Do not carry a delayed menu Enter into a movie, gameplay, or a
      * different menu ownership context. A failed release aborts input. */
     if(menu_confirm_pending && pulse_scan) {
@@ -1265,5 +1318,10 @@ void SpiderSDL3Universal_OnFlip(HWND hwnd,int menu,int gameplay,
     restore_original("SendInput failed");
     return;
   }
-  if(pause_edge)pulse(0x01u,"3D Pause");
+  if(pause_edge && pause_reader_ready) {
+    if(pause_gameplay_active()) {
+      spider_sdl3_pause_queue(&pause_request,id,GetTickCount());
+      log_pause_request("SDL3-PAUSE: Back/Share queued for native open poll");
+    } else log_pause_request("SDL3-PAUSE: Back/Share outside active gameplay");
+  } else if(pause_edge)pulse(0x01u,"3D Pause");
 }
