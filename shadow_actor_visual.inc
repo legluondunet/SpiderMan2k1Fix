@@ -26,6 +26,15 @@ static LONG shadow_visual_flip=-1;
 static unsigned shadow_visual_used,shadow_visual_pickups,shadow_visual_work,shadow_visual_disabled;
 static unsigned shadow_visual_frames,shadow_visual_prepared,shadow_visual_draws;
 static unsigned shadow_visual_refused,shadow_visual_failed,shadow_visual_unused,shadow_visual_budget,shadow_visual_pickup_budget;
+enum { SA_LIMIT_SLOTS, SA_LIMIT_BEFORE, SA_LIMIT_POOL, SA_LIMIT_AFTER, SA_LIMIT_COUNT };
+static unsigned shadow_visual_limits[SA_LIMIT_COUNT],shadow_visual_limited_casters[3];
+static unsigned shadow_visual_mask_budget;
+static void shadow_visual_limit(unsigned index,unsigned reason){
+  uint32_t cls=shadow_mesh_actors[index].vtable;
+  ++shadow_visual_budget;
+  ++shadow_visual_limits[reason];
+  ++shadow_visual_limited_casters[cls==0x53c464u?0:cls==0x53bc5cu?2:1];
+}
 static unsigned shadow_visual_cache_hits,shadow_visual_upload_hits,shadow_visual_uploads;
 static unsigned shadow_visual_partial_uploads,shadow_visual_full_uploads,shadow_visual_partial_refused;
 static unsigned shadow_visual_force_full;
@@ -119,6 +128,13 @@ static void shadow_visual_finish_frame(LONG next_flip){
         shadow_visual_total_us(shadow_atlas_ticks[2],shadow_visual_qpc_frequency),shadow_atlas_samples);
       log_line(line);
     }
+    snprintf(line,sizeof(line),"SHADOW-S4: flip=%ld active=%u topology(hit/miss/bypass)=%u/%u/%u reused-faces=%llu changed=%u evictions=%u budget(slots/work-before/no-slot/work-after)=%u/%u/%u/%u budget(player/npc/pickup)=%u/%u/%u mask-budget=%u",
+      (long)(next_flip-1),shadow_s4,shadow_topology_hits,shadow_topology_misses,shadow_topology_bypass,
+      (unsigned long long)shadow_topology_faces,shadow_topology_changes,shadow_topology_evictions,
+      shadow_visual_limits[SA_LIMIT_SLOTS],shadow_visual_limits[SA_LIMIT_BEFORE],
+      shadow_visual_limits[SA_LIMIT_POOL],shadow_visual_limits[SA_LIMIT_AFTER],
+      shadow_visual_limited_casters[0],shadow_visual_limited_casters[1],shadow_visual_limited_casters[2],
+      shadow_visual_mask_budget);log_line(line);
     snprintf(line,sizeof(line),"SHADOW-WALL-RECEIVER: flip=%ld mode=%s steep-player=%u native=%u expanded=%u max-quad-upward-extra-fixed=%llu; extent of receiver copies only, not wall polygon bounds",
       (long)(next_flip-1),shadow_visual_wall_native?"native":shadow_visual_wall_clip?"top-guard":"expanded",shadow_visual_wall_seen,
       shadow_visual_wall_fallback,shadow_visual_wall_expanded,(unsigned long long)shadow_visual_wall_top_max);log_line(line);
@@ -318,10 +334,10 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
   named=shadow_hd_registry_surface(flip);
   if(!named || quad[0x60u/4u]!=shadow_hd_registry.descriptor)return original;
   unsigned pickup=shadow_mesh_actors[index].vtable==0x53bc5cu;
-  /* Reserve five of the eight slots for real characters. Excess pickups
-   * keep their native oval; never starve Spider-Man of an actor slot. */
+  /* At most three pickups. Characters still compete in submission order. */
   if(pickup && shadow_visual_pickups>=SA_VISUAL_PICKUP_CAP){++shadow_visual_pickup_budget;return original;}
-  if(shadow_visual_used>=SA_VISUAL_CAP || shadow_visual_work>=SA_VISUAL_FRAME_WORK){++shadow_visual_budget;return original;}
+  if(shadow_visual_used>=SA_VISUAL_CAP){shadow_visual_limit(index,SA_LIMIT_SLOTS);return original;}
+  if(shadow_visual_work>=SA_VISUAL_FRAME_WORK){shadow_visual_limit(index,SA_LIMIT_BEFORE);return original;}
   for(unsigned i=0;i<4u;++i)memcpy(corners[i],(const BYTE*)quad+offsets[i],12);
   unsigned steep=(debug_log_enabled || shadow_visual_wall_native || shadow_visual_wall_clip) &&
     shadow_mesh_actors[index].vtable==0x53c464u && sa_receiver_steep(corners);
@@ -339,19 +355,27 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
   }
   shadow_visual_reset_pool(source);
   slot=shadow_visual_slot(original,flip);
-  if(!slot){++shadow_visual_budget;return original;}
+  if(!slot){shadow_visual_limit(index,SA_LIMIT_POOL);return original;}
   const SAGeometry *geometry=&shadow_projection_mesh[index];
   uintptr_t owner=shadow_mesh_actors[index].owner;
   if(shadow_visual_same(slot,original,owner,geometry,corners,pickup)){
     fit=slot->fit;++shadow_visual_cache_hits;
   }else{
     uint64_t t=shadow_visual_clock(flip);
-    int ok=pickup?sa_project_pickup(geometry,corners,shadow_projection_mask,&p,&fit):
-      sa_project_expanded(geometry,corners,shadow_projection_mask,&p,&fit);
+    int ok;
+    if(shadow_s4)
+      ok=pickup?sa_project_pickup_fast(geometry,corners,shadow_projection_mask,&p,&fit):
+        sa_project_expanded_fast(geometry,corners,shadow_projection_mask,&p,&fit);
+    else
+      ok=pickup?sa_project_pickup(geometry,corners,shadow_projection_mask,&p,&fit):
+        sa_project_expanded(geometry,corners,shadow_projection_mask,&p,&fit);
     shadow_visual_time(0,t,flip);
     shadow_visual_work+=p.work;
-    if(!ok){shadow_visual_pickup_fallback+=pickup;++shadow_visual_reason[3];++shadow_visual_refused;return original;}
-    if(shadow_visual_work>SA_VISUAL_FRAME_WORK){++shadow_visual_budget;return original;}
+    if(!ok){
+      shadow_visual_mask_budget+=p.budget;shadow_visual_pickup_fallback+=pickup;
+      ++shadow_visual_reason[3];++shadow_visual_refused;return original;
+    }
+    if(shadow_visual_work>SA_VISUAL_FRAME_WORK){shadow_visual_limit(index,SA_LIMIT_AFTER);return original;}
     t=shadow_visual_clock(flip);
     unsigned cropped=pickup?
       sa_feather_cropped(shadow_projection_mask,shadow_projection_alpha,5,shadow_visual_pickup_peak):
@@ -406,10 +430,12 @@ static int shadow_visual_install(void){
   log_line(density_line);
   n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_UPLOAD",upload,sizeof(upload));
   shadow_visual_force_full=n==4u && !memcmp(upload,"full",4);
-  /* Silhouettes remain opt-in. Keep the S2 scheduler and writer available
-   * for same-build comparisons, plus both individual texture overrides. */
-  shadow_atlas_s3=!n || (n==5u && !memcmp(upload,"atlas",5));
+  /* Silhouettes remain opt-in. Both previous atlas modes and individual
+   * texture overrides retain the original decoder and projection. */
+  shadow_s4=!n || (n==5u && !memcmp(upload,"atlas",5));
+  shadow_atlas_s3=shadow_s4 || (n==2u && !memcmp(upload,"s3",2));
   shadow_atlas_mode=shadow_atlas_s3 || (n==2u && !memcmp(upload,"s2",2));
+  if(shadow_s4)log_line("SHADOW-S4: topology cache and projection optimization enabled");
   if(shadow_atlas_mode)log_line(shadow_atlas_s3?
     "SHADOW-ATLAS: S3 enabled, bounded tile updates, 4x2 tiles, 128px, minimum 3 changed tiles":
     "SHADOW-ATLAS: S2 enabled, 4x2 tiles, 128px, minimum 3 changed tiles");

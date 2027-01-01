@@ -98,14 +98,12 @@ static inline int sa_triangle(SAGeometry *g,unsigned a,unsigned b,unsigned c){
  * Native exported vertices start at slot 999 and descend; the ref byte
  * selects that export ordinal. Four face indices are a two-triangle strip.
  * Extra UV-seam indices may alias one of the source vertices. */
-static inline int sa_decode_part(SAGeometry *g,const float m[16],const unsigned char *verts,
-    unsigned nv,const unsigned char *faces,unsigned nf,unsigned prepared_nv){
-  uint16_t alias[SA_PART_VERT_CAP*2u];
-  unsigned base=g->nv,i,j,k;
+static inline int sa_decode_vertices(SAGeometry *g,const float m[16],const unsigned char *verts,
+    unsigned nv,unsigned nf,unsigned prepared_nv){
+  unsigned i,k;
   if(g->failed)return 0;
   if(!sa_matrix_valid(m)||!nv||nv>SA_PART_VERT_CAP || prepared_nv<nv||prepared_nv>SA_PART_VERT_CAP*2u ||
-     nv>SA_VERT_CAP-base || !nf||nf>SA_TRI_CAP/2u)goto fail;
-  for(i=0;i<prepared_nv;++i)alias[i]=i<nv?(uint16_t)i:UINT16_MAX;
+     nv>SA_VERT_CAP-g->nv || !nf||nf>SA_TRI_CAP/2u)goto fail;
   for(i=0;i<nv;++i){
     const unsigned char *p=verts+16u*i;uint32_t f=sa_u32(p+12);
     SA3 v;
@@ -119,6 +117,17 @@ static inline int sa_decode_part(SAGeometry *g,const float m[16],const unsigned 
     }
     g->vertices[g->nv++]=v;
   }
+  return 1;
+fail:
+  ++g->failed;return 0;
+}
+/* Called only after sa_decode_vertices has validated the part and appended
+ * its current pose. Aliases are local to this one face stream. */
+static inline int sa_decode_faces(SAGeometry *g,unsigned nv,const unsigned char *faces,
+    unsigned nf,unsigned prepared_nv){
+  uint16_t alias[SA_PART_VERT_CAP*2u];
+  unsigned base=g->nv-nv,i,j;
+  for(i=0;i<prepared_nv;++i)alias[i]=i<nv?(uint16_t)i:UINT16_MAX;
   for(i=0;i<nf;++i){
     const unsigned char *p=faces+56u*i;
     unsigned q[4];
@@ -141,6 +150,11 @@ static inline int sa_decode_part(SAGeometry *g,const float m[16],const unsigned 
   ++g->parts;return 1;
 fail:
   ++g->failed;return 0;
+}
+static inline int sa_decode_part(SAGeometry *g,const float m[16],const unsigned char *verts,
+    unsigned nv,const unsigned char *faces,unsigned nf,unsigned prepared_nv){
+  return sa_decode_vertices(g,m,verts,nv,nf,prepared_nv) &&
+         sa_decode_faces(g,nv,faces,nf,prepared_nv);
 }
 static inline float sa_min(float a,float b){return a<b?a:b;}
 static inline float sa_max(float a,float b){return a>b?a:b;}
@@ -175,6 +189,21 @@ static inline SARasterBounds sa_vertex_bounds(SA2 p){
   int i=(int)x,j=(int)y;
   return (SARasterBounds){i,i+(i<x),j,j+(j<y)};
 }
+/* The corners only reject a box quickly. A successful test must prove
+ * every byte opaque, including holes and an unaligned final word. */
+static inline int sa_box_opaque(const uint8_t *mask,int x0,int x1,int y0,int y1){
+  if(mask[y0*SA_MASK_SIZE+x0]!=255 || mask[(y1-1)*SA_MASK_SIZE+x1-1]!=255)return 0;
+  for(int y=y0;y<y1;++y){
+    const uint8_t *row=mask+y*SA_MASK_SIZE;
+    if(x1-x0>=4){
+      if(sa_u32(row+x1-4)!=UINT32_MAX)return 0;
+      for(int x=x0;x<x1-4;x+=4)if(sa_u32(row+x)!=UINT32_MAX)return 0;
+    }else{
+      for(int x=x0;x<x1;++x)if(row[x]!=255)return 0;
+    }
+  }
+  return 1;
+}
 /* Keep one copy of the exact coverage predicate. GCC specializing
  * the two call sites independently can round a borderline x87 edge
  * differently when spilling intermediate values. */
@@ -182,7 +211,7 @@ static inline SARasterBounds sa_vertex_bounds(SA2 p){
 __attribute__((noipa))
 #endif
 static int sa_raster_box(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remaining,
-    int x0,int x1,int y0,int y1,int normalized){
+    int x0,int x1,int y0,int y1,int normalized,unsigned fast){
   const float n=(float)SA_MASK_SIZE;
   float area=sa_edge(a,b,c);
   if(fabsf(area)<1e-8f)return 0;
@@ -190,6 +219,9 @@ static int sa_raster_box(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remaining,
   unsigned work=(unsigned)(x1-x0)*(unsigned)(y1-y0);
   if(work>*remaining)return -1;
   *remaining-=work;
+  /* The union cannot change here. Preserve winding, degeneracy and the
+   * full work charge even when all scan conversion can be omitted. */
+  if(fast && work && sa_box_opaque(mask,x0,x1,y0,y1))return 1;
   /* Tiny projected faces: avoid three double divisions and interval setup.
    * For at most 32 texels the original center-sample predicate is cheaper. */
   if(work<=32u){
@@ -285,21 +317,28 @@ static inline int sa_raster_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remain
   float right=sa_min(n,u1*n),bottom=sa_min(n,v1*n);
   x1=(int)right; y1=(int)bottom;
   x1+=(x1<right); y1+=(y1<bottom);
-  return sa_raster_box(mask,a,b,c,remaining,x0,x1,y0,y1,0);
+  return sa_raster_box(mask,a,b,c,remaining,x0,x1,y0,y1,0,0);
 }
 static inline int sa_min3i(int a,int b,int c){int v=a<b?a:b;return v<c?v:c;}
 static inline int sa_max3i(int a,int b,int c){int v=a>b?a:b;return v>c?v:c;}
-static inline int sa_raster_fitted(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remaining,
-    SARasterBounds u,SARasterBounds v,SARasterBounds w){
+static inline int sa_raster_fitted_opt(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remaining,
+    SARasterBounds u,SARasterBounds v,SARasterBounds w,unsigned fast){
   return sa_raster_box(mask,a,b,c,remaining,
       sa_min3i(u.x0,v.x0,w.x0),sa_max3i(u.x1,v.x1,w.x1),
-      sa_min3i(u.y0,v.y0,w.y0),sa_max3i(u.y1,v.y1,w.y1),1);
+      sa_min3i(u.y0,v.y0,w.y0),sa_max3i(u.y1,v.y1,w.y1),1,fast);
+}
+static inline int sa_raster_fitted(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remaining,
+    SARasterBounds u,SARasterBounds v,SARasterBounds w){
+  return sa_raster_fitted_opt(mask,a,b,c,remaining,u,v,w,0);
 }
 /* Native receiver corners are in 20.12 fixed point. Solve the two-axis
  * Gram system (no axis-alignment assumption), projecting orthogonally
  * onto the exact receiver plane. Retain the native quad, report clipping. */
-static inline int sa_project_internal(const SAGeometry *g,const int32_t corners[4][3],
-    uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o,SAReceiverFit *fit,unsigned pickup){
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 9
+__attribute__((noipa))
+#endif
+static int sa_project_internal_opt(const SAGeometry *g,const int32_t corners[4][3],
+    uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o,SAReceiverFit *fit,unsigned pickup,unsigned fast){
   SA3 c[4],u,v,d,normal={0.f,0.f,0.f};
   float light_u=0.f,light_v=0.f;
   SA2 uv[SA_VERT_CAP];
@@ -337,21 +376,27 @@ static inline int sa_project_internal(const SAGeometry *g,const int32_t corners[
     uv[i]=(SA2){(du*vv-dv*uv0)/den,(dv*uu-du*uv0)/den};
     if(!isfinite(uv[i].u)||!isfinite(uv[i].v)||fabsf(uv[i].u)>1000.f||fabsf(uv[i].v)>1000.f)return 0;
   }
-  /* Measure the actual used triangles before rasterizing. In the visual
-   * trial, expand an independent receiver copy and rasterize in its basis. */
+  /* Reuse the bounds scratch until the fit is known. Each referenced
+   * vertex contributes the same extrema on every visit. Revisit zeros
+   * to retain the original last-wins behavior for opposite zero signs. */
+  SARasterBounds limits[SA_VERT_CAP];
+  uint8_t *seen=(uint8_t*)limits;
+  if(fast)memset(seen,0,g->nv);
   for(unsigned i=0;i<g->nt;++i){
-    SATri t=g->triangles[i];SA2 p[3];
+    SATri t=g->triangles[i];
     if(t.a>=g->nv||t.b>=g->nv||t.c>=g->nv)return 0;
-    p[0]=uv[t.a];p[1]=uv[t.b];p[2]=uv[t.c];
-    if(!i){o->umin=o->umax=p[0].u;o->vmin=o->vmax=p[0].v;}
+    const unsigned idx[3]={t.a,t.b,t.c};
+    if(!i){o->umin=o->umax=uv[t.a].u;o->vmin=o->vmax=uv[t.a].v;}
     for(unsigned j=0;j<3;++j){
-      o->umin=sa_min(o->umin,p[j].u);o->vmin=sa_min(o->vmin,p[j].v);
-      o->umax=sa_max(o->umax,p[j].u);o->vmax=sa_max(o->vmax,p[j].v);
+      if(fast && seen[idx[j]])continue;
+      SA2 p=uv[idx[j]];
+      if(fast)seen[idx[j]]=p.u!=0.f && p.v!=0.f;
+      o->umin=sa_min(o->umin,p.u);o->vmin=sa_min(o->vmin,p.v);
+      o->umax=sa_max(o->umax,p.u);o->vmax=sa_max(o->vmax,p.v);
     }
   }
   /* A fit uses only referenced vertices. Even one unused outlier
    * selects the general clipping path, avoiding out-of-range casts. */
-  SARasterBounds limits[SA_VERT_CAP];
   int normalized=fit!=NULL;
   if(fit){
     float u0=sa_min(0.f,o->umin),u1=sa_max(1.f,o->umax);
@@ -381,7 +426,7 @@ static inline int sa_project_internal(const SAGeometry *g,const int32_t corners[
     SATri t=g->triangles[i];SA2 p[3]={uv[t.a],uv[t.b],uv[t.c]};
     int raster;
     if(normalized){
-      raster=sa_raster_fitted(mask,p[0],p[1],p[2],&remaining,limits[t.a],limits[t.b],limits[t.c]);
+      raster=sa_raster_fitted_opt(mask,p[0],p[1],p[2],&remaining,limits[t.a],limits[t.b],limits[t.c],fast);
     }else{
       unsigned outside=0;
       for(unsigned j=0;j<3;++j)outside|=p[j].u<0.f||p[j].u>1.f||p[j].v<0.f||p[j].v>1.f;
@@ -405,6 +450,18 @@ static inline int sa_project_internal(const SAGeometry *g,const int32_t corners[
   for(unsigned y=1;y<SA_MASK_SIZE-1;++y)border+=mask[y*SA_MASK_SIZE]+mask[y*SA_MASK_SIZE+SA_MASK_SIZE-1];
   o->covered=total; o->border=border/255u;
   return o->covered>0u;
+}
+static inline int sa_project_internal(const SAGeometry *g,const int32_t corners[4][3],
+    uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o,SAReceiverFit *fit,unsigned pickup){
+  return sa_project_internal_opt(g,corners,mask,o,fit,pickup,0);
+}
+static inline int sa_project_expanded_fast(const SAGeometry *g,const int32_t corners[4][3],
+    uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o,SAReceiverFit *fit){
+  return fit && sa_project_internal_opt(g,corners,mask,o,fit,0,1) && !o->clipped && !o->border;
+}
+static inline int sa_project_pickup_fast(const SAGeometry *g,const int32_t corners[4][3],
+    uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o,SAReceiverFit *fit){
+  return fit && sa_project_internal_opt(g,corners,mask,o,fit,1,1) && !o->clipped && !o->border;
 }
 static inline int sa_project(const SAGeometry *g,const int32_t corners[4][3],
     uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o){

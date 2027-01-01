@@ -2,6 +2,7 @@
  * No texture replacement yet. No asset data in the diagnostic output. */
 #include "shadow_actor_projection.h"
 static unsigned shadow_projection_mode; /* 1 sampled trace; 2 visual trial */
+static unsigned shadow_s4;
 static uintptr_t shadow_visual_original_quad;
 static uint32_t shadow_visual_quad_copy[0x84u/4u];
 static LONG shadow_visual_quad_flip=-1;
@@ -126,6 +127,72 @@ static int shadow_projection_read_prepared(uint32_t stream,unsigned nv,uint32_t 
   }
   return shadow_trace_read(stream,shadow_projection_records,bytes);
 }
+/* S4. Only face topology survives a pose change. Keep an exact copy of
+ * every field read by sa_decode_faces (including seam sources and the
+ * disable bit). Native draw data elsewhere in the record may change.
+ * The stream address only selects candidates, never authorizes reuse. */
+enum { SA_TOPOLOGY_BITS=5, SA_TOPOLOGY_SETS=1u<<SA_TOPOLOGY_BITS,
+       SA_TOPOLOGY_WAYS=4, SA_TOPOLOGY_FACES=256 };
+typedef struct {uint32_t sources,ab,cd,disabled;} SAFaceKey;
+typedef struct {
+  uint32_t stream;
+  unsigned base,nv,nf,prepared_nv,nt,disabled,degenerate;
+  SAFaceKey keys[SA_TOPOLOGY_FACES];
+  SATri triangles[SA_TOPOLOGY_FACES*2u];
+} SATopology;
+static SATopology shadow_topology[SA_TOPOLOGY_SETS][SA_TOPOLOGY_WAYS];
+static unsigned char shadow_topology_next[SA_TOPOLOGY_SETS];
+static unsigned shadow_topology_hits,shadow_topology_misses,shadow_topology_bypass;
+static unsigned shadow_topology_changes,shadow_topology_evictions;
+static uint64_t shadow_topology_faces;
+static inline SAFaceKey shadow_topology_key(const unsigned char *p){
+  return (SAFaceKey){sa_u32(p+4),sa_u32(p+12),sa_u32(p+16),p[52]&2u};
+}
+static int shadow_topology_same(const SATopology *entry,const unsigned char *faces){
+  for(unsigned i=0;i<entry->nf;++i){
+    const SAFaceKey *a=&entry->keys[i];
+    SAFaceKey b=shadow_topology_key(faces+56u*i);
+    if(a->sources!=b.sources || a->ab!=b.ab || a->cd!=b.cd || a->disabled!=b.disabled)return 0;
+  }
+  return 1;
+}
+static inline unsigned shadow_topology_set(uint32_t stream){
+  return (stream*UINT32_C(2654435769))>>(32u-SA_TOPOLOGY_BITS);
+}
+static void shadow_topology_decode(SAGeometry *g,uint32_t stream,unsigned nv,
+    const unsigned char *faces,unsigned nf,unsigned prepared_nv){
+  if(nf>SA_TOPOLOGY_FACES){
+    ++shadow_topology_bypass;
+    sa_decode_faces(g,nv,faces,nf,prepared_nv);return;
+  }
+  const unsigned set=shadow_topology_set(stream);
+  const unsigned base=g->nv-nv;
+  unsigned way=shadow_topology_next[set];
+  for(unsigned j=0;j<SA_TOPOLOGY_WAYS;++j){
+    const SATopology *e=&shadow_topology[set][j];
+    if(e->stream!=stream || e->nf!=nf || e->nv!=nv || e->prepared_nv!=prepared_nv || e->base!=base)continue;
+    if(e->nt>SA_TRI_CAP-g->nt){
+      /* Preserve partial writes, counters and rejection at the original limit. */
+      ++shadow_topology_bypass;
+      sa_decode_faces(g,nv,faces,nf,prepared_nv);return;
+    }
+    if(!shadow_topology_same(e,faces)){++shadow_topology_changes;way=j;break;}
+    memcpy(g->triangles+g->nt,e->triangles,e->nt*sizeof(SATri));
+    g->nt+=e->nt;g->disabled+=e->disabled;g->degenerate+=e->degenerate;++g->parts;
+    ++shadow_topology_hits;shadow_topology_faces+=nf;
+    return;
+  }
+  ++shadow_topology_misses;
+  const unsigned nt=g->nt,disabled=g->disabled,degenerate=g->degenerate;
+  if(!sa_decode_faces(g,nv,faces,nf,prepared_nv))return;
+  SATopology *e=&shadow_topology[set][way];
+  if(e->nf && e->stream!=stream)++shadow_topology_evictions;
+  e->stream=stream;e->nv=nv;e->nf=nf;e->prepared_nv=prepared_nv;e->base=base;
+  e->nt=g->nt-nt;e->disabled=g->disabled-disabled;e->degenerate=g->degenerate-degenerate;
+  for(unsigned i=0;i<nf;++i)e->keys[i]=shadow_topology_key(faces+56u*i);
+  memcpy(e->triangles,g->triangles+nt,e->nt*sizeof(SATri));
+  shadow_topology_next[set]=(unsigned char)((way+1u)%SA_TOPOLOGY_WAYS);
+}
 static void shadow_projection_part(unsigned owner_index,unsigned path,uint32_t face_stream,uint32_t prepared_nv,
     const uint32_t m[16],const unsigned char *joined_faces,unsigned nv,unsigned nf){
   unsigned char *face_data=shadow_projection_records+SA_PART_VERT_CAP*16u;
@@ -141,7 +208,11 @@ static void shadow_projection_part(unsigned owner_index,unsigned path,uint32_t f
     ++g->failed;return;
   }
   memcpy(matrix,m,sizeof(matrix));
-  sa_decode_part(g,matrix,shadow_projection_records,nv,joined_faces?joined_faces:face_data,nf,prepared_nv);
+  const unsigned char *faces=joined_faces?joined_faces:face_data;
+  if(!shadow_s4 || shadow_projection_mode!=2u)
+    sa_decode_part(g,matrix,shadow_projection_records,nv,faces,nf,prepared_nv);
+  else if(sa_decode_vertices(g,matrix,shadow_projection_records,nv,nf,prepared_nv))
+    shadow_topology_decode(g,face_stream,nv,faces,nf,prepared_nv);
 }
 static void shadow_projection_report(LONG flip,const SpiderShadowReceiverSample *s,
     const ShadowMeshActor *a,unsigned owner_index){

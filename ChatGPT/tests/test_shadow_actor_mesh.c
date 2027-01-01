@@ -34,6 +34,70 @@ static int shadow_trace_read(uintptr_t p,void *out,size_t bytes){
 }
 #include "../../shadow_actor_mesh.inc"
 static void put(uint32_t p,uint32_t x){memcpy(memory+p-0x10000u,&x,4);}
+/* Compare the complete state, including partial writes on failure. Two
+ * owners start with the same preceding part and a live exported vertex. */
+static SAGeometry *check_part(uint32_t stream,const unsigned char *faces,unsigned nf,
+    unsigned prepared,unsigned base,unsigned nt,float x){
+  float matrix[16]={1,0,0,0,0,1,0,0,0,0,1,0,x,0,0,1};
+  uint32_t m[16];memcpy(m,matrix,sizeof(m));
+  for(unsigned i=0;i<2;++i){
+    SAGeometry *g=&shadow_projection_mesh[i];
+    memset(g,0,sizeof(*g));g->nv=base;g->nt=nt;g->parts=1;
+    g->exports[0]=(SA3){x+10.f,2.f,3.f};g->ne=1;
+    shadow_s4=i;
+    shadow_projection_part(i,0,stream,prepared,m,faces,4,nf);
+  }
+  assert(!memcmp(&shadow_projection_mesh[0],&shadow_projection_mesh[1],sizeof(SAGeometry)));
+  return &shadow_projection_mesh[1];
+}
+static void check_topology(void){
+  const uint32_t stream=0x25000u;
+  unsigned char f[(SA_TOPOLOGY_FACES+1u)*56u]={0};
+  uint16_t q[]={4,1,2,3,0x8004,1,2,2};
+  uint32_t ref=2,export_flag=1;
+  shadow_projection_mode=2;
+  memset(shadow_projection_records,0,64);
+  memcpy(shadow_projection_records+12,&ref,4);
+  memcpy(shadow_projection_records+28,&export_flag,4);
+  memcpy(f+12,q,8);memcpy(f+56+12,q+4,8);f[112+52]=2;
+  SAGeometry *g=check_part(stream,f,3,5,3,2,1.f);
+  assert(g->nt==5 && g->disabled==1 && g->degenerate==1 && shadow_topology_misses==1);
+  f[20]=55; /* unrelated data */
+  g=check_part(stream,f,3,5,3,8,2.f);
+  assert(shadow_topology_hits==1 && g->nt==11 && g->vertices[3].x==12.f &&
+         g->exports[1].x==2.f && g->refs==1 && g->triangles[8].a==3);
+  /* Neither a previously valid entry nor the same address can authorize
+   * a new invalid vertex, alias source, disabled face or seam reference. */
+  shadow_projection_records[14]=1;
+  assert(check_part(stream,f,3,5,3,2,2.f)->flags_refused==1);
+  shadow_projection_records[14]=0;
+  f[4]=4;assert(check_part(stream,f,3,5,3,2,2.f)->face_refused==1);
+  f[4]=3;assert(check_part(stream,f,3,5,3,2,2.f)->triangles[2].a==6);
+  f[52]=2;assert(check_part(stream,f,3,5,3,2,2.f)->face_refused==1);
+  f[52]=0;f[56+16]=9;assert(check_part(stream,f,3,5,3,2,2.f)->face_refused==1);
+  f[56+16]=2;f[12]=5;assert(check_part(stream,f,3,5,3,2,2.f)->face_refused==1);
+  f[12]=4;assert(check_part(stream,f,3,4,3,2,2.f)->face_refused==1);
+  assert(check_part(stream,f,3,5,4,2,2.f)->triangles[2].a==7);
+  g=check_part(stream,f,3,5,4,SA_TRI_CAP-1u,2.f);
+  assert(g->failed && g->nt==SA_TRI_CAP && shadow_topology_bypass==1);
+  g=check_part(stream,f,SA_TOPOLOGY_FACES+1u,5,4,2,2.f);
+  assert(!g->failed && g->nt==5 && shadow_topology_bypass==2);
+  assert(shadow_topology_changes>=5 && shadow_topology_faces==3);
+  /* Force a collision in every way. A replacement must remain local
+   * to the selected set, even at the largest cacheable face count. */
+  unsigned evictions=shadow_topology_evictions;
+  uint32_t addr=stream;
+  for(unsigned i=0;i<=SA_TOPOLOGY_WAYS;++i){
+    do{addr+=4;}while(shadow_topology_set(addr)!=shadow_topology_set(stream));
+    f[4]=(i&1u)?3:0;
+    g=check_part(addr,f,SA_TOPOLOGY_FACES,5,4,0,3.f);
+    assert(!g->failed && g->triangles[0].a==4u+f[4]);
+    unsigned hits=shadow_topology_hits;
+    assert(!check_part(addr,f,SA_TOPOLOGY_FACES,5,4,0,4.f)->failed);
+    assert(shadow_topology_hits==hits+1u);
+  }
+  assert(shadow_topology_evictions>evictions);
+}
 static void check_mesh_reads(void){
   uint32_t frame[14+0x4d4/4]={0},m[16],header[4]={1,2,3,4},h[4];
   uint32_t *slot=frame+14+0x204/4;
@@ -191,9 +255,15 @@ int main(void){
   assert(checked_reads==split_reads+1 && shadow_projection_joined_reads==2);
   assert(shadow_projection_mesh[0].nt==1 && shadow_projection_mesh[0].vertices[1].x==3.f);
   reject_joined=0;
+  /* Exercise the cache via both the split and adjacent read paths. */
+  shadow_s4=1;flip_count=246;shadow_actor_mesh_observe(s);
+  put(stream+16,0x40400000);reject_joined=1;
+  flip_count=247;shadow_actor_mesh_observe(s);
+  assert(shadow_topology_hits==1 && shadow_projection_mesh[0].vertices[1].x==4.f);
+  reject_joined=0;
   /* An unreadable adjacent face fails closed, even after a valid draw. */
   put(material,0x1ffd0);put(material+4,0x20000);
-  flip_count=246;shadow_actor_mesh_observe(s);
+  flip_count=248;shadow_actor_mesh_observe(s);
   assert(shadow_projection_mesh[0].failed && !shadow_projection_mesh[0].nt);
   const unsigned char *joined=NULL;
   checked_reads=0;
@@ -202,5 +272,7 @@ int main(void){
   assert(checked_reads==0 && !joined);
   assert(shadow_projection_read_prepared(stream,3u,stream+48,SA_TRI_CAP/2u+1,&joined));
   assert(!joined && checked_reads==1);
+  shadow_topology_hits=shadow_topology_misses=shadow_topology_faces=0;
+  check_topology();
   puts("shadow actor mesh dispatch: OK");
 }

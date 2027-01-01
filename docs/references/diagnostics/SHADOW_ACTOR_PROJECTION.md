@@ -572,3 +572,40 @@ For the 60 FPS comparison, keep the same power source, level, camera and
 logging options. Check the first rooftop fight and the crowded passage
 with around 9300 to 11300 draws. Watch for old silhouettes after pickups
 disappear and after moving between a wall and a roof.
+
+## S4 — reuse validated topology and reduce repeated projection work
+
+Keep EnhancedShadows=1, SPIDERMAN2K1FIX_SHADOW_SILHOUETTES=1 and
+SPIDERMAN2K1FIX_SHADOW_UPLOAD=atlas for S4. This remains the default
+upload mode when silhouettes are enabled. Select s3 to compare both CPU
+paths in this build with the same S3 atlas writer. The s2, dirty and
+full overrides keep their previous behavior.
+
+* Each part still reads fresh vertices and faces and validates the live
+  matrix, vertex flags and cross-part exports. A four-way cache holds
+  128 entries for parts of up to 256 faces. Reuse requires the same
+  stream, vertex base and counts, plus an exact match of every index,
+  seam source and disable bit. A hit copies only triangle indices and
+  restores the disabled and degenerate counts. Oversized parts and
+  tight triangle capacity use the original face decoder.
+* Measure each referenced vertex once when possible. Keep the original
+  comparison order for signed zeros. Skip a fitted triangle's scan
+  conversion only if its entire box is already opaque, after applying
+  the usual degeneracy and work checks. The 128x128 masks, filtering,
+  wall guard, R5 animation and submission order remain unchanged.
+* With Log=1, SHADOW-S4 reports cumulative counts. Compare deltas over
+  the same route. A miss runs the decoder and stores successful results.
+  Changed counts a mismatch in face fields and evictions count replacement
+  of a different stream. Reused-faces measures the volume of cache hits.
+  Check capture and projection times in SHADOW-S2 with the sample counts
+  in SHADOW-VISUAL-PERF. Actual frame intervals include other work too.
+* Both budget groups sum separately to SHADOW-VISUAL budget. The first
+  identifies eight occupied slots, exhausted frame work before projection,
+  no eligible pool slot, or frame work exceeded after projection, in
+  that order. The second identifies the player, other actors and items.
+  Each count refers to one fallback request. The separate three-item
+  limit stays in pickup-budget. Mask-budget is a subset of fit refusals.
+
+Repeat the plugged-in rooftop route with the same resolution, density,
+logging and camera. Check the first fight, wall-to-roof transition and
+the final crowded passage. Include a level change to exercise stream reuse.
