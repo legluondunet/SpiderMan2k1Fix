@@ -473,3 +473,36 @@ silhouette even on an uninterrupted wall or fail to match a ledge.
 The runtime comparison must check both a long uninterrupted climb and
 the crest, with floor/ceiling transitions. Actual collision/render polygon
 coverage remains the longer-term solution if the proxy is inadequate.
+
+## S1 — reduce work in crowded scenes
+
+Keep R5, the wall-top guard, receiver ownership and shadow density settings
+unchanged. Compare the same camera and fight with silhouettes enabled and
+SPIDERMAN2K1FIX_SHADOW_UPLOAD=atlas versus dirty (individual surfaces).
+The shared texture is opt-in. Both modes use the revised CPU rasterizer.
+Full retains the earlier full-write path (use the lowercase value full).
+
+Each mask still uses 128x128 texels. The rasterizer skips already covered
+texels only after charging the original work budget. Capture validates
+the part matrix address against the split renderer's current stack frame.
+Only the preflighted static queue gets direct header reads. The checked
+reader remains available for other cases. Diagnostic vertex classification
+and origin bounds are collected on reporting frames only.
+
+In atlas mode the first eligible draw batches three or more outstanding
+safe masks into a 512x256 A8R8G8B8 surface. Every write also clears unused
+tiles. Each tile must have an empty alpha perimeter for bilinear filtering.
+The game vertex arrays stay untouched. A private copy of each eligible
+FVF 0x144 fan maps its UVs to the tile. Invalid UVs, unsafe borders,
+late updates and small batches use the individual surfaces when needed.
+A refused shared surface, transfer or bind turns off batching for the run.
+Geometry cache entries, CPU masks, shared tiles and individual texture
+contents have independent validity. The draw restores the source binding.
+
+Compare FPS-PACING-WINDOW and FPS-PACING-STAGES after startup. SHADOW-ATLAS
+reports cumulative shared uploads, changed masks grouped, draws on each
+path, rejected UVs and driver fallback. SHADOW-TEXTURE-UPLOAD still counts
+only individual writes. Compare changes in both counters over the same
+interval. The shared path can write more bytes while reducing locks.
+Check the first fight, pickups, cinematics and wall climbing for artifacts
+and verify the performance gain on the actual driver.

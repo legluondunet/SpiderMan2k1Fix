@@ -34,6 +34,17 @@ static void shadow_projection_queue_epoch(LONG flip){
   shadow_projection_queue_flip=flip;
   shadow_projection_quad_count=shadow_projection_draw_miss=0;
 }
+/* render_fast_init checks the entire static queue in the pinned image.
+ * The header itself must still be read fresh for each new submission. */
+static inline int shadow_projection_read_header(uint32_t idx,uint32_t header[4]){
+  const size_t bytes=4u*sizeof(*header);
+  if(idx>=SA_QUEUE_CAP || idx>=SPIDER_MENUBG43_RECORD_CAP ||
+     SPIDER_MENUBG43_RECORD_STRIDE<bytes)return 0;
+  const uintptr_t record=(uintptr_t)SPIDER_MENUBG43_RECORD_BASE+
+                         (uintptr_t)idx*SPIDER_MENUBG43_RECORD_STRIDE;
+  if(!render_fast_queue_ready)return shadow_trace_read(record,header,bytes);
+  memcpy(header,(const void*)record,bytes);return 1;
+}
 static void shadow_projection_submit(uintptr_t quad,uint32_t first,uint32_t last){
   LONG flip=InterlockedCompareExchange(&flip_count,0,0);
   uint32_t vtable,header[4];
@@ -50,7 +61,7 @@ static void shadow_projection_submit(uintptr_t quad,uint32_t first,uint32_t last
   q->last_seq=++shadow_projection_sequence;
   if(!q->first_seq)q->first_seq=q->last_seq;
   for(uint32_t idx=first;idx<last;++idx){
-    if(!shadow_trace_read(0x73c7b8u+240u*idx,header,sizeof(header)) ||
+    if(!shadow_projection_read_header(idx,header) ||
        header[3]<3u || header[3]>8u)continue;
     shadow_projection_queue[idx]=(SAQueueEntry){(uint32_t)quad,header[1],header[3],q->last_seq,flip};
     ++q->submitted;

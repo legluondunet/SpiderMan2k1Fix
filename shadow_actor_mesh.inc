@@ -23,6 +23,18 @@ static unsigned shadow_mesh_count,shadow_mesh_overflow,shadow_mesh_installed,sha
 #include "shadow_actor_projection.inc"
 static int shadow_mesh_read(uintptr_t p,void *out,size_t bytes){return shadow_trace_read(p,out,bytes);}
 static unsigned shadow_mesh_finite(uint32_t bits) {return (bits&0x7f800000u)!=0x7f800000u;}
+/* Both authenticated split-body calls place their matrix in the caller's
+ * 0x4d4-byte frame. Before the four arguments ESP was s+14 (pushal, flags,
+ * return PC, arguments). The two LEAs use +0x204, or +0x208 after one push.
+ * Only that exact live stack slot can bypass the checked process read. */
+static inline int shadow_mesh_matrix(const uint32_t *s,uintptr_t matrix,uint32_t out[16]){
+  const size_t bytes=16u*sizeof(*out);
+  if((s[9]==0x475d83u || s[9]==0x475d9au) && matrix>=(uintptr_t)s &&
+     matrix-(uintptr_t)s==14u*sizeof(*s)+0x204u && matrix<=UINTPTR_MAX-bytes){
+    memcpy(out,(const void*)matrix,bytes);return 1;
+  }
+  return shadow_trace_read(matrix,out,bytes);
+}
 /* pushfl/pushal layout, followed by the unmodified call frame. EBP is
  * the live CBody, EBX the logical part (actual LOD mesh is argument 1). */
 static void __cdecl shadow_actor_mesh_observe(const uint32_t *s)
@@ -93,18 +105,22 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
   a->parts|=UINT64_C(1)<<part;
   if(!spider_shadow_addr(mesh,sizeof(head)) ||
      !shadow_trace_read(mesh,head,sizeof(head)) ||
-     !shadow_trace_read(matrix,m,sizeof(m))){++a->refused;return;}
+     !shadow_mesh_matrix(s,matrix,m)){++a->refused;return;}
   vertices=(unsigned)head[2]|((unsigned)head[3]<<8);
   faces=(unsigned)head[6]|((unsigned)head[7]<<8);
   if((head[0]&0x20u) || !vertices || vertices>SHADOW_MESH_MAX_VERTS || !faces){
     ++a->refused;return;
   }
+  /* Match the inventory's report cadence. Validation runs on every part. */
+  const unsigned report=debug_log_enabled && (shadow_projection_mode!=2u || flip%120==119);
   for(i=0;i<16u && shadow_mesh_finite(m[i]);++i){}
   if(i==16u){
-    float origin[3];memcpy(origin,m+12,12);
-    for(i=0;i<3u;++i){
-      if(!a->finite_matrix || origin[i]<a->origin_min[i])a->origin_min[i]=origin[i];
-      if(!a->finite_matrix || origin[i]>a->origin_max[i])a->origin_max[i]=origin[i];
+    if(report){
+      float origin[3];memcpy(origin,m+12,12);
+      for(i=0;i<3u;++i){
+        if(!a->finite_matrix || origin[i]<a->origin_min[i])a->origin_min[i]=origin[i];
+        if(!a->finite_matrix || origin[i]>a->origin_max[i])a->origin_max[i]=origin[i];
+      }
     }
     ++a->finite_matrix;
   }
@@ -123,7 +139,7 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
        !shadow_trace_read(stream,records,vertices*16u)){++a->refused;return;}
     /* Raw stream classification is diagnostic only. The actual decoder
      * still validates every flag and reference independently. */
-    if(debug_log_enabled)for(i=0;i<vertices;++i){
+    if(report)for(i=0;i<vertices;++i){
       uint32_t f=spider_shadow_u32(records+i*16u+12u);
       if(f&2u)++a->reference;
       else if(f&16u)++a->derived;
@@ -133,7 +149,7 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
     /* 478600/47861c/4786e7: packed signed XYZ, eight-byte stride. */
     if(!spider_shadow_addr(mesh+28u,vertices*8u) ||
        !shadow_trace_read(mesh+28u,records,vertices*8u)){++a->refused;return;}
-    a->plain+=vertices;
+    if(report)a->plain+=vertices;
   }
   ++a->valid_stream;a->vertices+=vertices;a->faces+=faces;
   shadow_projection_part((unsigned)(a-shadow_mesh_actors),path,face_stream,prepared_nv,m,records,vertices,faces);

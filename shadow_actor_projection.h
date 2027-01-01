@@ -154,8 +154,13 @@ static inline int sa_raster_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remain
   float u0=sa_min(a.u,sa_min(b.u,c.u)),u1=sa_max(a.u,sa_max(b.u,c.u));
   float v0=sa_min(a.v,sa_min(b.v,c.v)),v1=sa_max(a.v,sa_max(b.v,c.v));
   if(u1<0.f||v1<0.f||u0>1.f||v0>1.f)return 1;
-  x0=(int)floorf(sa_max(0.f,u0*n));y0=(int)floorf(sa_max(0.f,v0*n));
-  x1=(int)ceilf(sa_min(n,u1*n));y1=(int)ceilf(sa_min(n,v1*n));
+  /* All four limits are nonnegative here. Truncation gives floor,
+   * and the discarded fraction distinguishes a nonintegral upper edge.
+   * Keep the original bounds for the work budget even on filled rows. */
+  x0=(int)sa_max(0.f,u0*n);y0=(int)sa_max(0.f,v0*n);
+  float right=sa_min(n,u1*n),bottom=sa_min(n,v1*n);
+  x1=(int)right; y1=(int)bottom;
+  x1+=(x1<right); y1+=(y1<bottom);
   unsigned work=(unsigned)(x1-x0)*(unsigned)(y1-y0);
   if(work>*remaining)return -1;
   *remaining-=work;
@@ -163,6 +168,7 @@ static inline int sa_raster_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remain
    * For at most 32 texels the original center-sample predicate is cheaper. */
   if(work<=32u){
     for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x){
+      if(mask[y*SA_MASK_SIZE+x]==255)continue;
       SA2 p={(x+.5f)/n,(y+.5f)/n};
       if(sa_edge(a,b,p)>=-1e-8f && sa_edge(b,c,p)>=-1e-8f && sa_edge(c,a,p)>=-1e-8f)
         mask[y*SA_MASK_SIZE+x]=255;
@@ -185,6 +191,12 @@ static inline int sa_raster_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remain
   }
   for(int y=y0;y<y1;++y){
     float py=(y+.5f)/n;int lo=x0,hi=x1-1;
+    /* The mask is a union. Only skip a scanline when every candidate
+     * texel is already opaque, preserving both original edge tests. */
+    const uint8_t *row=mask+y*SA_MASK_SIZE;
+    int first=x0;
+    while(first<x1&&row[first]==255)++first;
+    if(first==x1)continue;
     double L=(double)lo,H=(double)hi;
     for(unsigned k=0;k<3;++k){
       if(!side[k]){
@@ -301,10 +313,13 @@ static inline int sa_project_internal(const SAGeometry *g,const int32_t corners[
     if(raster<0){o->budget=1;memset(mask,0,SA_MASK_SIZE*SA_MASK_SIZE);return 0;}
     if(raster)++o->triangles;else ++o->degenerate;
   }
-  for(unsigned i=0;i<SA_MASK_SIZE*SA_MASK_SIZE;++i)if(mask[i]){
-    ++o->covered;
-    if(i<SA_MASK_SIZE||i>=SA_MASK_SIZE*(SA_MASK_SIZE-1u)||i%SA_MASK_SIZE==0u||i%SA_MASK_SIZE==SA_MASK_SIZE-1u)++o->border;
-  }
+  /* The rasterizer writes 0/255 only. Sum the full mask without a
+   * per-texel branch, then count the perimeter, each corner once. */
+  unsigned total=0,border=0;
+  for(unsigned i=0;i<SA_MASK_SIZE*SA_MASK_SIZE;++i)total+=mask[i];
+  for(unsigned x=0;x<SA_MASK_SIZE;++x)border+=mask[x]+mask[x+SA_MASK_SIZE*(SA_MASK_SIZE-1)];
+  for(unsigned y=1;y<SA_MASK_SIZE-1;++y)border+=mask[y*SA_MASK_SIZE]+mask[y*SA_MASK_SIZE+SA_MASK_SIZE-1];
+  o->covered=total/255u; o->border=border/255u;
   return o->covered>0u;
 }
 static inline int sa_project(const SAGeometry *g,const int32_t corners[4][3],

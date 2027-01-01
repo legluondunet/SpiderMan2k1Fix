@@ -2,7 +2,7 @@
  * copy; each texture belongs to one exact quad and render epoch. No game
  * object, collision plane, model resource, or original texture is modified. */
 #if defined(__i386__)
-#include "shadow_actor_upload.h"
+#include "shadow_actor_atlas.h"
 enum { SA_VISUAL_CAP=8, SA_VISUAL_PICKUP_CAP=3, SA_VISUAL_FRAME_WORK=1600000 };
 typedef struct {
   IDirectDrawSurface7 *texture;
@@ -16,7 +16,9 @@ typedef struct {
   SAReceiverFit fit;
   SA3 vertices[SA_VERT_CAP];
   SATri triangles[SA_TRI_CAP];
-  uint8_t alpha[SA_MASK_SIZE*SA_MASK_SIZE];
+  uint8_t alpha[SA_MASK_SIZE*SA_MASK_SIZE]; /* last individual upload */
+  uint8_t staged[SA_MASK_SIZE*SA_MASK_SIZE]; /* final CPU mask for atlas mode */
+  unsigned staged_valid,staged_safe,individual_ready;
 } SAVisualSlot;
 static SAVisualSlot shadow_visual_slots[SA_VISUAL_CAP];
 static IDirectDrawSurface7 *shadow_visual_source;
@@ -27,6 +29,13 @@ static unsigned shadow_visual_refused,shadow_visual_failed,shadow_visual_unused,
 static unsigned shadow_visual_cache_hits,shadow_visual_upload_hits,shadow_visual_uploads;
 static unsigned shadow_visual_partial_uploads,shadow_visual_full_uploads,shadow_visual_partial_refused;
 static unsigned shadow_visual_force_full;
+_Static_assert((int)SA_VISUAL_CAP==(int)SA_ATLAS_TILES,"one tile per visual slot");
+static unsigned shadow_atlas_mode,shadow_atlas_failed,shadow_atlas_resident;
+static unsigned shadow_atlas_uploads,shadow_atlas_grouped,shadow_atlas_draws,shadow_atlas_singles,shadow_atlas_bad_uv;
+static LONG shadow_atlas_flip=-1;
+static uint32_t shadow_atlas_rgb;
+static IDirectDrawSurface7 *shadow_atlas_surface;
+static void shadow_atlas_drop(void);
 /* Read once at installation; cache identity remains valid throughout
  * the runtime. Density never changes geometry or upload scheduling. */
 static int shadow_visual_actor_peak=SA_ACTOR_ALPHA,shadow_visual_pickup_peak=SA_PICKUP_ALPHA;
@@ -81,6 +90,12 @@ static void shadow_visual_finish_frame(LONG next_flip){
     snprintf(line,sizeof(line),"SHADOW-TEXTURE-UPLOAD: flip=%ld mode=%s partial=%u full=%u refused=%u texels=%llu",
       (long)(next_flip-1),shadow_visual_force_full?"full":"dirty",shadow_visual_partial_uploads,
       shadow_visual_full_uploads,shadow_visual_partial_refused,(unsigned long long)shadow_visual_uploaded_texels);log_line(line);
+    if(shadow_atlas_mode){
+      snprintf(line,sizeof(line),"SHADOW-ATLAS: flip=%ld uploads=%u grouped=%u atlas-draws=%u individual-draws=%u uv-refused=%u disabled=%u",
+        (long)(next_flip-1),shadow_atlas_uploads,shadow_atlas_grouped,shadow_atlas_draws,
+        shadow_atlas_singles,shadow_atlas_bad_uv,shadow_atlas_failed);
+      log_line(line);
+    }
     snprintf(line,sizeof(line),"SHADOW-WALL-RECEIVER: flip=%ld mode=%s steep-player=%u native=%u expanded=%u max-quad-upward-extra-fixed=%llu; extent of receiver copies only, not wall polygon bounds",
       (long)(next_flip-1),shadow_visual_wall_native?"native":shadow_visual_wall_clip?"top-guard":"expanded",shadow_visual_wall_seen,
       shadow_visual_wall_fallback,shadow_visual_wall_expanded,(unsigned long long)shadow_visual_wall_top_max);log_line(line);
@@ -94,6 +109,7 @@ static void shadow_visual_finish_frame(LONG next_flip){
 }
 static void shadow_visual_reset_pool(IDirectDrawSurface7 *source){
   if(source==shadow_visual_source)return;
+  shadow_atlas_drop();shadow_atlas_flip=-1;
   for(unsigned i=0;i<SA_VISUAL_CAP;++i){
     if(shadow_visual_slots[i].texture)IDirectDrawSurface7_Release(shadow_visual_slots[i].texture);
     memset(&shadow_visual_slots[i],0,sizeof(shadow_visual_slots[i]));
@@ -102,10 +118,46 @@ static void shadow_visual_reset_pool(IDirectDrawSurface7 *source){
   shadow_visual_source=source;
   if(source)IDirectDrawSurface7_AddRef(source);
 }
+static int shadow_visual_create_texture(IDirectDrawSurface7 *source,DWORD width,DWORD height,
+    IDirectDrawSurface7 **out){
+    IDirectDraw7 *dd=NULL;
+    IUnknown *owner=NULL;
+    DDSURFACEDESC2 desc;
+    HRESULT hr;
+    *out=NULL;
+    if(FAILED(IDirectDrawSurface7_GetDDInterface(source,(void**)&owner)) || !owner){
+      if(owner)owner->lpVtbl->Release(owner);
+      return 0;
+    }
+    hr=owner->lpVtbl->QueryInterface(owner,&IID_IDirectDraw7,(void**)&dd);
+    owner->lpVtbl->Release(owner);
+    if(FAILED(hr)||!dd){if(dd)IDirectDraw7_Release(dd);return 0;}
+    memset(&desc,0,sizeof(desc));desc.dwSize=sizeof(desc);
+    desc.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT|DDSD_PIXELFORMAT;
+    desc.dwWidth=width;desc.dwHeight=height;desc.ddsCaps.dwCaps=DDSCAPS_TEXTURE;
+    desc.ddpfPixelFormat.dwSize=sizeof(desc.ddpfPixelFormat);
+    desc.ddpfPixelFormat.dwFlags=DDPF_RGB|DDPF_ALPHAPIXELS;
+    desc.ddpfPixelFormat.dwRGBBitCount=32;
+    desc.ddpfPixelFormat.dwRBitMask=0x00ff0000u;
+    desc.ddpfPixelFormat.dwGBitMask=0x0000ff00u;
+    desc.ddpfPixelFormat.dwBBitMask=0x000000ffu;
+    desc.ddpfPixelFormat.dwRGBAlphaBitMask=0xff000000u;
+    hr=IDirectDraw7_CreateSurface(dd,&desc,out,NULL);
+    IDirectDraw7_Release(dd);
+    if(FAILED(hr)||!*out){
+      if(*out)IDirectDrawSurface7_Release((*out));
+      *out=NULL;return 0;
+    }
+    return 1;
+}
+static int shadow_visual_lock_valid(const DDSURFACEDESC2 *desc,unsigned width){
+  return desc->lpSurface && desc->lPitch>=(LONG)(width*4u) && desc->lPitch<=65536 &&
+        desc->ddpfPixelFormat.dwRGBBitCount==32u && desc->ddpfPixelFormat.dwRGBAlphaBitMask==0xff000000u &&
+        desc->ddpfPixelFormat.dwRBitMask==0x00ff0000u && desc->ddpfPixelFormat.dwGBitMask==0x0000ff00u &&
+        desc->ddpfPixelFormat.dwBBitMask==0xffu;
+}
 static int shadow_visual_upload(SAVisualSlot *slot,IDirectDrawSurface7 *source,const uint8_t *alpha){
   DDSURFACEDESC2 desc;
-  IDirectDraw7 *dd=NULL;
-  IUnknown *owner=NULL;
   HRESULT hr;int ok;
   SAUploadRect dirty;
   unsigned plan;
@@ -117,31 +169,7 @@ static int shadow_visual_upload(SAVisualSlot *slot,IDirectDrawSurface7 *source,c
   if(plan==SA_UPLOAD_NONE){
     ++shadow_visual_upload_hits;return 1;
   }
-  if(!slot->texture){
-    if(FAILED(IDirectDrawSurface7_GetDDInterface(source,(void**)&owner)) || !owner){
-      if(owner)owner->lpVtbl->Release(owner);
-      return 0;
-    }
-    hr=owner->lpVtbl->QueryInterface(owner,&IID_IDirectDraw7,(void**)&dd);
-    owner->lpVtbl->Release(owner);
-    if(FAILED(hr)||!dd){if(dd)IDirectDraw7_Release(dd);return 0;}
-    memset(&desc,0,sizeof(desc));desc.dwSize=sizeof(desc);
-    desc.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT|DDSD_PIXELFORMAT;
-    desc.dwWidth=desc.dwHeight=SA_MASK_SIZE;desc.ddsCaps.dwCaps=DDSCAPS_TEXTURE;
-    desc.ddpfPixelFormat.dwSize=sizeof(desc.ddpfPixelFormat);
-    desc.ddpfPixelFormat.dwFlags=DDPF_RGB|DDPF_ALPHAPIXELS;
-    desc.ddpfPixelFormat.dwRGBBitCount=32;
-    desc.ddpfPixelFormat.dwRBitMask=0x00ff0000u;
-    desc.ddpfPixelFormat.dwGBitMask=0x0000ff00u;
-    desc.ddpfPixelFormat.dwBBitMask=0x000000ffu;
-    desc.ddpfPixelFormat.dwRGBAlphaBitMask=0xff000000u;
-    hr=IDirectDraw7_CreateSurface(dd,&desc,&slot->texture,NULL);
-    IDirectDraw7_Release(dd);
-    if(FAILED(hr)||!slot->texture){
-      if(slot->texture)IDirectDrawSurface7_Release(slot->texture);
-      slot->texture=NULL;return 0;
-    }
-  }
+  if(!slot->texture && !shadow_visual_create_texture(source,SA_MASK_SIZE,SA_MASK_SIZE,&slot->texture))return 0;
   /* Partial locks are optional. A driver's refusal (or invalid lock
    * descriptor) only disables this optimization; retry the full mask.
    * Never reuse cached texels after a failed upload or on a new surface. */
@@ -152,10 +180,7 @@ static int shadow_visual_upload(SAVisualSlot *slot,IDirectDrawSurface7 *source,c
     memset(&desc,0,sizeof(desc));desc.dwSize=sizeof(desc);
     hr=IDirectDrawSurface7_Lock(slot->texture,region,&desc,DDLOCK_WAIT|DDLOCK_WRITEONLY,NULL);
     if(SUCCEEDED(hr)){
-      ok=desc.lpSurface && desc.lPitch>=(LONG)((dirty.x1-dirty.x0)*4u) && desc.lPitch<=65536 &&
-        desc.ddpfPixelFormat.dwRGBBitCount==32u && desc.ddpfPixelFormat.dwRGBAlphaBitMask==0xff000000u &&
-        desc.ddpfPixelFormat.dwRBitMask==0x00ff0000u && desc.ddpfPixelFormat.dwGBitMask==0x0000ff00u &&
-        desc.ddpfPixelFormat.dwBBitMask==0xffu;
+      ok=shadow_visual_lock_valid(&desc,dirty.x1-dirty.x0);
       if(ok)sa_upload_write(desc.lpSurface,(size_t)desc.lPitch,alpha,shadow_hd_rgb8,dirty);
       /* Unlock the exact same rectangle. An unlock failure invalidates
        * this texture; do not retry an uncertain outstanding lock. */
@@ -174,6 +199,7 @@ static int shadow_visual_upload(SAVisualSlot *slot,IDirectDrawSurface7 *source,c
     plan=SA_UPLOAD_FULL;dirty=(SAUploadRect){0,0,SA_MASK_SIZE,SA_MASK_SIZE};
   }
 }
+#include "shadow_actor_batch.inc"
 /* Resolve from the live captured actor, not a texture/size heuristic. The
  * exact owner fields were authenticated by the inventory and queue tests.
  * Reject aliases, incomplete parts and alternate materials. */
@@ -220,11 +246,13 @@ static SAVisualSlot *shadow_visual_slot(uintptr_t quad,LONG flip){
 }
 static int shadow_visual_same(const SAVisualSlot *s,uintptr_t quad,uintptr_t owner,
     const SAGeometry *g,const int32_t corners[4][3],unsigned pickup){
-  return s->cached_pickup==pickup && s->cache_valid && s->alpha_valid && s->alpha_rgb==shadow_hd_rgb8 && s->texture && s->cached_quad==quad && s->cached_owner==owner &&
+  return s->cached_pickup==pickup && s->cache_valid &&
+    (shadow_atlas_mode?s->staged_valid:(s->alpha_valid && s->alpha_rgb==shadow_hd_rgb8 && s->texture)) &&
+    s->cached_quad==quad && s->cached_owner==owner &&
     s->nv==g->nv && s->nt==g->nt && !memcmp(s->corners,corners,sizeof(s->corners)) &&
     !memcmp(s->vertices,g->vertices,g->nv*sizeof(g->vertices[0])) &&
     !memcmp(s->triangles,g->triangles,g->nt*sizeof(g->triangles[0])) &&
-    IDirectDrawSurface7_IsLost(s->texture)==DD_OK;
+    (shadow_atlas_mode || IDirectDrawSurface7_IsLost(s->texture)==DD_OK);
 }
 static void shadow_visual_remember(SAVisualSlot *s,uintptr_t quad,uintptr_t owner,
     const SAGeometry *g,const int32_t corners[4][3],const SAReceiverFit *fit,unsigned pickup){
@@ -312,9 +340,13 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
     }
     shadow_visual_feather_crop+=cropped;shadow_visual_feather_full+=!cropped;
     shadow_visual_time(1,t,flip);
-    t=shadow_visual_clock(flip);
-    ok=shadow_visual_upload(slot,source,shadow_projection_alpha);
-    shadow_visual_time(2,t,flip);
+    if(shadow_atlas_mode){
+      shadow_atlas_stage(slot,shadow_projection_alpha);
+    }else{
+      t=shadow_visual_clock(flip);
+      ok=shadow_visual_upload(slot,source,shadow_projection_alpha);
+      shadow_visual_time(2,t,flip);
+    }
     if(!ok){
       slot->cache_valid=0;++shadow_visual_failed;shadow_visual_disabled=1;
       log_line("SHADOW-VISUAL: mask upload failed; no further expanded quads");return original;
@@ -327,7 +359,7 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
     ++shadow_visual_wall_expanded;
     if(extra>0 && (uint64_t)extra>shadow_visual_wall_top_max)shadow_visual_wall_top_max=(uint64_t)extra;
   }
-  slot->quad=original;slot->flip=flip;slot->draws=0;
+  slot->quad=original;slot->flip=flip;slot->draws=0;slot->individual_ready=0;
   ++shadow_visual_used;shadow_visual_pickups+=pickup;++shadow_visual_prepared;
   memcpy(shadow_visual_quad_copy,quad,sizeof(quad));
   for(unsigned i=0;i<4u;++i)memcpy((BYTE*)shadow_visual_quad_copy+offsets[i],fit.corners[i],12);
@@ -351,6 +383,8 @@ static int shadow_visual_install(void){
   log_line(density_line);
   n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_UPLOAD",upload,sizeof(upload));
   shadow_visual_force_full=n==4u && !memcmp(upload,"full",4);
+  shadow_atlas_mode=n==5u && !memcmp(upload,"atlas",5);
+  if(shadow_atlas_mode)log_line("SHADOW-ATLAS: S1 enabled, 4x2 tiles, 128px, minimum 3 changed tiles");
   n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_WALL_NATIVE",upload,sizeof(upload));
   shadow_visual_wall_native=n==1u && upload[0]=='1';
   n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_WALL_CLIP",upload,sizeof(upload));
@@ -387,16 +421,31 @@ static int shadow_visual_draw(LONG flip,uint32_t idx,uint32_t material,uint32_t 
   if(e->flip!=flip || e->material!=material || e->count!=record_count)return 0;
   for(unsigned i=0;i<SA_VISUAL_CAP;++i)if(shadow_visual_slots[i].quad==e->quad &&
     shadow_visual_slots[i].flip==flip){slot=&shadow_visual_slots[i];break;}
-  if(!slot || !slot->texture)return 0;
+  if(!slot || (shadow_atlas_mode?!slot->staged_valid:!slot->texture))return 0;
   e->flip=-1; /* this queue record cannot authorize a second substitution */
   if(FAILED(IDirect3DDevice7_GetRenderState(device,D3DRENDERSTATE_ALPHABLENDENABLE,&blend)) || !blend ||
      FAILED(IDirect3DDevice7_GetRenderState(device,D3DRENDERSTATE_ALPHATESTENABLE,&atest)) || atest ||
      FAILED(IDirect3DDevice7_GetTextureStageState(device,0,D3DTSS_MAGFILTER,&mag)) || mag!=D3DTFG_LINEAR ||
-     FAILED(IDirect3DDevice7_GetTextureStageState(device,0,D3DTSS_MINFILTER,&min)) || min!=D3DTFN_LINEAR ||
-     FAILED(IDirect3DDevice7_SetTexture(device,0,slot->texture))){
-    ++shadow_visual_failed;shadow_visual_disabled=1;
-    log_line("SHADOW-VISUAL: texture/state refusal, disabling future expanded quads");return 0;
+     FAILED(IDirect3DDevice7_GetTextureStageState(device,0,D3DTSS_MINFILTER,&min)) || min!=D3DTFN_LINEAR)
+    goto refused;
+  uint32_t private_fan[8u*SA_ATLAS_STRIDE/4u];
+  unsigned shared=0;
+  if(shadow_atlas_mode){
+    unsigned tile=(unsigned)(slot-shadow_visual_slots);
+    shadow_atlas_flush(flip,source);
+    if((shadow_atlas_resident&(1u<<tile)) && fvf==0x144UL){
+      if(sa_atlas_vertices(private_fan,vertices,count,tile)){
+        if(SUCCEEDED(IDirect3DDevice7_SetTexture(device,0,shadow_atlas_surface))){
+          vertices=private_fan;shared=1;++shadow_atlas_draws;
+        }else shadow_atlas_stop();
+      }else ++shadow_atlas_bad_uv;
+    }
+    if(!shared){
+      if(!shadow_atlas_single(slot,source,flip))goto refused;
+      ++shadow_atlas_singles;
+    }
   }
+  if(!shared && FAILED(IDirect3DDevice7_SetTexture(device,0,slot->texture)))goto refused;
   *result=original_draw_primitive(device,type,fvf,vertices,count,flags);
   ++slot->draws;++shadow_visual_draws;
   if(FAILED(*result)){++shadow_visual_failed;shadow_visual_disabled=1;}
@@ -405,5 +454,8 @@ static int shadow_visual_draw(LONG flip,uint32_t idx,uint32_t material,uint32_t 
     log_line("SHADOW-VISUAL: original texture restoration failed; replacement disabled");
   }
   return 1;
+refused:
+  ++shadow_visual_failed;shadow_visual_disabled=1;
+  log_line("SHADOW-VISUAL: texture/state refusal, disabling future expanded quads");return 0;
 }
 #endif

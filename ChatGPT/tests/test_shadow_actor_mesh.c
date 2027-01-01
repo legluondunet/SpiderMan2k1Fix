@@ -9,21 +9,61 @@ static int debug_log_enabled=1;
 static unsigned shadow_actor_inventory_count,shadow_blackcat_native_verified;
 static unsigned char memory[0x10000];
 static unsigned material_read_calls;
+enum { SPIDER_MENUBG43_RECORD_STRIDE=240, SPIDER_MENUBG43_RECORD_CAP=0x3c00 };
+static unsigned char queue[SPIDER_MENUBG43_RECORD_CAP][SPIDER_MENUBG43_RECORD_STRIDE];
+#define SPIDER_MENUBG43_RECORD_BASE ((uintptr_t)queue)
+static int render_fast_queue_ready;
+static unsigned checked_reads;
 static DWORD GetCurrentThreadId(void){return 1;}
 static LONG InterlockedCompareExchange(volatile LONG *p,LONG x,LONG c){(void)x;(void)c;return *p;}
 static DWORD GetEnvironmentVariableA(const char *n,char *s,size_t z){(void)n;(void)s;(void)z;return 0;}
 static void log_line(const char *s){(void)s;}
 static int shadow_trace_read(uintptr_t p,void *out,size_t bytes){
+  ++checked_reads;
+  if(p>=SPIDER_MENUBG43_RECORD_BASE && p-SPIDER_MENUBG43_RECORD_BASE<sizeof(queue) &&
+     bytes<=sizeof(queue)-(p-SPIDER_MENUBG43_RECORD_BASE)){
+    memcpy(out,(const void*)p,bytes);return 1;
+  }
   if(p<0x10000u || p-0x10000u>sizeof(memory) || bytes>sizeof(memory)-(p-0x10000u))return 0;
   if(p>=0x13000u && p<0x13014u)++material_read_calls;
   memcpy(out,memory+p-0x10000u,bytes);return 1;
 }
 #include "../../shadow_actor_mesh.inc"
 static void put(uint32_t p,uint32_t x){memcpy(memory+p-0x10000u,&x,4);}
+static void check_mesh_reads(void){
+  uint32_t frame[14+0x4d4/4]={0},m[16],header[4]={1,2,3,4},h[4];
+  uint32_t *slot=frame+14+0x204/4;
+  for(unsigned i=0;i<16;++i)slot[i]=i+1;
+  checked_reads=0;
+  frame[9]=0x475d83;
+  assert(shadow_mesh_matrix(frame,(uintptr_t)slot,m) && !memcmp(m,slot,sizeof(m)));
+  frame[9]=0x475d9a;slot[13]=99;
+  assert(shadow_mesh_matrix(frame,(uintptr_t)slot,m) && m[13]==99 && checked_reads==0);
+  assert(!shadow_mesh_matrix(frame,(uintptr_t)(slot+1),m) && checked_reads==1);
+  frame[9]=0x474729;
+  assert(!shadow_mesh_matrix(frame,(uintptr_t)slot,m) && checked_reads==2);
+  put(0x14000,123);
+  assert(shadow_mesh_matrix(frame,0x14000,m) && m[0]==123 && checked_reads==3);
+  put(0x14000,0);
+
+  memcpy(queue[0],header,sizeof(header));
+  assert(shadow_projection_read_header(0,h) && !memcmp(h,header,sizeof(h)) && checked_reads==4);
+  render_fast_queue_ready=1;
+  header[1]=0xabcdef;
+  memcpy(queue[0],header,sizeof(header));
+  assert(shadow_projection_read_header(0,h) && !memcmp(h,header,sizeof(h)));
+  header[3]=8;
+  memcpy(queue[SA_QUEUE_CAP-1],header,sizeof(header));
+  assert(shadow_projection_read_header(SA_QUEUE_CAP-1,h) && h[3]==8);
+  assert(!shadow_projection_read_header(SA_QUEUE_CAP,h));
+  assert(!shadow_projection_read_header(UINT32_MAX,h) && checked_reads==4);
+  render_fast_queue_ready=0;
+}
 int main(void){
   uint32_t s[14]={0};
   SpiderShadowInventory r={0};
   const uint32_t owner=0x11000,mesh=0x12000,material=0x13000,matrix=0x14000,stream=0x15000;
+  check_mesh_reads();
   shadow_mesh_arm();assert(!shadow_mesh_installed);
   shadow_mesh_installed=1;shadow_mesh_thread=1;
   s[2]=owner;s[4]=0;s[9]=0x475d83;s[10]=mesh;s[11]=material;s[12]=matrix;
@@ -101,5 +141,17 @@ int main(void){
   assert(shadow_mesh_count==1 && shadow_mesh_actors[0].valid_stream==1);
   assert(shadow_mesh_actors[0].plain==0 && shadow_projection_mesh[0].parts==1);
   assert(shadow_projection_mesh[0].nv==3 && shadow_projection_mesh[0].nt==1);
+  /* Only diagnostic work may be skipped on non-reporting visual frames. */
+  debug_log_enabled=1;flip_count=238;shadow_actor_mesh_observe(s);
+  assert(shadow_mesh_actors[0].plain==0 && shadow_mesh_actors[0].origin_min[0]==0.f);
+  assert(shadow_mesh_actors[0].finite_matrix==1 && shadow_projection_mesh[0].nt==1);
+  SA3 before[3];memcpy(before,shadow_projection_mesh[0].vertices,sizeof(before));
+  flip_count=239;shadow_actor_mesh_observe(s);
+  assert(shadow_mesh_actors[0].plain==3 && shadow_mesh_actors[0].origin_min[0]==1.f);
+  assert(shadow_projection_mesh[0].nt==1 && !memcmp(before,shadow_projection_mesh[0].vertices,sizeof(before)));
+  flip_count=240;put(matrix,0x7f800000);shadow_actor_mesh_observe(s);
+  assert(!shadow_mesh_actors[0].finite_matrix && shadow_projection_mesh[0].failed);
+  flip_count=241;put(matrix,0x3f800000);put(stream+12,16);shadow_actor_mesh_observe(s);
+  assert(shadow_projection_mesh[0].failed && shadow_projection_mesh[0].flags_refused);
   puts("shadow actor mesh dispatch: OK");
 }
