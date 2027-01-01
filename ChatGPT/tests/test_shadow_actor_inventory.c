@@ -32,6 +32,22 @@ int main(void){
   put(heads[0],0,player);put(heads[1],0,pickup);put(heads[2],0,enemy);
   put(player,0,0x53c464);put(player+0xac0,0,a);
   put(player+0xac0,4,b);
+  /* Shadow-only classification must use the current main receiver.
+   * Never adopt another material, alias, stale address or wrong class. */
+  int32_t origin[3]={0};
+  put(player,8,7);put(player,12,(uint32_t)-95);put(player,16,11);
+  assert(spider_shadow_player_origin(read_mem,a,origin));
+  assert(origin[0]==7 && origin[1]==-95 && origin[2]==11);
+  assert(!spider_shadow_player_origin(read_mem,b,origin));
+  put(player+0xac0,0,c);
+  assert(!spider_shadow_player_origin(read_mem,a,origin));
+  put(player+0xac0,0,a);put(player+0xac0,4,a);
+  assert(!spider_shadow_player_origin(read_mem,a,origin));
+  put(player+0xac0,4,b);put(player,0,0x53c6b8);
+  assert(!spider_shadow_player_origin(read_mem,a,origin));
+  put(player,0,0x53c464);put(heads[0],0,0x140000);
+  assert(!spider_shadow_player_origin(read_mem,a,origin));
+  put(heads[0],0,player);
   put(enemy,0,0x53c6b8);block(enemy)[0x46]=8;put(enemy,0xcc,c);
   put(pickup,0,0x53bc5c);block(pickup)[0x46]=8;put(pickup,0xcc,d);
   put(0x56eb2c,0,a);

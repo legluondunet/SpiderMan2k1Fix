@@ -609,3 +609,39 @@ full overrides keep their previous behavior.
 Repeat the plugged-in rooftop route with the same resolution, density,
 logging and camera. Check the first fight, wall-to-roof transition and
 the final crowded passage. Include a level change to exercise stream reuse.
+
+## S5 — restrict dynamic shadows to floors and walls
+
+The S4 bank test sampled the same main player quad 95 units above the
+player at flip 8999 and about 95.5 units below at flip 9119. An overhead
+plane is a plausible source of the reported black line. The log does
+not identify individual pixels.
+
+Use the S4 settings. The surface filter is enabled with silhouettes.
+Set SPIDERMAN2K1FIX_SHADOW_SURFACES=0 before launch for an S4 comparison.
+Keep wall clipping, density, atlas mode, R5 and logging unchanged.
+
+* Recheck the live Shadow2 owner and the four native corners before every
+  fit, cache lookup or slot reservation. The sign of the perpendicular
+  displacement along world Y distinguishes a floor from an overhead
+  surface regardless of winding. Keep steep receivers within 30 degrees
+  of vertical as walls. Player wall contact measured around 92–96 world
+  units in the test logs. Allow 128 units and reject more distant player
+  walls. Keep floor projections during high jumps.
+* Skip overhead, detached and malformed planes in the existing quad
+  loop. With no submission arguments on the stack, advance the original
+  link once and resume at the verified list test at 0x40a372. This
+  avoids both the silhouette and the native oval for the same receiver.
+  When no player mesh is present, only a verified live main player
+  receiver can use this filter. Unknown owners, ambiguous matches and
+  other materials retain the native path. No level IDs or animation
+  state changes are involved.
+* SHADOW-S5 counts requests before projection. Allowed counts can
+  include later native fallbacks. SHADOW-S5-PLAYER reports up to 256
+  changes in player receiver identity or classification per session.
+  These checks use the game's plane approximation. The extent of the
+  actual wall or floor polygon remains unknown.
+
+Watch the descent into the bank, the ceiling crawl, landing, a wall
+climb and the transition to the roof. Check for the black line, the
+return of the floor shadow, and unchanged pickup and character shadows.

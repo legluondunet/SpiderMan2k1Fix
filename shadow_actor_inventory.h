@@ -39,6 +39,19 @@ static inline int spider_shadow_resolve_receivers(SpiderShadowInventoryRead read
   if(body[0x46]&8u)out[0]=spider_shadow_u32(body+0xcc);
   return 1;
 }
+/* A native player shadow can enter the view before the player mesh.
+ * Only the live main receiver can supply an origin in that case.
+ * This lookup never authorizes rendering a pose from a previous frame. */
+static inline int spider_shadow_player_origin(SpiderShadowInventoryRead read,
+    uint32_t quad,int32_t position[3]){
+  uint32_t player,receivers[2];
+  unsigned char body[0x14];
+  if(!spider_shadow_addr(quad,0x84u) || !read(0x6a9038u,&player,4) ||
+     !spider_shadow_addr(player,0xac8u) || !read(player,body,sizeof(body)) ||
+     spider_shadow_u32(body)!=0x53c464u || !read(player+0xac0u,receivers,sizeof(receivers)) ||
+     receivers[0]!=quad || receivers[1]==quad)return 0;
+  memcpy(position,body+8,3u*sizeof(*position));return 1;
+}
 static inline unsigned spider_shadow_parts(SpiderShadowInventoryRead read, unsigned resource){
   uint16_t n=0;
   if(resource>255u || !read(0x6b2440u+68u*resource+0x38u,&n,2) || n>256u)return 0;

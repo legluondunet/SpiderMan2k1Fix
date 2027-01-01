@@ -167,6 +167,44 @@ static void check_receiver_steep(void){
   assert(sa_receiver_top(wall)==-409600 && sa_receiver_top(reverse)==-409600);
   assert(sa_receiver_top(floor)==0);
 }
+static void check_receiver_surfaces(void){
+  /* Same player receiver during the descent and just after landing.
+   * Relative coordinates in world units, including native rounding. */
+  const int32_t origin[3]={0};
+  const int32_t ceiling[4][3]={{17,-95,-16},{-68,-95,-23},{14,-95,17},{-71,-95,9}};
+  const int32_t floor[4][3]={{-57,95,-38},{49,96,-37},{-58,95,25},{48,96,26}};
+  int32_t c[4][3];
+  for(unsigned landing=0;landing<2;++landing)for(unsigned reverse=0;reverse<2;++reverse){
+    for(unsigned i=0;i<4;++i)for(unsigned j=0;j<3;++j)
+      c[i][j]=(landing?floor:ceiling)[i^reverse][j]*4096;
+    SASurface s=sa_receiver_surface(c,origin,1);
+    assert(s.kind==(landing?SA_SURFACE_FLOOR:SA_SURFACE_CEILING));
+    assert(s.distance>94.f && s.distance<97.f && sa_surface_visible(s.kind)==(int)landing);
+    assert(sa_receiver_surface(c,origin,0).kind==s.kind);
+  }
+  /* Keep a distant floor through a high jump. A reversed sloping plane
+   * is still a floor when the origin is above the plane at its X/Z. */
+  const int32_t jump[3]={0,-1368*4096,0};
+  assert(sa_receiver_surface(c,jump,1).kind==SA_SURFACE_FLOOR);
+  const int32_t slope[4][3]={{0,-409600,0},{409600,-409600,0},{0,0,409600},{409600,0,409600}};
+  const int32_t upper[3]={0,-409600,204800};
+  assert(sa_receiver_surface(slope,upper,1).kind==SA_SURFACE_FLOOR);
+  assert(sa_receiver_surface(slope,origin,1).kind==SA_SURFACE_CEILING);
+  /* A wall's center may be higher than the root. */
+  const int32_t wall[4][3]={{0,-610000,0},{0,-610000,409600},{0,0,0},{0,0,409600}};
+  const int32_t climbing[3]={93*4096,0,0},away[3]={190*4096,0,0};
+  assert(sa_receiver_surface(wall,climbing,1).kind==SA_SURFACE_WALL);
+  assert(sa_receiver_surface(wall,away,1).kind==SA_SURFACE_DETACHED);
+  assert(!sa_surface_visible(SA_SURFACE_DETACHED) && sa_surface_visible(SA_SURFACE_WALL));
+  memset(c,0,sizeof(c));
+  assert(sa_receiver_surface(c,origin,0).kind==SA_SURFACE_INVALID);
+  memcpy(c,wall,sizeof(c));c[3][0]=200000;
+  assert(sa_receiver_surface(c,origin,1).kind==SA_SURFACE_INVALID);
+  assert(!sa_surface_visible(SA_SURFACE_INVALID));
+  const int32_t wide[4][3]={{INT32_MIN,1,INT32_MIN},{INT32_MAX,1,INT32_MIN},
+                            {INT32_MIN,1,INT32_MAX},{INT32_MAX,1,INT32_MAX}};
+  assert(sa_receiver_surface(wide,origin,1).kind==SA_SURFACE_FLOOR);
+}
 static void check_wall_top_clip(void){
   static uint8_t alpha[SA_MASK_SIZE*SA_MASK_SIZE];
   SAReceiverFit fit={0};
@@ -200,6 +238,7 @@ static void check_wall_top_clip(void){
   memset(alpha,80,sizeof(alpha));assert(!sa_clip_wall_top(alpha,&fit,0));
 }
 int main(void){
+  check_receiver_surfaces();
   check_receiver_steep();check_wall_top_clip();check_feather();check_density();check_cropped_feather();check_raster();check_pickup();
   static SAGeometry g;
   uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],alpha[SA_MASK_SIZE*SA_MASK_SIZE];

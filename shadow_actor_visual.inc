@@ -58,6 +58,25 @@ static unsigned shadow_visual_wall_native,shadow_visual_wall_seen,shadow_visual_
 static uint64_t shadow_visual_wall_top_max;
 static unsigned shadow_visual_wall_clip,shadow_visual_wall_clipped_masks;
 static uint64_t shadow_visual_wall_clipped_texels;
+static unsigned shadow_surface_filter,shadow_surface_counts[SA_SURFACE_COUNT];
+static unsigned shadow_surface_player_hidden,shadow_surface_events;
+static unsigned shadow_surface_last=SA_SURFACE_COUNT;
+static uintptr_t shadow_surface_last_quad;
+static void shadow_surface_report(LONG flip,uintptr_t quad,unsigned player,SASurface s){
+  if(!debug_log_enabled)return;
+  ++shadow_surface_counts[s.kind];
+  if(!player)return;
+  if(!sa_surface_visible(s.kind))++shadow_surface_player_hidden;
+  if(shadow_surface_last==s.kind && shadow_surface_last_quad==quad)return;
+  shadow_surface_last=s.kind;shadow_surface_last_quad=quad;
+  if(shadow_surface_events<256u){
+    static const char *names[SA_SURFACE_COUNT]={"invalid","floor","wall","ceiling","detached"};
+    char msg[180];++shadow_surface_events;
+    snprintf(msg,sizeof(msg),"SHADOW-S5-PLAYER: flip=%ld surface=%s normal-y=%.4f distance=%.2f hidden=%u",
+      (long)flip,names[s.kind],(double)s.normal_y,(double)s.distance,(unsigned)!sa_surface_visible(s.kind));
+    log_line(msg);
+  }
+}
 
 static uint64_t shadow_visual_uploaded_texels;
 static unsigned shadow_visual_pickup_oblique,shadow_visual_pickup_ortho,shadow_visual_pickup_fallback;
@@ -135,6 +154,13 @@ static void shadow_visual_finish_frame(LONG next_flip){
       shadow_visual_limits[SA_LIMIT_POOL],shadow_visual_limits[SA_LIMIT_AFTER],
       shadow_visual_limited_casters[0],shadow_visual_limited_casters[1],shadow_visual_limited_casters[2],
       shadow_visual_mask_budget);log_line(line);
+    if(shadow_surface_filter){
+      snprintf(line,sizeof(line),"SHADOW-S5: flip=%ld allowed(floor/wall)=%u/%u hidden(ceiling/detached/invalid)=%u/%u/%u player-hidden=%u",
+        (long)(next_flip-1),shadow_surface_counts[SA_SURFACE_FLOOR],shadow_surface_counts[SA_SURFACE_WALL],
+        shadow_surface_counts[SA_SURFACE_CEILING],shadow_surface_counts[SA_SURFACE_DETACHED],
+        shadow_surface_counts[SA_SURFACE_INVALID],shadow_surface_player_hidden);
+      log_line(line);
+    }
     snprintf(line,sizeof(line),"SHADOW-WALL-RECEIVER: flip=%ld mode=%s steep-player=%u native=%u expanded=%u max-quad-upward-extra-fixed=%llu; extent of receiver copies only, not wall polygon bounds",
       (long)(next_flip-1),shadow_visual_wall_native?"native":shadow_visual_wall_clip?"top-guard":"expanded",shadow_visual_wall_seen,
       shadow_visual_wall_fallback,shadow_visual_wall_expanded,(unsigned long long)shadow_visual_wall_top_max);log_line(line);
@@ -242,15 +268,21 @@ static int shadow_visual_upload(SAVisualSlot *slot,IDirectDrawSurface7 *source,c
 /* Resolve from the live captured actor, not a texture/size heuristic. The
  * exact owner fields were authenticated by the inventory and queue tests.
  * Reject aliases, incomplete parts and alternate materials. */
-static unsigned shadow_visual_owner(uintptr_t quad){
-  unsigned match=SHADOW_MESH_ACTORS;
-  for(unsigned i=0;i<shadow_mesh_count;++i){
+static unsigned shadow_visual_owner(uintptr_t quad,LONG flip,int32_t position[3],uint32_t *cls){
+  unsigned match=SHADOW_MESH_ACTORS,player_seen=0;
+  unsigned count=shadow_mesh_flip==flip?shadow_mesh_count:0;
+  for(unsigned i=0;i<count;++i){
     const ShadowMeshActor *a=&shadow_mesh_actors[i];
+    player_seen|=a->vtable==0x53c464u;
     if(a->receivers[0]!=quad && a->receivers[1]!=quad)continue;
     if(match!=SHADOW_MESH_ACTORS){++shadow_visual_reason[4];return SHADOW_MESH_ACTORS;}
     match=i;
   }
-  if(match==SHADOW_MESH_ACTORS){++shadow_visual_reason[0];return match;}
+  if(match==SHADOW_MESH_ACTORS){
+    if(shadow_surface_filter && !player_seen &&
+       spider_shadow_player_origin(shadow_mesh_read,(uint32_t)quad,position))*cls=0x53c464u;
+    ++shadow_visual_reason[0];return match;
+  }
   const ShadowMeshActor *a=&shadow_mesh_actors[match];
   unsigned char body[0xd0];
   uint32_t live[2]={0};
@@ -262,6 +294,9 @@ static unsigned shadow_visual_owner(uintptr_t quad){
     ++shadow_visual_reason[1];return SHADOW_MESH_ACTORS;
   }
   if(live[0]!=quad && live[1]!=quad){++shadow_visual_reason[1];return SHADOW_MESH_ACTORS;}
+  /* Ownership is verified even when a missing part later forces the
+   * native texture fallback. The filter also applies to that fallback. */
+  memcpy(position,body+8,3u*sizeof(*position));*cls=a->vtable;
   unsigned n=a->expected;
   if(!n || n>64u || a->excluded || a->refused || a->duplicate ||
      a->valid_stream!=n || a->finite_matrix!=n ||
@@ -317,7 +352,7 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
    * iteration begins here, before any of the four corner transforms. */
   shadow_visual_original_quad=0;shadow_visual_quad_flip=-1;
   if(shadow_projection_mode!=2u || shadow_visual_disabled || !shadow_hd_enabled ||
-     GetCurrentThreadId()!=shadow_mesh_thread || shadow_mesh_flip!=flip ||
+     GetCurrentThreadId()!=shadow_mesh_thread || (shadow_mesh_flip!=flip && !shadow_surface_filter) ||
      !SpiderFOV_GameplayReady() || *(const volatile DWORD *)(uintptr_t)0x006151F8u ||
      *(const volatile DWORD *)(uintptr_t)0x00682950u ||
      !spider_shadow_addr((uint32_t)original,sizeof(quad)) ||
@@ -329,18 +364,32 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
    * revalidate the live table for an exact matching caster. */
   if(shadow_hd_registry_flip!=flip)shadow_hd_registry_surface(flip);
   if(!shadow_hd_registry.descriptor || quad[0x60u/4u]!=shadow_hd_registry.descriptor)return original;
-  index=shadow_visual_owner(original);
-  if(index==SHADOW_MESH_ACTORS){++shadow_visual_refused;return original;}
+  int32_t position[3]={0};
+  uint32_t cls=0;
+  index=shadow_visual_owner(original,flip,position,&cls);
+  if(index==SHADOW_MESH_ACTORS){
+    ++shadow_visual_refused;
+    if(!shadow_surface_filter || !cls)return original;
+  }
   named=shadow_hd_registry_surface(flip);
   if(!named || quad[0x60u/4u]!=shadow_hd_registry.descriptor)return original;
-  unsigned pickup=shadow_mesh_actors[index].vtable==0x53bc5cu;
+  unsigned pickup=cls==0x53bc5cu,player=cls==0x53c464u;
+  for(unsigned i=0;i<4u;++i)memcpy(corners[i],(const BYTE*)quad+offsets[i],12);
+  unsigned steep=0;
+  if(shadow_surface_filter){
+    SASurface surface=sa_receiver_surface(corners,position,player);
+    shadow_surface_report(flip,original,player,surface);
+    /* A null result advances the native list without emitting this
+     * verified shadow. No slot, texture, prior mask or HD oval is used. */
+    if(!sa_surface_visible(surface.kind))return 0;
+    steep=player && surface.kind==SA_SURFACE_WALL;
+  }else if(player && (debug_log_enabled || shadow_visual_wall_native || shadow_visual_wall_clip))
+    steep=sa_receiver_steep(corners);
+  if(index==SHADOW_MESH_ACTORS)return original;
   /* At most three pickups. Characters still compete in submission order. */
   if(pickup && shadow_visual_pickups>=SA_VISUAL_PICKUP_CAP){++shadow_visual_pickup_budget;return original;}
   if(shadow_visual_used>=SA_VISUAL_CAP){shadow_visual_limit(index,SA_LIMIT_SLOTS);return original;}
   if(shadow_visual_work>=SA_VISUAL_FRAME_WORK){shadow_visual_limit(index,SA_LIMIT_BEFORE);return original;}
-  for(unsigned i=0;i<4u;++i)memcpy(corners[i],(const BYTE*)quad+offsets[i],12);
-  unsigned steep=(debug_log_enabled || shadow_visual_wall_native || shadow_visual_wall_clip) &&
-    shadow_mesh_actors[index].vtable==0x53c464u && sa_receiver_steep(corners);
   if(steep){
     ++shadow_visual_wall_seen;
     if(shadow_visual_wall_native){
@@ -414,10 +463,15 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
   return (uintptr_t)shadow_visual_quad_copy;
 }
 static void __attribute__((naked,noinline,used)) shadow_visual_quad_entry(void){
+  /* On omission restore the original ESI, follow its next link once
+   * and resume at the verified TEST ESI. No submit arguments were
+   * pushed, so the native ADD ESP,0x60 must be skipped as well. */
   __asm__ volatile("pushfl\n\tpushal\n\tpushl %esi\n\tcall shadow_visual_prepare\n\taddl $4,%esp\n\t"
+    "testl %eax,%eax\n\tjz 1f\n\t"
     "movl %eax,4(%esp)\n\tpopal\n\tpopfl\n\t"
     "movl 0x10(%esi),%eax\n\tmovl 0x18(%esi),%edx\n\tmovl 0x14(%esi),%ecx\n\t"
-    "pushl $0x4098b7\n\tret");
+    "pushl $0x4098b7\n\tret\n\t"
+    "1: popal\n\tpopfl\n\tmovl 0x8(%esi),%esi\n\tpushl $0x40a372\n\tret");
 }
 static int shadow_visual_install(void){
   char upload[8],density_line[128];
@@ -446,7 +500,10 @@ static int shadow_visual_install(void){
   if(shadow_visual_wall_clip && !shadow_visual_wall_native)
     log_line("SHADOW-WALL-CLIP: experimental native receiver top guard; silhouettes remain dynamic; actual polygon bounds not established");
   if(shadow_visual_wall_native)
-    log_line("SHADOW-WALL-RECEIVER: targeted diagnostic native steep player receivers; floor/ceiling and other casters unchanged");
+    log_line("SHADOW-WALL-RECEIVER: use native shadows on eligible steep player receivers");
+  n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_SURFACES",upload,sizeof(upload));
+  shadow_surface_filter=!(n==1u && upload[0]=='0');
+  log_line(shadow_surface_filter?"SHADOW-S5: floor and wall filter enabled":"SHADOW-S5: filter off (S4 comparison)");
 
   static const BYTE entry[]={0x8b,0x46,0x10,0x8b,0x56,0x18,0x8b,0x4e,0x14};
   static const BYTE next[]={0x8b,0x76,0x08,0x83,0xc4,0x60,0x85,0xf6,0x0f,0x85,0x2c,0xf5,0xff,0xff};
