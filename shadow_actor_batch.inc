@@ -88,9 +88,14 @@ static void shadow_atlas_flush(LONG flip,IDirectDrawSurface7 *source){
        (!s->alpha_valid || s->alpha_rgb!=shadow_hd_rgb8 ||
         memcmp(s->alpha,s->staged,sizeof(s->alpha))))++dirty;
   }
-  /* Reuse unchanged resident tiles. One or two outstanding changes are
-   * cheaper to handle with the existing dedicated dirty rectangles. */
-  if(dirty<3u)return;
+  /* Count only safe masks that actually need a write on either path.
+   * S6 trades a second texture lock for a larger contiguous upload.
+   * The same count is collected for the individual comparison path. */
+  if(dirty==2u){
+    ++shadow_s6_pair_opportunities;
+    shadow_s6_pair_flip=flip;
+    if(!shadow_s6_pairs)return;
+  }else if(dirty<2u)return;
   uint64_t t=shadow_visual_clock(flip);
   int ok=shadow_atlas_write_all(source,live,flip);
   shadow_visual_time(2,t,flip);
@@ -98,6 +103,7 @@ static void shadow_atlas_flush(LONG flip,IDirectDrawSurface7 *source){
   shadow_atlas_resident=live;
   shadow_atlas_rgb=shadow_hd_rgb8;
   ++shadow_atlas_uploads;
+  if(dirty==2u)++shadow_s6_pair_uploads;
   shadow_atlas_grouped+=dirty;
 }
 static int shadow_atlas_single(SAVisualSlot *s,IDirectDrawSurface7 *source,LONG flip){

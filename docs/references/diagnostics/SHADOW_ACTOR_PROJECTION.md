@@ -645,3 +645,29 @@ Keep wall clipping, density, atlas mode, R5 and logging unchanged.
 Watch the descent into the bank, the ceiling crawl, landing, a wall
 climb and the transition to the roof. Check for the black line, the
 return of the floor shadow, and unchanged pickup and character shadows.
+
+## S6 — reduce capture and transfer costs
+
+With silhouettes enabled and the default upload mode or `atlas`, leave
+`SPIDERMAN2K1FIX_SHADOW_S6` unset or set it to `1` for both changes.
+Use `0` for the previous capture and transfer paths, `headers` for
+capture alone or `pairs` for transfers alone. Restart between runs.
+The S5 surface rules, density and animation timing stay the same.
+
+* Each prepared draw can copy its five material fields locally when
+  the verified renderer has just read that header. The saved register,
+  argument and call site must agree and the header must fit on the
+  same page. Other headers and the streams they reference still use
+  checked reads. No material data is cached across draws.
+* Two safe masks needing updates can now share one atlas lock. A single
+  update, unsafe edges and failed locks retain the existing fallback.
+  The original threshold of three remains available with `0` or `headers`.
+
+Compare the same rooftop and crowded bank route at the same power
+settings. Use differences between cumulative SHADOW-S6 counters.
+The header counts distinguish split draws, whole draws and checked reads.
+The pair counts report opportunities and successful grouped writes.
+Divide the change in sampled-pair-us by the change in frames when nonzero.
+This measures all timed transfers on sampled pair frames, including
+individual fallbacks. Compare with SHADOW-S2 capture time and frame
+timings before attributing an FPS change to either path.

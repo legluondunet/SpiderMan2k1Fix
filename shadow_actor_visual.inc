@@ -42,6 +42,10 @@ _Static_assert((int)SA_VISUAL_CAP==(int)SA_ATLAS_TILES,"one tile per visual slot
 static unsigned shadow_atlas_s3,shadow_atlas_written,shadow_atlas_partial,shadow_atlas_retry;
 static uint64_t shadow_atlas_texels,shadow_atlas_ticks[3];
 static unsigned shadow_atlas_samples;
+static unsigned shadow_s6_pairs,shadow_s6_pair_opportunities,shadow_s6_pair_uploads;
+static LONG shadow_s6_pair_flip=-1,shadow_s6_sample_flip=-1;
+static uint64_t shadow_s6_pair_ticks;
+static unsigned shadow_s6_pair_samples,shadow_s6_pair_calls;
 static unsigned shadow_atlas_skips;
 static unsigned shadow_atlas_mode,shadow_atlas_failed,shadow_atlas_resident;
 static unsigned shadow_atlas_uploads,shadow_atlas_grouped,shadow_atlas_draws,shadow_atlas_singles,shadow_atlas_bad_uv;
@@ -94,6 +98,14 @@ static uint64_t shadow_visual_clock(LONG flip){
 static void shadow_visual_time(unsigned stage,uint64_t start,LONG flip){
   if(start){uint64_t end=shadow_visual_clock(flip);if(end>=start){
     shadow_visual_stage_ticks[stage]+=end-start;++shadow_visual_stage_n[stage];
+    /* Reuse the S2 timestamps. Count all transfers in the same sampled
+     * pair frame, including late arrivals and individual fallbacks. */
+    if(stage==2u && shadow_s6_pair_flip==flip){
+      shadow_s6_pair_ticks+=end-start;++shadow_s6_pair_calls;
+      if(shadow_s6_sample_flip!=flip){
+        shadow_s6_sample_flip=flip;++shadow_s6_pair_samples;
+      }
+    }
   }}
 }
 static unsigned shadow_visual_us(unsigned stage){
@@ -159,6 +171,14 @@ static void shadow_visual_finish_frame(LONG next_flip){
         (long)(next_flip-1),shadow_surface_counts[SA_SURFACE_FLOOR],shadow_surface_counts[SA_SURFACE_WALL],
         shadow_surface_counts[SA_SURFACE_CEILING],shadow_surface_counts[SA_SURFACE_DETACHED],
         shadow_surface_counts[SA_SURFACE_INVALID],shadow_surface_player_hidden);
+      log_line(line);
+    }
+    if(shadow_s4){
+      snprintf(line,sizeof(line),"SHADOW-S6: flip=%ld headers(split/direct/checked)=%u/%u/%u pairs(eligible/grouped)=%u/%u sampled-pair-us=%llu calls=%u frames=%u",
+        (long)(next_flip-1),shadow_s6_header_reads[0],shadow_s6_header_reads[1],shadow_s6_header_reads[2],
+        shadow_s6_pair_opportunities,shadow_s6_pair_uploads,
+        shadow_visual_total_us(shadow_s6_pair_ticks,shadow_visual_qpc_frequency),
+        shadow_s6_pair_calls,shadow_s6_pair_samples);
       log_line(line);
     }
     snprintf(line,sizeof(line),"SHADOW-WALL-RECEIVER: flip=%ld mode=%s steep-player=%u native=%u expanded=%u max-quad-upward-extra-fixed=%llu; extent of receiver copies only, not wall polygon bounds",
@@ -490,7 +510,17 @@ static int shadow_visual_install(void){
   shadow_atlas_s3=shadow_s4 || (n==2u && !memcmp(upload,"s3",2));
   shadow_atlas_mode=shadow_atlas_s3 || (n==2u && !memcmp(upload,"s2",2));
   if(shadow_s4)log_line("SHADOW-S4: topology cache and projection optimization enabled");
-  if(shadow_atlas_mode)log_line(shadow_atlas_s3?
+  if(shadow_s4){
+    n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_S6",upload,sizeof(upload));
+    unsigned both=!n || (n==1u && upload[0]=='1');
+    shadow_s6_pairs=both || (n==5u && !memcmp(upload,"pairs",5));
+    if(both || (n==7u && !memcmp(upload,"headers",7)))shadow_s6_verify_headers();
+    snprintf(density_line,sizeof(density_line),"SHADOW-S6: live headers split=%u direct=%u pair batching=%u",
+      shadow_s6_verified&1u,(shadow_s6_verified>>1)&1u,shadow_s6_pairs);
+    log_line(density_line);
+  }
+  if(shadow_atlas_mode)log_line(shadow_s6_pairs?
+    "SHADOW-ATLAS: S6 enabled, bounded tile updates, 4x2 tiles, 128px, minimum 2 changed tiles":shadow_atlas_s3?
     "SHADOW-ATLAS: S3 enabled, bounded tile updates, 4x2 tiles, 128px, minimum 3 changed tiles":
     "SHADOW-ATLAS: S2 enabled, 4x2 tiles, 128px, minimum 3 changed tiles");
   n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_WALL_NATIVE",upload,sizeof(upload));

@@ -137,11 +137,36 @@ static void check_mesh_reads(void){
   assert(!shadow_projection_read_header(UINT32_MAX,h) && checked_reads==1);
   render_fast_queue_ready=0;
 }
+static void check_material_guards(void){
+  uint32_t f[14]={0};
+  for(unsigned direct=0;direct<2u;direct++){
+    unsigned reg=direct?6u:1u;
+    f[9]=direct?0x474729u:0x475d83u;
+    f[11]=f[reg]=0x11fecu; /* last five DWORDs fit exactly */
+    shadow_s6_verified=direct?1u:2u;
+    assert(!shadow_mesh_local_header(f,f[11]));
+    shadow_s6_verified=direct?2u:1u;
+    assert(shadow_mesh_local_header(f,f[11]));
+    f[reg]+=4u;
+    assert(!shadow_mesh_local_header(f,f[11]));
+    assert(!shadow_mesh_local_header(f,f[reg]));
+    f[11]=f[reg]; /* the flags fit, but the fifth DWORD crosses a page */
+    assert(!shadow_mesh_local_header(f,f[11]));
+    f[11]=f[reg]=0x11002u;
+    assert(!shadow_mesh_local_header(f,f[11]));
+    f[11]=f[reg]=0xfffffff0u;
+    assert(!shadow_mesh_local_header(f,f[11]));
+    f[11]=f[reg]=0x11000u;
+    f[9]=direct?0x47473cu:0x475d9au; /* packed renderer */
+    assert(!shadow_mesh_local_header(f,f[11]));
+  }
+  shadow_s6_verified=0;
+}
 int main(void){
   uint32_t s[14]={0};
   SpiderShadowInventory r={0};
   const uint32_t owner=0x11000,mesh=0x12000,material=0x13000,matrix=0x14000,stream=0x15000;
-  check_mesh_reads();
+  check_mesh_reads();check_material_guards();
   shadow_mesh_arm();assert(!shadow_mesh_installed);
   shadow_mesh_installed=1;shadow_mesh_thread=1;
   s[2]=owner;s[4]=0;s[9]=0x475d83;s[10]=mesh;s[11]=material;s[12]=matrix;
@@ -219,11 +244,29 @@ int main(void){
   assert(shadow_mesh_count==1 && shadow_mesh_actors[0].valid_stream==1);
   assert(shadow_mesh_actors[0].plain==0 && shadow_projection_mesh[0].parts==1);
   assert(shadow_projection_mesh[0].nv==3 && shadow_projection_mesh[0].nt==1);
+  SA3 before[3];memcpy(before,shadow_projection_mesh[0].vertices,sizeof(before));
+  /* The retail register frame is 32-bit. Exercise the real inline copy
+   * too when the host test image fits, e.g. gcc -no-pie on Linux. */
+  static _Alignas(4096) uint32_t live[5];
+  if((uintptr_t)live<=UINT32_MAX){
+    memcpy(live,memory+(material-0x10000u),sizeof(live));
+    shadow_s6_verified=2;
+    s[11]=s[6]=(uint32_t)(uintptr_t)live;
+    flip_count=230;shadow_actor_mesh_observe(s);
+    assert(shadow_s6_header_reads[1]==1 && shadow_projection_mesh[0].nt==1);
+    assert(!memcmp(before,shadow_projection_mesh[0].vertices,sizeof(before)));
+    live[3]=0x10; /* a changed flag at the same address still rejects the part */
+    flip_count=231;shadow_actor_mesh_observe(s);
+    assert(shadow_s6_header_reads[1]==2 && shadow_mesh_actors[0].refused==1);
+    s[11]=material;s[6]=0;material_read_calls=0;
+    flip_count=232;shadow_actor_mesh_observe(s);
+    assert(material_read_calls==1 && shadow_projection_mesh[0].nt==1);
+    shadow_s6_verified=0;
+  }
   /* Only diagnostic work may be skipped on non-reporting visual frames. */
   debug_log_enabled=1;flip_count=238;shadow_actor_mesh_observe(s);
   assert(shadow_mesh_actors[0].plain==0 && shadow_mesh_actors[0].origin_min[0]==0.f);
   assert(shadow_mesh_actors[0].finite_matrix==1 && shadow_projection_mesh[0].nt==1);
-  SA3 before[3];memcpy(before,shadow_projection_mesh[0].vertices,sizeof(before));
   flip_count=239;shadow_actor_mesh_observe(s);
   assert(shadow_mesh_actors[0].plain==3 && shadow_mesh_actors[0].origin_min[0]==1.f);
   assert(shadow_projection_mesh[0].nt==1 && !memcmp(before,shadow_projection_mesh[0].vertices,sizeof(before)));

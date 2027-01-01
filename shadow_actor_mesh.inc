@@ -20,6 +20,7 @@ static void shadow_mesh_skip(uint32_t owner){
   if(shadow_mesh_skip_count<SHADOW_MESH_SKIP_CAP)shadow_mesh_skipped[shadow_mesh_skip_count++]=owner;
 }
 static unsigned shadow_mesh_count,shadow_mesh_overflow,shadow_mesh_installed,shadow_mesh_direct_installed;
+static unsigned shadow_s6_verified,shadow_s6_header_reads[3];
 #include "shadow_actor_projection.inc"
 static int shadow_mesh_read(uintptr_t p,void *out,size_t bytes){return shadow_trace_read(p,out,bytes);}
 static unsigned shadow_mesh_finite(uint32_t bits) {return (bits&0x7f800000u)!=0x7f800000u;}
@@ -37,6 +38,17 @@ static inline int shadow_mesh_matrix(const uint32_t *s,uintptr_t matrix,uint32_t
     memcpy(out,(const void*)matrix,bytes);return 1;
   }
   return shadow_trace_read(matrix,out,bytes);
+}
+/* The prepared renderer just read material+12 on this thread. At its
+ * exact dispatch site the saved ESI (split) or ECX (whole) still holds
+ * the pointer pushed as argument two. Only copy the five live DWORDs
+ * if all of them share that same readable 4 KiB page. This permission
+ * never extends to the addresses stored in the material. */
+static inline int shadow_mesh_local_header(const uint32_t *s,uint32_t material){
+  if(!spider_shadow_addr(material,20u) || (material&4095u)>4096u-20u ||
+     s[11]!=material)return 0;
+  return ((shadow_s6_verified&1u) && s[9]==0x475d83u && s[1]==material) ||
+         ((shadow_s6_verified&2u) && s[9]==0x474729u && s[6]==material);
 }
 /* pushfl/pushal layout, followed by the unmodified call frame. EBP is
  * the live CBody, EBX the logical part (actual LOD mesh is argument 1). */
@@ -136,8 +148,14 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
     size_t material_size=shadow_projection_mode?sizeof(header):16u;
     /* The decoder already reads these five adjacent fields. Fetch
      * them together instead of four separate ReadProcessMemory calls. */
-    if(!spider_shadow_addr(material,material_size) ||
-       !shadow_trace_read(material,header,material_size)){++a->refused;return;}
+    if(shadow_projection_mode==2u && shadow_s6_verified && shadow_mesh_local_header(s,material)){
+      memcpy(header,(const void*)(uintptr_t)material,sizeof(header));
+      ++shadow_s6_header_reads[direct];
+    }else{
+      if(!spider_shadow_addr(material,material_size) ||
+         !shadow_trace_read(material,header,material_size)){++a->refused;return;}
+      ++shadow_s6_header_reads[2];
+    }
     flags=header[3];stream=header[0];
     if(shadow_projection_mode){face_stream=header[1];prepared_nv=header[4];}
     if((flags&0x110u) || !shadow_projection_read_prepared(stream,vertices,face_stream,
@@ -197,6 +215,18 @@ static void __attribute__((naked,noinline,used)) shadow_mesh_path0(void){
 }
 static void __attribute__((naked,noinline,used)) shadow_mesh_path1(void){
   __asm__ volatile("pushfl\n\tpushal\n\tpushl %esp\n\tcall shadow_actor_mesh_observe\n\taddl $4,%esp\n\tpopal\n\tpopfl\n\tpushl $0x478180\n\tret");
+}
+/* Check the load and branch immediately preceding each dispatch window
+ * already authenticated by the mesh installers. Do not patch these loads.
+ * A mismatch disables only this header shortcut on that path. */
+static void shadow_s6_verify_headers(void){
+  static const BYTE split[]={0x8b,0x46,0x0c,0xf6,0xc4,0x01,0x75,0x34,0xf6,0xc4,0x40,0x75,0x17};
+  static const BYTE whole[]={0x8b,0x41,0x0c,0xf6,0xc4,0x01,0x75,0x2c,0xf6,0xc4,0x40,0x75,0x13};
+  shadow_s6_verified=0;
+  if(shadow_mesh_installed && shadow_trace_signature(0x475d61u,split,sizeof(split)))
+    shadow_s6_verified|=1u;
+  if(shadow_mesh_direct_installed && shadow_trace_signature(0x47470bu,whole,sizeof(whole)))
+    shadow_s6_verified|=2u;
 }
 static int shadow_mesh_install(void){
   static const BYTE context[]={0x8b,0x4c,0x24,0x28,0x8d,0x84,0x24,0x04,0x02,0x00,0x00,0x6a,0x00,0x50,0x56,0x51,0xe8,0x7d,0x0f,0x00,0x00,0xeb,0x15,0x8b,0x44,0x24,0x28,0x56,0x8d,0x94,0x24,0x08,0x02,0x00,0x00,0x6a,0x00,0x52,0x50,0xe8,0xe6,0x23,0x00,0x00,0x83,0xc4,0x10};

@@ -14,6 +14,8 @@ typedef struct {
 } SAVisualSlot;
 static SAVisualSlot shadow_visual_slots[SA_VISUAL_CAP];
 static unsigned shadow_atlas_s3,shadow_atlas_written,shadow_atlas_partial,shadow_atlas_retry;
+static unsigned shadow_s6_pairs,shadow_s6_pair_opportunities,shadow_s6_pair_uploads;
+static LONG shadow_s6_pair_flip=-1;
 static uint64_t shadow_atlas_texels,shadow_atlas_ticks[3];
 static unsigned shadow_atlas_samples;
 static unsigned shadow_atlas_resident,shadow_atlas_uploads,shadow_atlas_grouped,shadow_atlas_failed;
@@ -124,6 +126,74 @@ static void test_regions(void){
   assert(locks==prev+1 && partial && shadow_atlas_failed && !shadow_atlas_resident && !shadow_atlas_written);
   assert(shadow_atlas_samples==shadow_atlas_uploads);
 }
+static void check_pixels(unsigned live){
+  assert(shadow_atlas_written==live && shadow_atlas_resident==live);
+  for(unsigned i=0;i<SA_VISUAL_CAP;i++){
+    const uint8_t *src=shadow_visual_slots[i].staged;
+    for(unsigned y=0;y<SA_MASK_SIZE;y++)for(unsigned x=0;x<SA_MASK_SIZE;x++){
+      unsigned a=(live&(1u<<i))?src[y*SA_MASK_SIZE+x]:0;
+      assert(pixels[(i/SA_ATLAS_COLS)*SA_MASK_SIZE+y][(i%SA_ATLAS_COLS)*SA_MASK_SIZE+x]
+             ==(shadow_hd_rgb8|(a<<24)));
+    }
+  }
+}
+static void test_pairs(void){
+  LONG f=300;
+  unsigned before=locks,op=shadow_s6_pair_opportunities,up=shadow_s6_pair_uploads;
+  shadow_atlas_drop();shadow_atlas_failed=shadow_atlas_retry=fail=0;
+  shadow_atlas_s3=1;shadow_s6_pairs=0;
+  memset(shadow_visual_slots,0,sizeof(shadow_visual_slots));
+  /* The comparison mode observes a pair but still requires three changes. */
+  stage(0,f,10);stage(1,f,11);shadow_atlas_flush(f,NULL);
+  assert(shadow_s6_pair_flip==f && shadow_s6_pair_opportunities==op+1);
+  assert(locks==before && shadow_s6_pair_uploads==up);
+  ++f;
+  stage(0,f,10);stage(1,f,11);stage(2,f,12);shadow_atlas_flush(f++,NULL);
+  assert(locks==before+1 && shadow_s6_pair_opportunities==op+1 && shadow_s6_pair_uploads==up);
+  shadow_s6_pairs=1;
+  for(unsigned a=0;a<SA_VISUAL_CAP;a++)for(unsigned b=a+1;b<SA_VISUAL_CAP;b++){
+    unsigned pair=(1u<<a)|(1u<<b);
+    shadow_atlas_drop();
+    for(unsigned j=0;j<2;j++,f++){
+      unsigned u=unlocks;
+      before=locks;op=shadow_s6_pair_opportunities;up=shadow_s6_pair_uploads;
+      stage(a,f,20+j);stage(b,f,40+j);
+      shadow_atlas_flush(f,NULL);shadow_atlas_flush(f,NULL);
+      assert(locks==before+1 && unlocks==u+1 && !locked);
+      assert(shadow_s6_pair_flip==f && shadow_s6_pair_opportunities==op+1);
+      assert(shadow_s6_pair_uploads==up+1);
+      check_pixels(pair);
+    }
+  }
+  /* A single change invalidates only its tile. Even two nonresident
+   * tiles need just one transfer if one individual texture is current. */
+  stage(6,f,39);stage(7,f,40);shadow_atlas_flush(f++,NULL);
+  check_pixels((1u<<6)|(1u<<7));
+  before=locks;op=shadow_s6_pair_opportunities;up=shadow_s6_pair_uploads;
+  stage(6,f,50);stage(7,f,40);shadow_atlas_flush(f,NULL);
+  assert(shadow_atlas_resident==(1u<<7));
+  assert(shadow_atlas_single(shadow_visual_slots+6,NULL,f));
+  ++f;
+  stage(6,f,50);stage(7,f,51);shadow_atlas_flush(f++,NULL);
+  assert(!shadow_atlas_resident && locks==before && shadow_s6_pair_opportunities==op);
+  /* Neither an unsafe tile nor a stale tile can force a pair upload. */
+  uint8_t edge[SA_MASK_SIZE*SA_MASK_SIZE]={1};
+  stage(1,f,12);stage(2,f,13);shadow_atlas_stage(shadow_visual_slots+2,edge);
+  shadow_atlas_flush(f++,NULL);
+  assert(locks==before && shadow_s6_pair_opportunities==op);
+  stage(1,f,14);stage(2,f,15);shadow_atlas_flush(f++,NULL);
+  assert(locks==before+1 && shadow_s6_pair_uploads==up+1);
+  check_pixels(6u); /* previous nonresident tiles must also be erased */
+  /* A failed full lock must leave both individual paths usable. */
+  storage.lost=1;fail=2;
+  stage(1,f,16);stage(2,f,17);shadow_atlas_flush(f,NULL);
+  assert(shadow_atlas_failed && !shadow_atlas_resident && shadow_s6_pair_flip==f);
+  assert(shadow_s6_pair_opportunities==op+2 && shadow_s6_pair_uploads==up+1);
+  for(unsigned i=1;i<=2;++i){
+    assert(shadow_atlas_single(shadow_visual_slots+i,NULL,f));
+    assert(shadow_visual_slots[i].alpha[133]==15+i);
+  }
+}
 int main(void){
   memset(pixels,255,sizeof(pixels));
   for(unsigned i=0;i<7;++i)stage(i,100,10+i);
@@ -166,5 +236,6 @@ int main(void){
     assert(shadow_visual_slots[0].alpha[133]==100);
   }
   test_regions();
-  puts("shadow batch: one lock, reuse, late change, regions, loss, RGB and driver refusals OK");
+  test_pairs();
+  puts("shadow batch: one lock, reuse, late change, regions, pairs, loss, RGB and driver refusals OK");
 }
