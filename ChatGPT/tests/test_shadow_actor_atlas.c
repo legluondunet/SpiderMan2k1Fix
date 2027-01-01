@@ -117,10 +117,68 @@ static void check_atlas(void){
   write_tile(5,masks[5],0x332211);
 }
 
+static void check_regions(void){
+  /* Enumerate every previous atlas, every subset still resident after
+   * staging, and every next set of live casters. Derive bounds from the
+   * row and column bitsets independently of the production tile walk. */
+  for(unsigned written=0;written<256;++written){
+    for(unsigned resident=written;;resident=(resident-1u)&written){
+      for(unsigned live=0;live<256;++live){
+        unsigned changed=(written^live)|(written&live&~resident);
+        if(!written || !changed)changed=255u;
+        unsigned cols=(changed|(changed>>4))&15u;
+        SAUploadRect r=sa_atlas_region(written,resident,live);
+        assert(r.x0==N*((cols&1)?0u:(cols&2)?1u:(cols&4)?2u:3u));
+        assert(r.x1==N*((cols&8)?4u:(cols&4)?3u:(cols&2)?2u:1u));
+        assert(r.y0==((changed&15)?0u:N));
+        assert(r.y1==((changed&240)?2u*N:N));
+      }
+      if(!resident)break;
+    }
+  }
+}
+
+static void check_update(unsigned written,unsigned resident,unsigned live,uint32_t rgb){
+  static const uint8_t empty[N*N]={0};
+  const uint8_t *tiles[8];
+  SAUploadRect r=sa_atlas_region(written,resident,live);
+  memset(atlas,0x5c,sizeof(atlas));
+  memset(expected,0x5c,sizeof(expected));
+  for(unsigned t=0;t<8;++t){
+    unsigned bit=1u<<t;
+    if(written)sa_atlas_write(atlas+1,PITCH,(written&bit)?masks[t]:empty,rgb,t);
+    tiles[t]=!(live&bit)?empty:(resident&bit)?masks[t]:masks[(t+3)%8];
+    sa_atlas_write(expected+1,PITCH,tiles[t],rgb,t);
+  }
+  /* A write-only lock can return garbage, including for unchanged tiles
+   * between two updates. Its pointer already includes both offsets. */
+  uint8_t *locked=atlas+1+r.y0*PITCH+r.x0*4;
+  for(unsigned y=0;y<r.y1-r.y0;++y)
+    memset(locked+y*PITCH,0xa5,(r.x1-r.x0)*4);
+  sa_atlas_write_region(locked,PITCH,tiles,rgb,r);
+  assert(!memcmp(atlas,expected,sizeof(atlas)));
+}
+
+static void check_region_pixels(void){
+  /* Exercise all-zero runs, mixed four-pixel groups and full alpha. */
+  for(unsigned t=0;t<8;++t)for(unsigned y=1;y<N-1;++y)for(unsigned x=1;x<N-1;++x)
+    masks[t][y*N+x]=((x/4+y+t)%3)?(uint8_t)(x*17+y*13+t*47):0;
+  for(unsigned changed=1;changed<256;++changed){
+    unsigned same=255u^changed;
+    check_update(255,same,255,0x123456);        /* replacement */
+    check_update(255,same,same,0x102030);       /* stale, no longer resident */
+    check_update(same,same,255,0);              /* newly occupied */
+    check_update(0,0,changed,0xfedcba);         /* first lock or recreation */
+  }
+  check_update(0x73,0x21,0xad,0x091122);        /* mixed change and clearing */
+}
+
 int main(void){
   check_edges();
   check_vertices();
   check_atlas();
-  puts("shadow atlas: FVF, invalid inputs, tile isolation, clearing and bilinear seams OK");
+  check_regions();
+  check_region_pixels();
+  puts("shadow atlas: FVF, invalid inputs, tile isolation, clearing, bilinear seams and S3 regions OK");
   return 0;
 }

@@ -30,6 +30,10 @@ static unsigned shadow_visual_cache_hits,shadow_visual_upload_hits,shadow_visual
 static unsigned shadow_visual_partial_uploads,shadow_visual_full_uploads,shadow_visual_partial_refused;
 static unsigned shadow_visual_force_full;
 _Static_assert((int)SA_VISUAL_CAP==(int)SA_ATLAS_TILES,"one tile per visual slot");
+static unsigned shadow_atlas_s3,shadow_atlas_written,shadow_atlas_partial,shadow_atlas_retry;
+static uint64_t shadow_atlas_texels,shadow_atlas_ticks[3];
+static unsigned shadow_atlas_samples;
+static unsigned shadow_atlas_skips;
 static unsigned shadow_atlas_mode,shadow_atlas_failed,shadow_atlas_resident;
 static unsigned shadow_atlas_uploads,shadow_atlas_grouped,shadow_atlas_draws,shadow_atlas_singles,shadow_atlas_bad_uv;
 static LONG shadow_atlas_flip=-1;
@@ -105,6 +109,14 @@ static void shadow_visual_finish_frame(LONG next_flip){
       snprintf(line,sizeof(line),"SHADOW-ATLAS: flip=%ld uploads=%u grouped=%u atlas-draws=%u individual-draws=%u uv-refused=%u disabled=%u",
         (long)(next_flip-1),shadow_atlas_uploads,shadow_atlas_grouped,shadow_atlas_draws,
         shadow_atlas_singles,shadow_atlas_bad_uv,shadow_atlas_failed);
+      log_line(line);
+      snprintf(line,sizeof(line),"SHADOW-S3: flip=%ld mode=%s partial=%u full=%u retry=%u texels=%llu unrelated=%u sampled-total-us(lock/fill/unlock)=%llu/%llu/%llu n=%u",
+        (long)(next_flip-1),shadow_atlas_s3?"region":"s2",shadow_atlas_partial,
+        shadow_atlas_uploads-shadow_atlas_partial,shadow_atlas_retry,
+        (unsigned long long)shadow_atlas_texels,shadow_atlas_skips,
+        shadow_visual_total_us(shadow_atlas_ticks[0],shadow_visual_qpc_frequency),
+        shadow_visual_total_us(shadow_atlas_ticks[1],shadow_visual_qpc_frequency),
+        shadow_visual_total_us(shadow_atlas_ticks[2],shadow_visual_qpc_frequency),shadow_atlas_samples);
       log_line(line);
     }
     snprintf(line,sizeof(line),"SHADOW-WALL-RECEIVER: flip=%ld mode=%s steep-player=%u native=%u expanded=%u max-quad-upward-extra-fixed=%llu; extent of receiver copies only, not wall polygon bounds",
@@ -394,10 +406,13 @@ static int shadow_visual_install(void){
   log_line(density_line);
   n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_UPLOAD",upload,sizeof(upload));
   shadow_visual_force_full=n==4u && !memcmp(upload,"full",4);
-  /* Silhouettes remain opt-in. Prefer the measured atlas path when
-   * no upload override is given. Keep dirty and full comparisons. */
-  shadow_atlas_mode=!n || (n==5u && !memcmp(upload,"atlas",5));
-  if(shadow_atlas_mode)log_line("SHADOW-ATLAS: S2 enabled, 4x2 tiles, 128px, minimum 3 changed tiles");
+  /* Silhouettes remain opt-in. Keep the S2 scheduler and writer available
+   * for same-build comparisons, plus both individual texture overrides. */
+  shadow_atlas_s3=!n || (n==5u && !memcmp(upload,"atlas",5));
+  shadow_atlas_mode=shadow_atlas_s3 || (n==2u && !memcmp(upload,"s2",2));
+  if(shadow_atlas_mode)log_line(shadow_atlas_s3?
+    "SHADOW-ATLAS: S3 enabled, bounded tile updates, 4x2 tiles, 128px, minimum 3 changed tiles":
+    "SHADOW-ATLAS: S2 enabled, 4x2 tiles, 128px, minimum 3 changed tiles");
   n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_WALL_NATIVE",upload,sizeof(upload));
   shadow_visual_wall_native=n==1u && upload[0]=='1';
   n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_WALL_CLIP",upload,sizeof(upload));

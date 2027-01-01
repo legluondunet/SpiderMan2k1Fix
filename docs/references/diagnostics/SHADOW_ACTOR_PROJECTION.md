@@ -539,3 +539,36 @@ counts, prepared silhouettes, cache hits, budget limits and refusals.
 Confirm pickup rotation, wall tops, moving feet and the single Black Cat
 shadow visually. No change to R5, wall clipping, density, the 128x128
 mask size or the number of eligible slots.
+
+## S3 — limit shared texture updates
+
+Use the S2 test settings with SPIDERMAN2K1FIX_SHADOW_UPLOAD=atlas (also
+the default with silhouettes enabled). Set the value to s2 for the same
+build with the previous full atlas writer and draw checks. The individual
+dirty and full modes remain available. No change to pose calculation,
+mask generation, wall clipping, density, sampling or the three-change
+threshold for grouping.
+
+* On the render thread, an unrelated material can exit early only when
+  the static queue passed preflight, the registry is current for this
+  presentation and a bounded live material read succeeds. All possible
+  matches still pass the original checks, including the live binding.
+* Track the contents of the last successful shared update separately
+  from tiles eligible for drawing. Lock a single rectangle covering
+  changed and vacated tiles, rewriting all pixels inside in scanline
+  order. Rebuild the entire atlas on creation, loss or RGB change.
+  A partial lock refusal or invalid descriptor disables partial locks
+  and retries with the full atlas. A failed unlock stops atlas use and
+  retains the individual surface fallback.
+* SHADOW-S3 reports successful partial and full atlas writes, retries,
+  texels written by the CPU and unrelated draws skipped. Compare
+  texels with (partial + full) × 131072. The driver may still transfer
+  additional bytes. Lock, fill and unlock are cumulative sampled times
+  in microseconds on successful shared writes only. Divide the change
+  in each time by the change in n when positive. SHADOW-VISUAL-PERF
+  continues to include individual uploads too.
+
+For the 60 FPS comparison, keep the same power source, level, camera and
+logging options. Check the first rooftop fight and the crowded passage
+with around 9300 to 11300 draws. Watch for old silhouettes after pickups
+disappear and after moving between a wall and a roof.

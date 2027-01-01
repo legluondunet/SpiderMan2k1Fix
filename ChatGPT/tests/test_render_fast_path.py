@@ -44,3 +44,21 @@ def test_rva_cache_preserves_bounds_and_original_fallback():
     assert "addr<base || addr-base>=render_fast_image_size" in block
     assert block.index("if(base && render_fast_image_size)") < block.index("GetModuleHandleA(NULL)")
     assert "nt->Signature!=IMAGE_NT_SIGNATURE || addr<base || addr-base>=nt->OptionalHeader.SizeOfImage" in block
+
+
+def test_s3_early_exit_only_for_other_live_materials():
+    draw=SHADOW.split("static int shadow_hd_registry_draw(",1)[1]
+    early,normal=draw.split("if(!shadow_hd_registry_ready",1)
+    for check in ("shadow_atlas_s3 && shadow_hd_enabled && render_fast_queue_ready",
+                  "shadow_hd_registry_thread==GetCurrentThreadId()",
+                  "shadow_hd_registry_flip==__atomic_load_n(&flip_count,__ATOMIC_SEQ_CST)",
+                  "shadow_hd_registry.surface &&",
+                  "native_queue_read_u32((uintptr_t)source,12u,&material)",
+                  "material!=shadow_hd_registry.surface"):
+        assert check in early
+    assert "return 0;" in early and "return 1;" not in early
+    for check in ("SpiderMenubg43_RecordIndex", "native_queue_read_u32((uintptr_t)source,12u,&material)",
+                  "native_queue_read_u32((uintptr_t)source,4u,&record_count)",
+                  "named=shadow_hd_registry_surface(flip)", "SpiderShadowDraw_Eligible",
+                  "IDirect3DDevice7_GetTexture(device,0,&tex)", "(uintptr_t)tex==(uintptr_t)named"):
+        assert check in normal

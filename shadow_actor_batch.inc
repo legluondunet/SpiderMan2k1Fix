@@ -12,31 +12,66 @@ static void shadow_atlas_stage(SAVisualSlot *slot,const uint8_t *alpha){
   }
 }
 static void shadow_atlas_drop(void){
-  shadow_atlas_resident=0;
+  shadow_atlas_written=shadow_atlas_resident=0;
   if(shadow_atlas_surface)IDirectDrawSurface7_Release(shadow_atlas_surface);
   shadow_atlas_surface=NULL;
 }
 static void shadow_atlas_stop(void){
-  shadow_atlas_resident=0;
+  shadow_atlas_written=shadow_atlas_resident=0;
   if(!shadow_atlas_failed)
     log_line("SHADOW-ATLAS: driver refused shared texture, using individual surfaces");
   shadow_atlas_failed=1;
 }
-static int shadow_atlas_write_all(IDirectDrawSurface7 *source,unsigned live){
+static int shadow_atlas_write_all(IDirectDrawSurface7 *source,unsigned live,LONG flip){
   static const uint8_t empty[SA_MASK_SIZE*SA_MASK_SIZE]={0};
   DDSURFACEDESC2 desc;
   if(!shadow_atlas_surface && !shadow_visual_create_texture(source,SA_ATLAS_W,SA_ATLAS_H,&shadow_atlas_surface))return 0;
-  memset(&desc,0,sizeof(desc));desc.dwSize=sizeof(desc);
-  if(FAILED(IDirectDrawSurface7_Lock(shadow_atlas_surface,NULL,&desc,DDLOCK_WAIT|DDLOCK_WRITEONLY,NULL)))return 0;
-  int ok=shadow_visual_lock_valid(&desc,SA_ATLAS_W) &&
-         desc.dwWidth==SA_ATLAS_W && desc.dwHeight==SA_ATLAS_H;
-  /* Populate every tile, even after surface loss or a change of source.
-   * Inactive slots have zero alpha, including the outermost texels. */
-  if(ok)for(unsigned i=0;i<SA_VISUAL_CAP;++i)
-    sa_atlas_write(desc.lpSurface,(size_t)desc.lPitch,
-      (live&(1u<<i))?shadow_visual_slots[i].staged:empty,shadow_hd_rgb8,i);
-  if(FAILED(IDirectDrawSurface7_Unlock(shadow_atlas_surface,NULL)))return 0;
-  return ok;
+  const SAUploadRect full={0,0,SA_ATLAS_W,SA_ATLAS_H};
+  SAUploadRect r=full;
+  const uint8_t *tiles[SA_ATLAS_TILES];
+  for(unsigned i=0;i<SA_VISUAL_CAP;++i)
+    tiles[i]=(live&(1u<<i))?shadow_visual_slots[i].staged:empty;
+  if(shadow_atlas_s3 && !shadow_atlas_retry && shadow_atlas_rgb==shadow_hd_rgb8)
+    r=sa_atlas_region(shadow_atlas_written,shadow_atlas_resident,live);
+  for(;;){
+    RECT rect={(LONG)r.x0,(LONG)r.y0,(LONG)r.x1,(LONG)r.y1};
+    RECT *region=sa_upload_area(r)<sa_upload_area(full)?&rect:NULL;
+    unsigned width=r.x1-r.x0,height=r.y1-r.y0;
+    memset(&desc,0,sizeof(desc));desc.dwSize=sizeof(desc);
+    uint64_t begin=shadow_visual_clock(flip);
+    if(!FAILED(IDirectDrawSurface7_Lock(shadow_atlas_surface,region,&desc,DDLOCK_WAIT|DDLOCK_WRITEONLY,NULL))){
+      uint64_t locked=begin?shadow_visual_clock(flip):0;
+      int ok=shadow_visual_lock_valid(&desc,width) &&
+        ((desc.dwWidth==SA_ATLAS_W && desc.dwHeight==SA_ATLAS_H) ||
+         (desc.dwWidth==width && desc.dwHeight==height));
+      if(ok){
+        if(shadow_atlas_s3)
+          sa_atlas_write_region(desc.lpSurface,(size_t)desc.lPitch,tiles,shadow_hd_rgb8,r);
+        else for(unsigned i=0;i<SA_VISUAL_CAP;++i)
+          sa_atlas_write(desc.lpSurface,(size_t)desc.lPitch,tiles[i],shadow_hd_rgb8,i);
+      }
+      uint64_t filled=begin?shadow_visual_clock(flip):0;
+      /* Never attempt a second lock if the first might still be held. */
+      if(FAILED(IDirectDrawSurface7_Unlock(shadow_atlas_surface,region)))return 0;
+      if(ok){
+        uint64_t end=begin?shadow_visual_clock(flip):0;
+        if(begin && begin<=locked && locked<=filled && filled<=end){
+          shadow_atlas_ticks[0]+=locked-begin;
+          shadow_atlas_ticks[1]+=filled-locked;
+          shadow_atlas_ticks[2]+=end-filled;
+          ++shadow_atlas_samples;
+        }
+        shadow_atlas_texels+=sa_upload_area(r);
+        if(region)++shadow_atlas_partial;
+        shadow_atlas_written=live;
+        return 1;
+      }
+    }
+    if(!region)return 0;
+    ++shadow_atlas_retry;
+    log_line("SHADOW-ATLAS: partial lock refused, retrying with full atlas");
+    r=full;
+  }
 }
 static void shadow_atlas_flush(LONG flip,IDirectDrawSurface7 *source){
   unsigned live=0,dirty=0;
@@ -57,7 +92,7 @@ static void shadow_atlas_flush(LONG flip,IDirectDrawSurface7 *source){
    * cheaper to handle with the existing dedicated dirty rectangles. */
   if(dirty<3u)return;
   uint64_t t=shadow_visual_clock(flip);
-  int ok=shadow_atlas_write_all(source,live);
+  int ok=shadow_atlas_write_all(source,live,flip);
   shadow_visual_time(2,t,flip);
   if(!ok){shadow_atlas_stop();return;}
   shadow_atlas_resident=live;

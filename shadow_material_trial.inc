@@ -74,6 +74,21 @@ static int shadow_hd_registry_draw(void *self,D3DPRIMITIVETYPE type,DWORD fvf,
   IDirectDrawSurface7 *tex=NULL;
   IDirect3DDevice7 *device=(IDirect3DDevice7*)self;
   int replaced=0;
+#if defined(__i386__)
+  /* The current render thread already resolved the named surface for this
+   * presentation. Reject unrelated live queue materials before the gameplay,
+   * caller and vertex-count checks. A match never authorizes a replacement:
+   * run the original checks below, including fresh descriptor and COM reads. */
+  if(shadow_atlas_s3 && shadow_hd_enabled && render_fast_queue_ready &&
+     shadow_hd_registry_thread==GetCurrentThreadId() &&
+     shadow_hd_registry_flip==__atomic_load_n(&flip_count,__ATOMIC_SEQ_CST) &&
+     shadow_hd_registry.surface &&
+     native_queue_read_u32((uintptr_t)source,12u,&material) &&
+     material!=shadow_hd_registry.surface){
+    if(debug_log_enabled)++shadow_atlas_skips;
+    return 0;
+  }
+#endif
   if(!shadow_hd_registry_ready || !shadow_hd_enabled || !source || !drawn ||
      type!=D3DPT_TRIANGLEFAN || fvf!=0x144UL || count<3u || count>8u ||
      !SpiderFOV_GameplayReady() ||
