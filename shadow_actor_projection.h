@@ -145,22 +145,48 @@ fail:
 static inline float sa_min(float a,float b){return a<b?a:b;}
 static inline float sa_max(float a,float b){return a>b?a:b;}
 static inline float sa_edge(SA2 a,SA2 b,SA2 p){return (b.u-a.u)*(p.v-a.v)-(b.v-a.v)*(p.u-a.u);}
-static inline int sa_raster_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remaining){
+/* For fitted triangles, step the same three X intersections in 16.16.
+ * Restrict to normalized coordinates, |dx/dy| <= 16 and |dy| >= 1/4096.
+ * Even extrapolating across the full texture gives |X| < 2180 texels.
+ * Truncation accumulates at most 129/65536 texel. Hand ambiguous rows
+ * back to the original solver within 1/32 texel of a sample, leaving
+ * ample room for the original .002 margin and x87 rounding. */
+enum { SA_SPAN_ONE=65536, SA_SPAN_GUARD=SA_SPAN_ONE/32 };
+typedef struct {int x,dx;} SASpanEdge;
+static inline int sa_span_edges(SASpanEdge e[3],const int side[3],
+    const double slope[3],const double intercept[3],int y0){
+  /* One edge bounds one side alone. The other two constrain the
+   * opposite side, so only one min or max is needed on each row. */
+  unsigned order=side[0]==side[1]?2u:side[0]==side[2]?1u:0u;
+  if(!side[0] || !side[1] || !side[2] ||
+     fabs(slope[0])>16. || fabs(slope[1])>16. || fabs(slope[2])>16.)return 0;
+  for(unsigned k=0;k<3;++k){
+    unsigned j=(order+k)%3u;
+    e[k].dx=(int)(slope[j]*SA_SPAN_ONE);
+    e[k].x=(int)((slope[j]*(y0+.5)+intercept[j])*SA_SPAN_ONE);
+  }
+  return side[order];
+}
+/* Floor and ceil are monotone. Compute both once for a shared vertex
+ * and use integer min/max per triangle, preserving the S1 work charge. */
+typedef struct {uint8_t x0,x1,y0,y1;} SARasterBounds;
+static inline SARasterBounds sa_vertex_bounds(SA2 p){
+  float x=p.u*SA_MASK_SIZE,y=p.v*SA_MASK_SIZE;
+  int i=(int)x,j=(int)y;
+  return (SARasterBounds){i,i+(i<x),j,j+(j<y)};
+}
+/* Keep one copy of the exact coverage predicate. GCC specializing
+ * the two call sites independently can round a borderline x87 edge
+ * differently when spilling intermediate values. */
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 9
+__attribute__((noipa))
+#endif
+static int sa_raster_box(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remaining,
+    int x0,int x1,int y0,int y1,int normalized){
   const float n=(float)SA_MASK_SIZE;
   float area=sa_edge(a,b,c);
-  int x0,y0,x1,y1;
   if(fabsf(area)<1e-8f)return 0;
   if(area<0.f){SA2 t=b;b=c;c=t;}
-  float u0=sa_min(a.u,sa_min(b.u,c.u)),u1=sa_max(a.u,sa_max(b.u,c.u));
-  float v0=sa_min(a.v,sa_min(b.v,c.v)),v1=sa_max(a.v,sa_max(b.v,c.v));
-  if(u1<0.f||v1<0.f||u0>1.f||v0>1.f)return 1;
-  /* All four limits are nonnegative here. Truncation gives floor,
-   * and the discarded fraction distinguishes a nonintegral upper edge.
-   * Keep the original bounds for the work budget even on filled rows. */
-  x0=(int)sa_max(0.f,u0*n);y0=(int)sa_max(0.f,v0*n);
-  float right=sa_min(n,u1*n),bottom=sa_min(n,v1*n);
-  x1=(int)right; y1=(int)bottom;
-  x1+=(x1<right); y1+=(y1<bottom);
   unsigned work=(unsigned)(x1-x0)*(unsigned)(y1-y0);
   if(work>*remaining)return -1;
   *remaining-=work;
@@ -183,16 +209,35 @@ static inline int sa_raster_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remain
   double slope[3],intercept[3];int side[3];
   for(unsigned k=0;k<3;++k){
     double dx=(double)e1[k].u-e0[k].u,dy=(double)e1[k].v-e0[k].v;
+    if(fabs(dy)<1./4096.)normalized=0;
     if(fabs(dy)<1e-9){side[k]=0;slope[k]=intercept[k]=0.;}
     else{
       side[k]=dy>0.?1:-1;slope[k]=dx/dy;
       intercept[k]=n*((double)e0[k].u-slope[k]*e0[k].v+1e-8/dy)-.5;
     }
   }
+  SASpanEdge edges[3];
+  int mode=normalized?sa_span_edges(edges,side,slope,intercept,y0):0;
   for(int y=y0;y<y1;++y){
     float py=(y+.5f)/n;int lo=x0,hi=x1-1;
-    /* The mask is a union. Only skip a scanline when every candidate
-     * texel is already opaque, preserving both original edge tests. */
+    if(mode){
+      int a0=edges[0].x,a1=edges[1].x,a2=edges[2].x;
+      edges[0].x+=edges[0].dx;edges[1].x+=edges[1].dx;edges[2].x+=edges[2].dx;
+      int left=mode>0?(a1>a2?a1:a2):a0;
+      int right=mode>0?a0:(a1<a2?a1:a2);
+      if(left>right+2*SA_SPAN_GUARD || right<lo*SA_SPAN_ONE-SA_SPAN_GUARD ||
+         left>hi*SA_SPAN_ONE+SA_SPAN_GUARD)continue;
+      /* Shift the fractional part so that either side of an integer
+       * sample lands in the same guard interval, even for negative X. */
+      if(((unsigned)(left+SA_SPAN_GUARD)%SA_SPAN_ONE)>2u*SA_SPAN_GUARD &&
+         ((unsigned)(right+SA_SPAN_GUARD)%SA_SPAN_ONE)>2u*SA_SPAN_GUARD){
+        if(left>0 && left/SA_SPAN_ONE>=lo)lo=left/SA_SPAN_ONE+1;
+        if(right/SA_SPAN_ONE<hi)hi=right/SA_SPAN_ONE;
+        if(lo<=hi)memset(mask+y*SA_MASK_SIZE+lo,255,(size_t)(hi-lo+1));
+        continue;
+      }
+    }
+    /* Only skip an ambiguous row if its entire box is already opaque. */
     const uint8_t *row=mask+y*SA_MASK_SIZE;
     int first=x0;
     while(first<x1&&row[first]==255)++first;
@@ -226,6 +271,29 @@ static inline int sa_raster_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remain
     if(lo<=hi)memset(mask+y*SA_MASK_SIZE+lo,255,(size_t)(hi-lo+1));
   }
   return 1;
+}
+static inline int sa_raster_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remaining){
+  const float n=(float)SA_MASK_SIZE;
+  int x0,y0,x1,y1;
+  float u0=sa_min(a.u,sa_min(b.u,c.u)),u1=sa_max(a.u,sa_max(b.u,c.u));
+  float v0=sa_min(a.v,sa_min(b.v,c.v)),v1=sa_max(a.v,sa_max(b.v,c.v));
+  if(u1<0.f||v1<0.f||u0>1.f||v0>1.f)return fabsf(sa_edge(a,b,c))>=1e-8f;
+  /* All four limits are nonnegative here. Truncation gives floor,
+   * and the discarded fraction distinguishes a nonintegral upper edge.
+   * Keep the original bounds for the work budget even on filled rows. */
+  x0=(int)sa_max(0.f,u0*n);y0=(int)sa_max(0.f,v0*n);
+  float right=sa_min(n,u1*n),bottom=sa_min(n,v1*n);
+  x1=(int)right; y1=(int)bottom;
+  x1+=(x1<right); y1+=(y1<bottom);
+  return sa_raster_box(mask,a,b,c,remaining,x0,x1,y0,y1,0);
+}
+static inline int sa_min3i(int a,int b,int c){int v=a<b?a:b;return v<c?v:c;}
+static inline int sa_max3i(int a,int b,int c){int v=a>b?a:b;return v>c?v:c;}
+static inline int sa_raster_fitted(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remaining,
+    SARasterBounds u,SARasterBounds v,SARasterBounds w){
+  return sa_raster_box(mask,a,b,c,remaining,
+      sa_min3i(u.x0,v.x0,w.x0),sa_max3i(u.x1,v.x1,w.x1),
+      sa_min3i(u.y0,v.y0,w.y0),sa_max3i(u.y1,v.y1,w.y1),1);
 }
 /* Native receiver corners are in 20.12 fixed point. Solve the two-axis
  * Gram system (no axis-alignment assumption), projecting orthogonally
@@ -281,6 +349,10 @@ static inline int sa_project_internal(const SAGeometry *g,const int32_t corners[
       o->umax=sa_max(o->umax,p[j].u);o->vmax=sa_max(o->vmax,p[j].v);
     }
   }
+  /* A fit uses only referenced vertices. Even one unused outlier
+   * selects the general clipping path, avoiding out-of-range casts. */
+  SARasterBounds limits[SA_VERT_CAP];
+  int normalized=fit!=NULL;
   if(fit){
     float u0=sa_min(0.f,o->umin),u1=sa_max(1.f,o->umax);
     float v0=sa_min(0.f,o->vmin),v1=sa_max(1.f,o->vmax);
@@ -301,25 +373,37 @@ static inline int sa_project_internal(const SAGeometry *g,const int32_t corners[
     for(unsigned i=0;i<g->nv;++i){
       uv[i].u=(uv[i].u-u0)/(u1-u0);
       uv[i].v=(uv[i].v-v0)/(v1-v0);
+      if(uv[i].u<0.f || uv[i].u>1.f || uv[i].v<0.f || uv[i].v>1.f)normalized=0;
+      else limits[i]=sa_vertex_bounds(uv[i]);
     }
   }
   for(unsigned i=0;i<g->nt;++i){
     SATri t=g->triangles[i];SA2 p[3]={uv[t.a],uv[t.b],uv[t.c]};
-    unsigned outside=0;
-    for(unsigned j=0;j<3;++j)outside|=p[j].u<0.f||p[j].u>1.f||p[j].v<0.f||p[j].v>1.f;
-    o->clipped+=outside;
-    int raster=sa_raster_tri(mask,p[0],p[1],p[2],&remaining);
+    int raster;
+    if(normalized){
+      raster=sa_raster_fitted(mask,p[0],p[1],p[2],&remaining,limits[t.a],limits[t.b],limits[t.c]);
+    }else{
+      unsigned outside=0;
+      for(unsigned j=0;j<3;++j)outside|=p[j].u<0.f||p[j].u>1.f||p[j].v<0.f||p[j].v>1.f;
+      o->clipped+=outside;
+      raster=sa_raster_tri(mask,p[0],p[1],p[2],&remaining);
+    }
     o->work=SA_MASK_WORK_CAP-remaining;
     if(raster<0){o->budget=1;memset(mask,0,SA_MASK_SIZE*SA_MASK_SIZE);return 0;}
     if(raster)++o->triangles;else ++o->degenerate;
   }
-  /* The rasterizer writes 0/255 only. Sum the full mask without a
-   * per-texel branch, then count the perimeter, each corner once. */
+  /* Binary 0/255 mask. Count four texels at once in byte lanes,
+   * folding every 128 words before a lane can overflow. */
   unsigned total=0,border=0;
-  for(unsigned i=0;i<SA_MASK_SIZE*SA_MASK_SIZE;++i)total+=mask[i];
+  for(unsigned i=0;i<SA_MASK_SIZE*SA_MASK_SIZE;i+=512){
+    uint32_t lanes=0;
+    for(unsigned j=i;j<i+512;j+=4)lanes+=sa_u32(mask+j)&0x01010101u;
+    lanes=(lanes&0x00ff00ffu)+((lanes>>8)&0x00ff00ffu);
+    total+=(lanes&0xffffu)+(lanes>>16);
+  }
   for(unsigned x=0;x<SA_MASK_SIZE;++x)border+=mask[x]+mask[x+SA_MASK_SIZE*(SA_MASK_SIZE-1)];
   for(unsigned y=1;y<SA_MASK_SIZE-1;++y)border+=mask[y*SA_MASK_SIZE]+mask[y*SA_MASK_SIZE+SA_MASK_SIZE-1];
-  o->covered=total/255u; o->border=border/255u;
+  o->covered=total; o->border=border/255u;
   return o->covered>0u;
 }
 static inline int sa_project(const SAGeometry *g,const int32_t corners[4][3],
@@ -405,45 +489,49 @@ static inline unsigned sa_feather_cropped(const uint8_t *mask,uint8_t *alpha,int
   int x0=minx>=radius?minx-radius:0,y0=miny>=radius?miny-radius:0;
   int x1=maxx+radius<SA_MASK_SIZE?maxx+radius:SA_MASK_SIZE;
   int y1=maxy+radius<SA_MASK_SIZE?maxy+radius:SA_MASK_SIZE;
-  /* Dense masks take the existing full path rather than paying for crop
-   * bookkeeping. No change in alpha or quality for either case. */
-  if((x1-x0)*(y1-y0)>SA_MASK_SIZE*SA_MASK_SIZE*5/8){
-    sa_feather_style(mask,alpha,radius,peak);return 0;
-  }
-  unsigned short temp[SA_MASK_SIZE*SA_MASK_SIZE];
+  /* Retain the S1 size classification for the crop/full counters. Both
+   * sizes can now use one streaming path without a 128x128 scratch image. */
+  unsigned cropped=(x1-x0)*(y1-y0)<=SA_MASK_SIZE*SA_MASK_SIZE*5/8;
+  if((radius!=4 && radius!=5) || mask==alpha){sa_feather_style(mask,alpha,radius,peak);return cropped;}
+
+  /* Separable triangle, vertical first. For either pass, the second
+   * difference at i is input[i+r] - 2*input[i-1] + input[i-r-2].
+   * Vertical samples are 0/1. Bias the first difference [-w,w] by w,
+   * so its stored value is 0..12, and the sum fits in 0..36. Four
+   * byte lanes thus share unsigned arithmetic with no net carry. */
+  enum { SA_FEATHER_PAD=2*5+2, SA_FEATHER_MAX=6*6*6*6 };
+  uint8_t vertical[SA_MASK_SIZE+2*SA_FEATHER_PAD]={0},zero[SA_MASK_SIZE]={0};
+  uint8_t *row=vertical+SA_FEATHER_PAD;
+  uint32_t delta[SA_MASK_SIZE/4];
+  const uint32_t ones=0x01010101u,bias=w*ones;
+  uint8_t lut[SA_FEATHER_MAX+1];
+  /* Round once after both passes. Constant divisors avoid per-pixel
+   * integer division, including in builds that do not inline this. */
+  if(radius==4)for(int i=0;i<=den;++i)lut[i]=(uint8_t)((i*peak+den/2)/625);
+  else for(int i=0;i<=den;++i)lut[i]=(uint8_t)((i*peak+den/2)/1296);
+  memset(delta,w,sizeof(delta));
   memset(alpha,0,SA_MASK_SIZE*SA_MASK_SIZE);
-  for(int y=miny;y<maxy;++y){
-    const uint8_t *row=mask+y*SA_MASK_SIZE;
-    int left=0,right=0,sum=0;
-    for(int k=-radius;k<=w;++k){
-      int x=x0+k,v=x>=0&&x<SA_MASK_SIZE&&row[x]!=0;
-      if(k<=0)left+=v;else right+=v;
-      sum+=(w-(k<0?-k:k))*v;
+  for(int y=miny-radius;y<y1;++y){
+    const uint8_t *a=y+radius<maxy?mask+(y+radius)*SA_MASK_SIZE:zero;
+    const uint8_t *b=y-1>=miny&&y-1<maxy?mask+(y-1)*SA_MASK_SIZE:zero;
+    const uint8_t *c=y-radius-2>=miny?mask+(y-radius-2)*SA_MASK_SIZE:zero;
+    for(int x=minx&~3;x<maxx;x+=4){
+      uint32_t v=sa_u32(row+x);
+      delta[x/4]+=(sa_u32(a+x)&ones)+(sa_u32(c+x)&ones)-2u*(sa_u32(b+x)&ones);
+      v+=delta[x/4]-bias;
+      memcpy(row+x,&v,sizeof(v));
     }
+    if(y<0)continue;
+    int d=0,sum=0;
+    /* Prime the recurrence if the feather starts left of the texture. */
+    for(int x=minx-radius;x<x0;++x){d+=row[x+radius];sum+=d;}
     for(int x=x0;x<x1;++x){
-      temp[y*SA_MASK_SIZE+x]=(unsigned short)sum;
-      sum+=right-left;
-      int next=x+1<SA_MASK_SIZE && row[x+1]!=0;
-      left+=next-(x>=radius && row[x-radius]!=0);
-      right+=(x+w+1<SA_MASK_SIZE && row[x+w+1]!=0)-next;
+      d+=row[x+radius]-2*row[x-1]+row[x-radius-2];
+      sum+=d;
+      alpha[y*SA_MASK_SIZE+x]=lut[sum];
     }
   }
-  for(int x=x0;x<x1;++x){
-    int left=0,right=0,sum=0;
-    for(int k=-radius;k<=w;++k){
-      int y=y0+k,v=y>=miny&&y<maxy?temp[y*SA_MASK_SIZE+x]:0;
-      if(k<=0)left+=v;else right+=v;
-      sum+=(w-(k<0?-k:k))*v;
-    }
-    for(int y=y0;y<y1;++y){
-      alpha[y*SA_MASK_SIZE+x]=(uint8_t)((peak*sum+den/2)/den);
-      sum+=right-left;
-      int next=y+1>=miny&&y+1<maxy?temp[(y+1)*SA_MASK_SIZE+x]:0;
-      left+=next-(y-radius>=miny&&y-radius<maxy?temp[(y-radius)*SA_MASK_SIZE+x]:0);
-      right+=(y+w+1>=miny&&y+w+1<maxy?temp[(y+w+1)*SA_MASK_SIZE+x]:0)-next;
-    }
-  }
-  return 1;
+  return cropped;
 }
 static inline void sa_feather(const uint8_t *mask,uint8_t *alpha){
   sa_feather_style(mask,alpha,4,SA_ACTOR_ALPHA);

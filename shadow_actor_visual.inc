@@ -69,6 +69,11 @@ static unsigned shadow_visual_us(unsigned stage){
     (unsigned)(1000000.0*(double)shadow_visual_stage_ticks[stage]/
       (double)shadow_visual_qpc_frequency.QuadPart/shadow_visual_stage_n[stage]):0;
 }
+/* Keep the S1 sampling cadence and expose totals before the integer
+ * per-call average is rounded. Only sampled work contributes here. */
+static unsigned long long shadow_visual_total_us(uint64_t ticks,LARGE_INTEGER hz){
+  return hz.QuadPart>0?(unsigned long long)(1000000.0*(double)ticks/(double)hz.QuadPart):0;
+}
 static void shadow_visual_finish_frame(LONG next_flip){
   if(shadow_projection_mode!=2u)return;
   if(!SpiderFOV_GameplayReady()){
@@ -87,6 +92,12 @@ static void shadow_visual_finish_frame(LONG next_flip){
       (long)(next_flip-1),shadow_visual_cache_hits,shadow_visual_upload_hits,shadow_visual_uploads,
       shadow_visual_reason[0],shadow_visual_reason[1],shadow_visual_reason[2],shadow_visual_reason[3],shadow_visual_reason[4],
       shadow_mesh_capture_us(),shadow_visual_us(0),shadow_visual_us(1),shadow_visual_us(2),shadow_mesh_capture_samples,shadow_visual_stage_n[0],shadow_visual_stage_n[1],shadow_visual_stage_n[2],shadow_visual_feather_crop,shadow_visual_feather_full);log_line(line);
+    snprintf(line,sizeof(line),"SHADOW-S2: flip=%ld joined-reads=%u sampled-total-us(capture/project/feather/upload)=%llu/%llu/%llu/%llu",
+      (long)(next_flip-1),shadow_projection_joined_reads,
+      shadow_visual_total_us(shadow_mesh_capture_ticks,shadow_mesh_capture_frequency),
+      shadow_visual_total_us(shadow_visual_stage_ticks[0],shadow_visual_qpc_frequency),
+      shadow_visual_total_us(shadow_visual_stage_ticks[1],shadow_visual_qpc_frequency),
+      shadow_visual_total_us(shadow_visual_stage_ticks[2],shadow_visual_qpc_frequency));log_line(line);
     snprintf(line,sizeof(line),"SHADOW-TEXTURE-UPLOAD: flip=%ld mode=%s partial=%u full=%u refused=%u texels=%llu",
       (long)(next_flip-1),shadow_visual_force_full?"full":"dirty",shadow_visual_partial_uploads,
       shadow_visual_full_uploads,shadow_visual_partial_refused,(unsigned long long)shadow_visual_uploaded_texels);log_line(line);
@@ -383,8 +394,10 @@ static int shadow_visual_install(void){
   log_line(density_line);
   n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_UPLOAD",upload,sizeof(upload));
   shadow_visual_force_full=n==4u && !memcmp(upload,"full",4);
-  shadow_atlas_mode=n==5u && !memcmp(upload,"atlas",5);
-  if(shadow_atlas_mode)log_line("SHADOW-ATLAS: S1 enabled, 4x2 tiles, 128px, minimum 3 changed tiles");
+  /* Silhouettes remain opt-in. Prefer the measured atlas path when
+   * no upload override is given. Keep dirty and full comparisons. */
+  shadow_atlas_mode=!n || (n==5u && !memcmp(upload,"atlas",5));
+  if(shadow_atlas_mode)log_line("SHADOW-ATLAS: S2 enabled, 4x2 tiles, 128px, minimum 3 changed tiles");
   n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_WALL_NATIVE",upload,sizeof(upload));
   shadow_visual_wall_native=n==1u && upload[0]=='1';
   n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_WALL_CLIP",upload,sizeof(upload));

@@ -103,9 +103,32 @@ static void shadow_projection_new_frame(void){
     memset(shadow_projection_mesh_seq,0,sizeof(shadow_projection_mesh_seq));
   }
 }
+/* The render-thread observer consumes each part synchronously. Keep the
+ * vertex and face scratch space together, off the hook's stack. The
+ * native loader (43158e..4315a3) normally packs faces just after the
+ * original vertices, before any UV-seam aliases are counted. */
+static unsigned char shadow_projection_records[SA_PART_VERT_CAP*16u + SA_TRI_CAP/2u*56u];
+static unsigned shadow_projection_joined_reads;
+static int shadow_projection_read_prepared(uint32_t stream,unsigned nv,uint32_t face_stream,
+    unsigned nf,const unsigned char **joined_faces){
+  *joined_faces=NULL;
+  if(!nv || nv>SA_PART_VERT_CAP || !spider_shadow_addr(stream,nv*16u))return 0;
+  const unsigned bytes=nv*16u;
+  /* The two checked ranges must abut exactly. Never read a gap or
+   * assume that the expanded vertex count describes physical storage.
+   * On a failed/partial copy, retry both original reads independently. */
+  if(shadow_projection_mode && nf && nf<=SA_TRI_CAP/2u &&
+     face_stream==stream+bytes && spider_shadow_addr(face_stream,nf*56u) &&
+     shadow_trace_read(stream,shadow_projection_records,bytes+nf*56u)){
+    *joined_faces=shadow_projection_records+bytes;
+    ++shadow_projection_joined_reads;
+    return 1;
+  }
+  return shadow_trace_read(stream,shadow_projection_records,bytes);
+}
 static void shadow_projection_part(unsigned owner_index,unsigned path,uint32_t face_stream,uint32_t prepared_nv,
-    const uint32_t m[16],const unsigned char *records,unsigned nv,unsigned nf){
-  static unsigned char face_data[SA_TRI_CAP/2u*56u];
+    const uint32_t m[16],const unsigned char *joined_faces,unsigned nv,unsigned nf){
+  unsigned char *face_data=shadow_projection_records+SA_PART_VERT_CAP*16u;
   float matrix[16];
   SAGeometry *g;
   if(!shadow_projection_mode || owner_index>=SHADOW_MESH_ACTORS)return;
@@ -113,11 +136,12 @@ static void shadow_projection_part(unsigned owner_index,unsigned path,uint32_t f
   shadow_projection_mesh_seq[owner_index]=++shadow_projection_sequence;
   if(g->failed)return;
   if(path || !nf || nf>SA_TRI_CAP/2u ||
-     !spider_shadow_addr(face_stream,nf*56u) || !shadow_trace_read(face_stream,face_data,nf*56u)){
+     !spider_shadow_addr(face_stream,nf*56u) ||
+     (!joined_faces && !shadow_trace_read(face_stream,face_data,nf*56u))){
     ++g->failed;return;
   }
   memcpy(matrix,m,sizeof(matrix));
-  sa_decode_part(g,matrix,records,nv,face_data,nf,prepared_nv);
+  sa_decode_part(g,matrix,shadow_projection_records,nv,joined_faces?joined_faces:face_data,nf,prepared_nv);
 }
 static void shadow_projection_report(LONG flip,const SpiderShadowReceiverSample *s,
     const ShadowMeshActor *a,unsigned owner_index){

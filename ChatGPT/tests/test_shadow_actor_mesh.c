@@ -9,6 +9,7 @@ static int debug_log_enabled=1;
 static unsigned shadow_actor_inventory_count,shadow_blackcat_native_verified;
 static unsigned char memory[0x10000];
 static unsigned material_read_calls;
+static unsigned reject_joined;
 enum { SPIDER_MENUBG43_RECORD_STRIDE=240, SPIDER_MENUBG43_RECORD_CAP=0x3c00 };
 static unsigned char queue[SPIDER_MENUBG43_RECORD_CAP][SPIDER_MENUBG43_RECORD_STRIDE];
 #define SPIDER_MENUBG43_RECORD_BASE ((uintptr_t)queue)
@@ -25,6 +26,9 @@ static int shadow_trace_read(uintptr_t p,void *out,size_t bytes){
     memcpy(out,(const void*)p,bytes);return 1;
   }
   if(p<0x10000u || p-0x10000u>sizeof(memory) || bytes>sizeof(memory)-(p-0x10000u))return 0;
+  if(reject_joined && p==0x15000 && bytes==3*16+56){
+    memset(out,0xff,bytes-1);return 0;
+  }
   if(p>=0x13000u && p<0x13014u)++material_read_calls;
   memcpy(out,memory+p-0x10000u,bytes);return 1;
 }
@@ -45,9 +49,19 @@ static void check_mesh_reads(void){
   put(0x14000,123);
   assert(shadow_mesh_matrix(frame,0x14000,m) && m[0]==123 && checked_reads==3);
   put(0x14000,0);
+  slot=frame+14+0x78/4;
+  slot[0]=42;
+  assert(!shadow_mesh_matrix(frame,(uintptr_t)slot,m) && checked_reads==4);
+  shadow_mesh_direct_installed=1;
+  assert(shadow_mesh_matrix(frame,(uintptr_t)slot,m) && m[0]==42);
+  frame[9]=0x47473c;slot[0]=43;
+  assert(shadow_mesh_matrix(frame,(uintptr_t)slot,m) && m[0]==43 && checked_reads==4);
+  assert(!shadow_mesh_matrix(frame,(uintptr_t)(slot+1),m) && checked_reads==5);
+  shadow_mesh_direct_installed=0;
 
+  checked_reads=0;
   memcpy(queue[0],header,sizeof(header));
-  assert(shadow_projection_read_header(0,h) && !memcmp(h,header,sizeof(h)) && checked_reads==4);
+  assert(shadow_projection_read_header(0,h) && !memcmp(h,header,sizeof(h)) && checked_reads==1);
   render_fast_queue_ready=1;
   header[1]=0xabcdef;
   memcpy(queue[0],header,sizeof(header));
@@ -56,7 +70,7 @@ static void check_mesh_reads(void){
   memcpy(queue[SA_QUEUE_CAP-1],header,sizeof(header));
   assert(shadow_projection_read_header(SA_QUEUE_CAP-1,h) && h[3]==8);
   assert(!shadow_projection_read_header(SA_QUEUE_CAP,h));
-  assert(!shadow_projection_read_header(UINT32_MAX,h) && checked_reads==4);
+  assert(!shadow_projection_read_header(UINT32_MAX,h) && checked_reads==1);
   render_fast_queue_ready=0;
 }
 int main(void){
@@ -153,5 +167,40 @@ int main(void){
   assert(!shadow_mesh_actors[0].finite_matrix && shadow_projection_mesh[0].failed);
   flip_count=241;put(matrix,0x3f800000);put(stream+12,16);shadow_actor_mesh_observe(s);
   assert(shadow_projection_mesh[0].failed && shadow_projection_mesh[0].flags_refused);
+  /* Exact adjacency uses one fewer checked call, even when the prepared
+   * UV count exceeds the physical vertex count. */
+  put(stream+12,0);put(material+16,4);
+  checked_reads=0;flip_count=242;shadow_actor_mesh_observe(s);
+  unsigned split_reads=checked_reads;
+  assert(!shadow_projection_joined_reads && shadow_projection_mesh[0].nt==1);
+  SATri triangle=shadow_projection_mesh[0].triangles[0];
+  memcpy(memory+0x5030,memory+0x6000,56);
+  put(material+4,stream+48);
+  checked_reads=0;flip_count=243;shadow_actor_mesh_observe(s);
+  assert(checked_reads+1==split_reads && shadow_projection_joined_reads==1);
+  assert(shadow_projection_mesh[0].nt==1 &&
+         !memcmp(before,shadow_projection_mesh[0].vertices,sizeof(before)) &&
+         !memcmp(&triangle,shadow_projection_mesh[0].triangles,sizeof(triangle)));
+  /* Changes to the same addresses must be visible every call. */
+  put(stream+48+52,2);
+  flip_count=244;shadow_actor_mesh_observe(s);
+  assert(shadow_projection_joined_reads==2 && !shadow_projection_mesh[0].nt &&
+         shadow_projection_mesh[0].disabled==1);
+  put(stream+48+52,0);put(stream+16,0x40000000);
+  reject_joined=1;checked_reads=0;flip_count=245;shadow_actor_mesh_observe(s);
+  assert(checked_reads==split_reads+1 && shadow_projection_joined_reads==2);
+  assert(shadow_projection_mesh[0].nt==1 && shadow_projection_mesh[0].vertices[1].x==3.f);
+  reject_joined=0;
+  /* An unreadable adjacent face fails closed, even after a valid draw. */
+  put(material,0x1ffd0);put(material+4,0x20000);
+  flip_count=246;shadow_actor_mesh_observe(s);
+  assert(shadow_projection_mesh[0].failed && !shadow_projection_mesh[0].nt);
+  const unsigned char *joined=NULL;
+  checked_reads=0;
+  assert(!shadow_projection_read_prepared(UINT32_MAX-31u,3u,16u,1u,&joined));
+  assert(!shadow_projection_read_prepared(stream,SA_PART_VERT_CAP+1,0,1u,&joined));
+  assert(checked_reads==0 && !joined);
+  assert(shadow_projection_read_prepared(stream,3u,stream+48,SA_TRI_CAP/2u+1,&joined));
+  assert(!joined && checked_reads==1);
   puts("shadow actor mesh dispatch: OK");
 }

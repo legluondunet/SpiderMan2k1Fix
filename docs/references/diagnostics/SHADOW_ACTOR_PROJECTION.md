@@ -506,3 +506,36 @@ only individual writes. Compare changes in both counters over the same
 interval. The shared path can write more bytes while reducing locks.
 Check the first fight, pickups, cinematics and wall climbing for artifacts
 and verify the performance gain on the actual driver.
+
+## S2 — silhouette preparation
+
+The dynamic path still requires EnhancedShadows=1 and
+SPIDERMAN2K1FIX_SHADOW_SILHOUETTES=1. It now selects the S1 atlas by
+default. Set SPIDERMAN2K1FIX_SHADOW_UPLOAD=atlas explicitly when reusing
+a shell from the dirty comparison. The dirty and full overrides remain
+available. Neither override restores the S1 CPU code.
+
+* Read vertices and faces together only when their two validated ranges
+  are adjacent. Retry the separate checked reads on failure. Never carry
+  part data from an earlier pose. For unsplit items the verified matrix
+  stack address can now use the same local copy as split characters.
+* Compute integer raster bounds once per fitted vertex. For normalized
+  triangles with bounded slopes, step the three intersections in 16.16.
+  Use the previous floating-point solver near sample boundaries and for
+  ill-conditioned edges. Work caps still charge the original box area.
+* Apply the same triangular kernel using integer second differences.
+  Vertical filtering processes four columns at a time. Both radii and
+  the final rounding stay unchanged. The crop/full counter retains its
+  S1 rectangle classification. Both sizes use the streaming filter.
+* SHADOW-S2 adds cumulative successful joined reads and cumulative
+  microseconds for sampled work only. Use differences between reports
+  with the corresponding SHADOW-VISUAL-PERF sample counts. Sampling
+  remains one in 120 presentations. Capture includes mesh decoding.
+  Upload includes both atlas and individual transfers.
+
+Compare with S1 atlas on the same roof, during the first fight and
+in a crowded scene. Check FPS-PACING-STAGES, frame intervals, draw
+counts, prepared silhouettes, cache hits, budget limits and refusals.
+Confirm pickup rotation, wall tops, moving feet and the single Black Cat
+shadow visually. No change to R5, wall clipping, density, the 128x128
+mask size or the number of eligible slots.

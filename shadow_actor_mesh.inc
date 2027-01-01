@@ -23,14 +23,17 @@ static unsigned shadow_mesh_count,shadow_mesh_overflow,shadow_mesh_installed,sha
 #include "shadow_actor_projection.inc"
 static int shadow_mesh_read(uintptr_t p,void *out,size_t bytes){return shadow_trace_read(p,out,bytes);}
 static unsigned shadow_mesh_finite(uint32_t bits) {return (bits&0x7f800000u)!=0x7f800000u;}
-/* Both authenticated split-body calls place their matrix in the caller's
- * 0x4d4-byte frame. Before the four arguments ESP was s+14 (pushal, flags,
- * return PC, arguments). The two LEAs use +0x204, or +0x208 after one push.
- * Only that exact live stack slot can bypass the checked process read. */
+/* Before the four arguments ESP was s+14 (pushal, flags, return PC,
+ * arguments). The authenticated split-body LEAs use +0x204 or +0x208
+ * after one push. The unsplit LEAs at 47471c/474730 likewise use
+ * +0x78 or +0x7c. Only an exact live stack slot qualifies. */
 static inline int shadow_mesh_matrix(const uint32_t *s,uintptr_t matrix,uint32_t out[16]){
   const size_t bytes=16u*sizeof(*out);
-  if((s[9]==0x475d83u || s[9]==0x475d9au) && matrix>=(uintptr_t)s &&
-     matrix-(uintptr_t)s==14u*sizeof(*s)+0x204u && matrix<=UINTPTR_MAX-bytes){
+  unsigned offset=0;
+  if(s[9]==0x475d83u || s[9]==0x475d9au)offset=0x204u;
+  else if(shadow_mesh_direct_installed && (s[9]==0x474729u || s[9]==0x47473cu))offset=0x78u;
+  if(offset && matrix>=(uintptr_t)s &&
+     matrix-(uintptr_t)s==14u*sizeof(*s)+offset && matrix<=UINTPTR_MAX-bytes){
     memcpy(out,(const void*)matrix,bytes);return 1;
   }
   return shadow_trace_read(matrix,out,bytes);
@@ -42,7 +45,8 @@ static void __cdecl shadow_actor_mesh_observe(const uint32_t *s)
 static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
   uint32_t owner=s[2],part=s[4],mesh=s[10],material,matrix,m[16],flags=0,stream=0,face_stream=0,prepared_nv=0;
   unsigned path,i,vertices,faces,direct=0;
-  unsigned char body[0xd0],head[28],records[SHADOW_MESH_MAX_VERTS*16u];
+  unsigned char body[0xd0],head[28],*records=shadow_projection_records;
+  const unsigned char *joined_faces=NULL;
   ShadowMeshActor *a;
   LONG flip;
   if(!shadow_mesh_installed || (shadow_projection_mode!=2u && shadow_actor_inventory_count>=120u))return;
@@ -98,6 +102,7 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
       a->expected=direct?1u:spider_shadow_parts(shadow_mesh_read,a->resource);
     }
   }else a=&shadow_mesh_actors[i];
+  const unsigned owner_index=(unsigned)(a-shadow_mesh_actors);
   ++a->calls;++a->path[path];
   if(a->excluded)return;
   if(a->direct!=direct){++a->refused;return;}
@@ -135,8 +140,10 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
        !shadow_trace_read(material,header,material_size)){++a->refused;return;}
     flags=header[3];stream=header[0];
     if(shadow_projection_mode){face_stream=header[1];prepared_nv=header[4];}
-    if((flags&0x110u) || !spider_shadow_addr(stream,vertices*16u) ||
-       !shadow_trace_read(stream,records,vertices*16u)){++a->refused;return;}
+    if((flags&0x110u) || !shadow_projection_read_prepared(stream,vertices,face_stream,
+         shadow_projection_mesh[owner_index].failed?0u:faces,&joined_faces)){
+      ++a->refused;return;
+    }
     /* Raw stream classification is diagnostic only. The actual decoder
      * still validates every flag and reference independently. */
     if(report)for(i=0;i<vertices;++i){
@@ -152,7 +159,7 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
     if(report)a->plain+=vertices;
   }
   ++a->valid_stream;a->vertices+=vertices;a->faces+=faces;
-  shadow_projection_part((unsigned)(a-shadow_mesh_actors),path,face_stream,prepared_nv,m,records,vertices,faces);
+  shadow_projection_part(owner_index,path,face_stream,prepared_nv,m,joined_faces,vertices,faces);
 }
 #if defined(__i386__)
 static uint64_t shadow_mesh_capture_ticks;

@@ -35,7 +35,59 @@ static void check_union(SA2 a,SA2 b,SA2 c){
   }
 }
 
+/* Compare fitted spans to the floating solver, including a nonempty
+ * mask, edges near texel centers, both windings and budget refusal. */
+static uint32_t seq=34123u;
+static float coord(void){
+  seq=seq*1664525u+1013904223u;
+  return (seq>>8)/16777216.f;
+}
+static void check_fitted(void){
+  enum { N=SA_MASK_SIZE };
+  uint8_t expected[N*N],actual[N*N];
+  for(unsigned i=0;i<16384u;++i){
+    if(i%4u==0){
+      memset(expected,0,sizeof(expected));
+      if(i%8u==0)for(unsigned j=0;j<N*N;j+=7)expected[j]=255;
+      memcpy(actual,expected,sizeof(actual));
+    }
+    SA2 a={coord(),coord()},b={coord(),coord()},c={coord(),coord()};
+    switch(i%13u){
+      case 0:a.u=0.f;b.v=1.f;break;
+      case 1:a.v=b.v;break;
+      case 2:b.v=a.v*.5f+.25f;a.v=b.v+1.f/4096.f;break;
+      case 3:b.v=1.f/8.f;c.v=b.v+1.f/8192.f;break;
+      case 4:b.u=a.u=((int)(N*b.u)+.5f)/N;break;
+      case 5:a.u=0.f;a.v=0.f;c.u=1.f;c.v=1.f;break;
+      case 6:a.u=.25f;b.u=.75f;a.v=.25f;b.v=.28125f;break;
+      case 7:a.u=.5f;b.u=.5f+1.f/512.f;c.u=.5f-1.f/512.f;break;
+      case 8:c=a;break;
+      case 9:a.u=b.u=((int)(N*b.u)+.5f+1.f/32.f)/N;break;
+      case 10:a.u=b.u=((int)(N*b.u)+.5f-1.f/32.f)/N;break;
+      case 11:b.u=1.f;b.v=1.f;c.v=0.f;break;
+      default:break;
+    }
+    /* Regression cases for x87 precision differences at the exact
+     * boundary. Run on clear masks so adjacent triangles cannot hide it. */
+    if(i==4u){
+      a=(SA2){0x1.8cp-2f,0x1.a29a98p-1f};
+      b=(SA2){0x1.8beda6p-2f,0x1.7101fp-4f};
+      c=(SA2){0x1.c9a932p-1f,0x1.072492p-1f};
+    }
+    if(i==12u){
+      a=(SA2){0.f,0.f};b=(SA2){1.f,1.f};
+      c=(SA2){0x1.1108d6p-1f,0x1.aa0dccp-2f};
+    }
+    unsigned r0=i%17u?SA_MASK_WORK_CAP:64u,r1=r0;
+    int ref=sa_raster_tri(expected,a,b,c,&r0);
+    int got=sa_raster_fitted(actual,a,b,c,&r1,
+        sa_vertex_bounds(a),sa_vertex_bounds(b),sa_vertex_bounds(c));
+    assert(got==ref && r0==r1 && !memcmp(expected,actual,sizeof(actual)));
+  }
+}
+
 int main(void){
+  check_fitted();
   check_union((SA2){.25f,.25f},(SA2){36.f/128,.25f},(SA2){.25f,40.f/128});
   check_union((SA2){-.1f,.75f},(SA2){1.2f,.25f},(SA2){.25f,-.5f});
   check_union((SA2){.7f,.6f},(SA2){.3f,.6f},(SA2){.5f,1.1f});
@@ -51,5 +103,15 @@ int main(void){
     assert(p.covered==sizeof(mask) && p.border==4u*(SA_MASK_SIZE-1u));
     assert(p.work==g.nt*sizeof(mask));
   }
+  /* A far unused vertex must change neither the receiver fit nor
+   * the mask, even though it disqualifies the fitted fast path. */
+  SAReceiverFit f0,f1;
+  SAProjection p0;
+  uint8_t ref[sizeof(mask)];
+  assert(sa_project_expanded(&g,floor,ref,&p0,&f0));
+  g.vertices[g.nv++]=(SA3){500.f,0.f,-100.f};
+  assert(sa_project_expanded(&g,floor,mask,&p,&f1));
+  assert(!memcmp(ref,mask,sizeof(ref)) && !memcmp(&p0,&p,sizeof(p)) &&
+         !memcmp(&f0,&f1,sizeof(f0)));
   return 0;
 }

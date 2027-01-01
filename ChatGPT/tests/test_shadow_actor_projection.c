@@ -82,6 +82,18 @@ static void check_cropped_feather(void){
   }
   memset(mask,255,sizeof(mask));sa_feather(mask,a);sa_feather_cropped(mask,b,4,96);
   assert(!memcmp(a,b,sizeof(a)));
+  /* Opposing slopes in the four adjacent columns exercise lane isolation,
+   * the zero padding on all four edges and rounding at reduced density. */
+  for(unsigned y=0;y<SA_MASK_SIZE;++y)for(unsigned x=0;x<SA_MASK_SIZE;++x)
+    mask[y*SA_MASK_SIZE+x]=((y+(x%4u)*6u)%24u)<12u?255:0;
+  for(int radius=4;radius<=5;++radius){
+    for(unsigned density=25;density<=100;density+=5){
+      int peak=sa_density_peak(radius==5,density);
+      sa_feather_style(mask,a,radius,peak);
+      assert(!sa_feather_cropped(mask,b,radius,peak));
+      assert(!memcmp(a,b,sizeof(a)));
+    }
+  }
 }
 static void reference_tri(uint8_t *mask,SA2 a,SA2 b,SA2 c){
   float area=sa_edge(a,b,c);
