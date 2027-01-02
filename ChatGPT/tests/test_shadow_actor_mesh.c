@@ -149,6 +149,46 @@ static void check_mesh_reads(void){
   assert(!shadow_projection_read_header(UINT32_MAX,h) && checked_reads==1);
   render_fast_queue_ready=0;
 }
+static void check_live_head(void){
+  /* The x86 runtime can represent both pointers. Host non-PIE builds
+   * exercise the same address arithmetic with real low-memory arrays. */
+  static uint32_t f[14+0x204/4+16];
+  static _Alignas(4096) unsigned char page[4096];
+  unsigned char h[28]={0};
+  unsigned prior=shadow_projection_mode;
+  uint32_t addr=0x11000u;
+  f[6]=f[10]=f[24]=addr;f[9]=0x475d83u;
+  f[12]=(uint32_t)(uintptr_t)(f+14+0x204/4);
+  shadow_projection_mode=2;shadow_s8_headers=0;
+  assert(!shadow_mesh_live_head(f,addr));
+  put(addr,0x00030000);put(addr+4,0x00050000);
+  assert(shadow_mesh_read_head(f,addr,h) && h[2]==3 && h[6]==5);
+  shadow_s8_headers=1;
+  if((uintptr_t)page<=UINT32_MAX && (uintptr_t)(f+14+0x204/4)<=UINT32_MAX){
+    addr=(uint32_t)(uintptr_t)(page+4096-28);
+    f[6]=f[10]=f[24]=addr;
+    page[4096-26]=6;page[4096-22]=8;
+    unsigned reads=checked_reads;
+    assert(shadow_mesh_live_head(f,addr));
+    assert(shadow_mesh_read_head(f,addr,h) && h[2]==6 && h[6]==8);
+    page[4096-26]=9;page[4096-22]=12;
+    assert(shadow_mesh_read_head(f,addr,h) && h[2]==9 && h[6]==12);
+    assert(reads==checked_reads && shadow_s8_local==2);
+    for(unsigned i=0;i<4;i++){
+      unsigned idx=(unsigned[]){6,10,12,24}[i];
+      f[idx]+=4u;assert(!shadow_mesh_live_head(f,addr));f[idx]-=4u;
+    }
+    f[9]=0x474729;assert(!shadow_mesh_live_head(f,addr));
+    f[9]=0x475d9a;assert(!shadow_mesh_live_head(f,addr));
+    f[9]=0x475d83;shadow_projection_mode=1;assert(!shadow_mesh_live_head(f,addr));
+    shadow_projection_mode=2;
+    for(unsigned i=0;i<4;i++){
+      uint32_t bad=(uint32_t[]){addr+4u,addr-1u,0xfffcu,0xfffffffcu}[i];
+      f[6]=f[10]=f[24]=bad;assert(!shadow_mesh_live_head(f,bad));
+    }
+  }
+  shadow_projection_mode=prior;shadow_s8_headers=0;
+}
 static void check_material_guards(void){
   uint32_t f[14]={0};
   for(unsigned direct=0;direct<2u;direct++){
@@ -410,6 +450,6 @@ int main(void){
   assert(!joined && checked_reads==1);
   shadow_topology_hits=shadow_topology_misses=shadow_topology_faces=0;
   check_topology();
-  check_pause(0);check_pause(1);
+  check_pause(0);check_pause(1);check_live_head();
   puts("shadow actor mesh dispatch: OK");
 }

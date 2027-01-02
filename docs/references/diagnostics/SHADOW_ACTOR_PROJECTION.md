@@ -719,3 +719,52 @@ freshly decoded parts, periodic refreshes and S7 projection attempts.
 The sampled pause time and calls are a subset of SHADOW-S2 capture time
 and SHADOW-VISUAL-PERF capture calls. Subtract the corresponding deltas
 when comparing active gameplay. A call measures one mesh dispatch.
+
+## S8 — reduce the cost of live silhouettes
+
+Keep EnhancedShadows enabled and set `SPIDERMAN2K1FIX_SHADOW_SILHOUETTES=1`
+again after the S7-C comparison. With the default atlas and both S6 and
+S7 fully enabled, S8 is on by default. Set `SPIDERMAN2K1FIX_SHADOW_S8`
+before launching the unified installer to isolate a change.
+
+| Value | Enabled S8 paths |
+| --- | --- |
+| `1` | All eligible paths |
+| `0` | None, for comparison with S7 |
+| `mesh` | Live split mesh header reads |
+| `reuse` | Tile selection and identical horizontal projections |
+| `raster` | Integer coverage for medium boxes, requires S7 projection |
+| `log` | Grouped shadow reports when logging is enabled |
+
+The split renderer reads the first mesh byte before building the matrix.
+After verifying both mesh selection paths and the renderer entry, S8
+can copy the first eight bytes on that same page. This requires the
+live ECX, stack slot, argument, matrix address and prepared call site to
+agree. Other mesh headers and all vertex and face streams retain their
+checked read paths. No mesh address can authorize reuse across draws.
+
+The atlas prefers to keep tiles for owners and receivers still present
+in the current capture. Every reused silhouette still needs matching
+ownership, style, receiver corners, topology and valid texture data.
+On an exactly horizontal plane, the vertical coordinate of each finite
+actor vertex can change without altering either orthogonal projection
+axis. The horizontal coordinates must match bit for bit. Pickups, slopes
+and walls retain the full vertex comparison.
+
+Fitted boxes of 33 to 96 texels use integer edge bounds in units of
+1/2048 texel. Ambiguous coverage returns to the existing scanline solver.
+The work charge, opacity, mask size, feathering and wall clipping remain
+unchanged. This option leaves the simulation and interpolation untouched.
+
+Only shadow reports issued together at frame end share a 16 KiB block.
+The block flushes before overflow and at the end of the report. Other
+threads and the per-line focus timeline retain the original logging path.
+
+Check the initial SHADOW-S8 line for active paths. Subsequent lines count
+local and checked mesh headers, eviction choices that spared a pending
+tile, and hits with changed vertex heights. These are cumulative counts.
+Compare the same route with S7-B, including the descent and crowded bank
+fight, using the same display and power settings. Keep the pose and joint
+audits off. S7-C retained HD shadows and skipped silhouette diagnostics,
+so its timing difference includes the cost of logging. Compare similar
+draw and actor counts and exclude loading and pause transitions.

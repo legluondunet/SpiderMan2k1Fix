@@ -21,6 +21,7 @@ static void shadow_mesh_skip(uint32_t owner){
 }
 static unsigned shadow_mesh_count,shadow_mesh_overflow,shadow_mesh_installed,shadow_mesh_direct_installed;
 static unsigned shadow_s6_verified,shadow_s6_header_reads[3];
+static unsigned shadow_s8_headers,shadow_s8_local,shadow_s8_checked;
 #include "shadow_actor_projection.inc"
 #include "shadow_actor_pause.inc"
 static int shadow_mesh_read(uintptr_t p,void *out,size_t bytes){return shadow_trace_read(p,out,bytes);}
@@ -50,6 +51,27 @@ static inline int shadow_mesh_local_header(const uint32_t *s,uint32_t material){
      s[11]!=material)return 0;
   return ((shadow_s6_verified&1u) && s[9]==0x475d83u && s[1]==material) ||
          ((shadow_s6_verified&2u) && s[9]==0x474729u && s[6]==material);
+}
+/* Split, prepared parts only. The native LOD selector saves EDI at
+ * [esp+28h] and tests the first mesh byte before building the matrix.
+ * The split dispatch reloads that slot into ECX, then pushes ECX last.
+ * Check the live argument, register, stack layout and page. Read fresh
+ * counts, never infer them from a cached pointer or prepared UV aliases. */
+static int shadow_mesh_live_head(const uint32_t *s,uint32_t mesh){
+  return shadow_s8_headers && shadow_projection_mode==2u &&
+    s[9]==0x475d83u && s[6]==mesh && s[10]==mesh &&
+    spider_shadow_addr(mesh,28u) && (mesh&4095u)<=4096u-28u &&
+    (uintptr_t)s[12]==(uintptr_t)s+14u*sizeof(*s)+0x204u &&
+    s[14u+0x28u/4u]==mesh;
+}
+static int shadow_mesh_read_head(const uint32_t *s,uint32_t mesh,unsigned char head[28]){
+  if(!spider_shadow_addr(mesh,28u))return 0;
+  if(shadow_mesh_live_head(s,mesh)){
+    memcpy(head,(const void*)(uintptr_t)mesh,8u);
+    ++shadow_s8_local;return 1;
+  }
+  ++shadow_s8_checked;
+  return shadow_trace_read(mesh,head,28u);
 }
 /* pushfl/pushal layout, followed by the unmodified call frame. EBP is
  * the live CBody, EBX the logical part (actual LOD mesh is argument 1). */
@@ -123,8 +145,7 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
   if(a->direct!=direct){++a->refused;return;}
   if(a->parts&(UINT64_C(1)<<part)){++a->duplicate;return;}
   a->parts|=UINT64_C(1)<<part;
-  if(!spider_shadow_addr(mesh,sizeof(head)) ||
-     !shadow_trace_read(mesh,head,sizeof(head)) ||
+  if(!shadow_mesh_read_head(s,mesh,head) ||
      !shadow_mesh_matrix(s,matrix,m)){++a->refused;return;}
   vertices=(unsigned)head[2]|((unsigned)head[3]<<8);
   faces=(unsigned)head[6]|((unsigned)head[7]<<8);
@@ -244,6 +265,17 @@ static void shadow_s6_verify_headers(void){
     shadow_s6_verified|=1u;
   if(shadow_mesh_direct_installed && shadow_trace_signature(0x47470bu,whole,sizeof(whole)))
     shadow_s6_verified|=2u;
+}
+static unsigned shadow_s8_verify_mesh(void){
+  static const BYTE primary[]={0x8b,0x3c,0x99,0x89,0x7c,0x24,0x28,0x0f,0x85,0xa7,0,0,0};
+  static const BYTE lod[]={0x8b,0x3c,0x81,0x89,0x7c,0x24,0x28,0x0f,0xbf,0x4f,0x18};
+  static const BYTE flags[]={0xf6,0x07,0x04,0x75,0x0e};
+  static const BYTE entry[]={0x8a,0x08,0x53,0x55,0x56,0xf6,0xc1,0x20};
+  return (shadow_s6_verified&1u) &&
+    shadow_trace_signature(0x47519au,primary,sizeof(primary)) &&
+    shadow_trace_signature(0x475210u,lod,sizeof(lod)) &&
+    shadow_trace_signature(0x475276u,flags,sizeof(flags)) &&
+    shadow_trace_signature(0x476d0au,entry,sizeof(entry));
 }
 static int shadow_mesh_install(void){
   static const BYTE context[]={0x8b,0x4c,0x24,0x28,0x8d,0x84,0x24,0x04,0x02,0x00,0x00,0x6a,0x00,0x50,0x56,0x51,0xe8,0x7d,0x0f,0x00,0x00,0xeb,0x15,0x8b,0x44,0x24,0x28,0x56,0x8d,0x94,0x24,0x08,0x02,0x00,0x00,0x6a,0x00,0x52,0x50,0xe8,0xe6,0x23,0x00,0x00,0x83,0xc4,0x10};

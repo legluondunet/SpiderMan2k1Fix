@@ -10,7 +10,7 @@ typedef struct {
   LONG flip;
   unsigned draws,cache_valid,alpha_valid;
   uintptr_t cached_owner,cached_quad;
-  unsigned nv,nt,cached_pickup;
+  unsigned nv,nt,cached_pickup,cached_clip;
   uint32_t alpha_rgb;
   int32_t corners[4][3];
   SAReceiverFit fit;
@@ -47,6 +47,7 @@ static LONG shadow_s6_pair_flip=-1,shadow_s6_sample_flip=-1;
 static uint64_t shadow_s6_pair_ticks;
 static unsigned shadow_s6_pair_samples,shadow_s6_pair_calls;
 static unsigned shadow_s7_project,shadow_s7_projections;
+static unsigned shadow_s8_reuse,shadow_s8_preserved,shadow_s8_vertical,shadow_s8_raster;
 static unsigned shadow_atlas_skips;
 static unsigned shadow_atlas_mode,shadow_atlas_failed,shadow_atlas_resident;
 static unsigned shadow_atlas_uploads,shadow_atlas_grouped,shadow_atlas_draws,shadow_atlas_singles,shadow_atlas_bad_uv;
@@ -185,6 +186,9 @@ static void shadow_visual_finish_frame(LONG next_flip){
         (long)(next_flip-1),shadow_pause_frames,shadow_pause_hits,shadow_pause_decodes,
         shadow_pause_refreshes,shadow_visual_total_us(shadow_pause_sample_ticks,shadow_mesh_capture_frequency),
         shadow_pause_sample_calls,shadow_s7_projections);
+      log_line(line);
+      snprintf(line,sizeof(line),"SHADOW-S8: flip=%ld mesh(local/checked)=%u/%u preserved=%u vertical=%u",
+        (long)(next_flip-1),shadow_s8_local,shadow_s8_checked,shadow_s8_preserved,shadow_s8_vertical);
       log_line(line);
     }
     snprintf(line,sizeof(line),"SHADOW-WALL-RECEIVER: flip=%ld mode=%s steep-player=%u native=%u expanded=%u max-quad-upward-extra-fixed=%llu; extent of receiver copies only, not wall polygon bounds",
@@ -334,26 +338,7 @@ static unsigned shadow_visual_owner(uintptr_t quad,LONG flip,int32_t position[3]
   }
   return match;
 }
-static SAVisualSlot *shadow_visual_slot(uintptr_t quad,LONG flip){
-  SAVisualSlot *old=NULL;
-  for(unsigned i=0;i<SA_VISUAL_CAP;++i){
-    SAVisualSlot *s=&shadow_visual_slots[i];
-    if(s->quad && s->flip==flip)continue;
-    if(s->cached_quad==quad)return s;
-    if(!old || !s->cache_valid || s->flip<old->flip)old=s;
-  }
-  return old;
-}
-static int shadow_visual_same(const SAVisualSlot *s,uintptr_t quad,uintptr_t owner,
-    const SAGeometry *g,const int32_t corners[4][3],unsigned pickup){
-  return s->cached_pickup==pickup && s->cache_valid &&
-    (shadow_atlas_mode?s->staged_valid:(s->alpha_valid && s->alpha_rgb==shadow_hd_rgb8 && s->texture)) &&
-    s->cached_quad==quad && s->cached_owner==owner &&
-    s->nv==g->nv && s->nt==g->nt && !memcmp(s->corners,corners,sizeof(s->corners)) &&
-    !memcmp(s->vertices,g->vertices,g->nv*sizeof(g->vertices[0])) &&
-    !memcmp(s->triangles,g->triangles,g->nt*sizeof(g->triangles[0])) &&
-    (shadow_atlas_mode || IDirectDrawSurface7_IsLost(s->texture)==DD_OK);
-}
+#include "shadow_actor_reuse.inc"
 static void shadow_visual_remember(SAVisualSlot *s,uintptr_t quad,uintptr_t owner,
     const SAGeometry *g,const int32_t corners[4][3],const SAReceiverFit *fit,unsigned pickup){
   s->cached_pickup=pickup;s->cache_valid=1;s->cached_quad=quad;s->cached_owner=owner;s->nv=g->nv;s->nt=g->nt;s->fit=*fit;
@@ -433,15 +418,18 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
   if(!slot){shadow_visual_limit(index,SA_LIMIT_POOL);return original;}
   const SAGeometry *geometry=&shadow_projection_mesh[index];
   uintptr_t owner=shadow_mesh_actors[index].owner;
-  if(shadow_visual_same(slot,original,owner,geometry,corners,pickup)){
+  unsigned clip=steep && shadow_visual_wall_clip;
+  if(shadow_visual_same(slot,original,owner,geometry,corners,pickup,clip)){
     fit=slot->fit;++shadow_visual_cache_hits;
   }else{
     uint64_t t=shadow_visual_clock(flip);
     int ok;
     if(shadow_s7_project){
       ++shadow_s7_projections;
-      ok=pickup?sa_project_pickup_s7(geometry,corners,shadow_projection_mask,&p,&fit):
-        sa_project_expanded_s7(geometry,corners,shadow_projection_mask,&p,&fit);
+      if(shadow_s8_raster)
+        ok=sa_project_s8(geometry,corners,shadow_projection_mask,&p,&fit,pickup);
+      else ok=pickup?sa_project_pickup_s7(geometry,corners,shadow_projection_mask,&p,&fit):
+          sa_project_expanded_s7(geometry,corners,shadow_projection_mask,&p,&fit);
     }else if(shadow_s4)
       ok=pickup?sa_project_pickup_fast(geometry,corners,shadow_projection_mask,&p,&fit):
         sa_project_expanded_fast(geometry,corners,shadow_projection_mask,&p,&fit);
@@ -459,7 +447,7 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
     unsigned cropped=pickup?
       sa_feather_cropped(shadow_projection_mask,shadow_projection_alpha,5,shadow_visual_pickup_peak):
       sa_feather_cropped(shadow_projection_mask,shadow_projection_alpha,4,shadow_visual_actor_peak);
-    if(steep && shadow_visual_wall_clip){
+    if(clip){
       unsigned removed=sa_clip_wall_top(shadow_projection_alpha,&fit,sa_receiver_top(corners));
       shadow_visual_wall_clipped_masks+=(removed!=0);
       shadow_visual_wall_clipped_texels+=removed;
@@ -479,6 +467,7 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
     }
     if(pickup){if(p.oblique)++shadow_visual_pickup_oblique;else ++shadow_visual_pickup_ortho;}
     shadow_visual_remember(slot,original,owner,geometry,corners,&fit,pickup);
+    slot->cached_clip=clip;
   }
   if(steep){
     int64_t extra=(int64_t)sa_receiver_top(corners)-sa_receiver_top(fit.corners);
@@ -535,6 +524,15 @@ static int shadow_visual_install(void){
     shadow_s7_project=s7 || (n==7u && !memcmp(upload,"project",7));
     snprintf(density_line,sizeof(density_line),"SHADOW-S7: paused pose reuse=%u optimized projection=%u",
       shadow_s7_pause,shadow_s7_project);
+    log_line(density_line);
+    n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_S8",upload,sizeof(upload));
+    unsigned s8=!n?(s7 && both):(n==1u && upload[0]=='1');
+    if(s8 || (n==4u && !memcmp(upload,"mesh",4)))shadow_s8_headers=shadow_s8_verify_mesh();
+    shadow_s8_reuse=s8 || (n==5u && !memcmp(upload,"reuse",5));
+    shadow_s8_log=s8 || (n==3u && !memcmp(upload,"log",3));
+    shadow_s8_raster=shadow_s7_project && (s8 || (n==6u && !memcmp(upload,"raster",6)));
+    snprintf(density_line,sizeof(density_line),"SHADOW-S8: mesh=%u reuse=%u log=%u raster=%u",
+      shadow_s8_headers,shadow_s8_reuse,shadow_s8_log,shadow_s8_raster);
     log_line(density_line);
   }
   if(shadow_atlas_mode)log_line(shadow_s6_pairs?

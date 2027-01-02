@@ -3879,7 +3879,11 @@ static int ui_transition_native43_handle_draw(
   return 1;
 }
 
+/* Scope the report writer to the shadow code only. */
+#include "shadow_actor_log.h"
+#define log_line shadow_log_line
 #include "shadow_material_trial.inc"
+#undef log_line
 #include "world_cutout_trial.inc"
 
 static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,DWORD flags) {
@@ -5601,7 +5605,9 @@ static HRESULT WINAPI hooked_flip(void *self, IDirectDrawSurface7 *target, DWORD
       !(*(const volatile DWORD *)(uintptr_t)0x00682950u) &&
       game_hwnd && GetForegroundWindow()==game_hwnd);
   native_text_begin_frame();
+  int shadow_log_active=shadow_log_begin();
   shadow_hd_finish_frame(count);
+  if(shadow_log_active)shadow_log_end();
   focus_timeline_pulse(1,count,self);
   if(debug_log_enabled &&
      InterlockedCompareExchange(&pause_on_focus_loss,0,0)==1) {

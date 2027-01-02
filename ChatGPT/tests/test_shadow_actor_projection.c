@@ -123,15 +123,17 @@ static void check_raster(void){
   }
 }
 static void check_small_pair(SA2 a,SA2 b,SA2 c,unsigned budget){
-  static uint8_t ref[SA_MASK_SIZE*SA_MASK_SIZE],s7[sizeof(ref)];
+  static uint8_t ref[SA_MASK_SIZE*SA_MASK_SIZE],s7[sizeof(ref)],s8[sizeof(ref)];
   memset(ref,0,sizeof(ref));
   if(budget&1u)for(unsigned j=0;j<sizeof(ref);j+=7)ref[j]=255;
-  memcpy(s7,ref,sizeof(ref));
+  memcpy(s7,ref,sizeof(ref));memcpy(s8,ref,sizeof(ref));
   SARasterBounds u=sa_vertex_bounds(a),v=sa_vertex_bounds(b),w=sa_vertex_bounds(c);
-  unsigned left=budget;
+  unsigned left=budget,left8=budget;
   int old=sa_raster_fitted_opt(ref,a,b,c,&budget,u,v,w,1);
   int now=sa_raster_fitted_opt(s7,a,b,c,&left,u,v,w,2);
+  int next=sa_raster_fitted_opt(s8,a,b,c,&left8,u,v,w,3);
   assert(old==now && budget==left && !memcmp(ref,s7,sizeof(ref)));
+  assert(old==next && budget==left8 && !memcmp(ref,s8,sizeof(ref)));
 }
 static void check_small_raster(void){
   const int n=SA_MASK_SIZE;
@@ -141,7 +143,7 @@ static void check_small_raster(void){
   assert(sa_small_coord(0x1p-20f)==0 && sa_small_coord(0x1p-19f)==1);
   /* Full-width extremes of the integer kernel, then one texel beyond it.
    * Exercise every winding and an insufficient budget. */
-  for(int w=1;w<=33;w++)for(int h=1;h<=33/w;h++){
+  for(int w=1;w<=SA_MEDIUM_CAP+1;w++)for(int h=1;h<=(SA_MEDIUM_CAP+1)/w;h++){
     SA2 a={1.f-(float)w/n,1.f-(float)h/n},b={1.f,a.v},c={a.u,1.f};
     check_small_pair(a,b,c,w*h);
     check_small_pair(a,c,b,w*h);
@@ -155,12 +157,25 @@ static void check_small_raster(void){
   check_small_pair(a,b,c,16);
   c.v=3.75f/n;
   assert(sa_raster_small(mask,a,b,c,0,4,0,4));
+  /* At exactly 96 texels move the horizontal edge onto pixel centers.
+   * Retry the original scanline solver, including on partial masks. */
+  b.u=12.f/n;c.v=8.f/n;
+  memset(mask,0,sizeof(mask));
+  assert(sa_raster_medium(mask,a,b,c,0,12,0,8));
+  a.v=b.v=.5f/n;
+  assert(!sa_raster_medium(mask,a,b,c,0,12,0,8));
+  check_small_pair(a,b,c,96);
+  check_small_pair(a,b,c,95);
   for(unsigned test=0;test<4096;++test){
     SA2 p[3];
-    int x=(int)(test%120),y=(int)((test*37)%120);
+    int x=(int)(test%112),y=(int)((test*37)%112);
     for(unsigned k=0;k<3;k++){
       rng=rng*1664525u+1013904223u;p[k].u=(x+(rng>>16)/16384.f)/n;
       rng=rng*1664525u+1013904223u;p[k].v=(y+(rng>>16)/8192.f)/n;
+      if(test>=2048u){
+        p[k].u=x/(float)n+3.f*(p[k].u-x/(float)n);
+        p[k].v=y/(float)n+2.f*(p[k].v-y/(float)n);
+      }
       assert(sa_small_coord(p[k].v)==(int)(p[k].v*n*SA_SMALL_SCALE));
     }
     float center=(x+.5f)/n;
@@ -200,6 +215,10 @@ static void check_s7_projection(void){
       int now=pickup?sa_project_pickup_s7(&g,floor,s7,&q,&h):
                      sa_project_expanded_s7(&g,floor,s7,&q,&h);
       assert(old==now && !memcmp(ref,s7,sizeof(ref)));
+      assert(!memcmp(&p,&q,sizeof(p)) && !memcmp(&f,&h,sizeof(f)));
+      memset(&h,0,sizeof(h));
+      assert(sa_project_s8(&g,floor,s7,&q,&h,pickup)==old);
+      assert(!memcmp(ref,s7,sizeof(ref)));
       assert(!memcmp(&p,&q,sizeof(p)) && !memcmp(&f,&h,sizeof(f)));
       assert((test<2)==old && p.budget==(test==2));
     }

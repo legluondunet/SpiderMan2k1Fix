@@ -104,7 +104,7 @@ def test_shadow_actor_partial_lock_fallback():
     assert "SPIDERMAN2K1FIX_SHADOW_UPLOAD" in visual
 
 @pytest.mark.skipif(not shutil.which("gcc"),reason="host C compiler unavailable")
-@pytest.mark.parametrize("name", ["overdraw","atlas","batch"])
+@pytest.mark.parametrize("name", ["overdraw","atlas","batch","reuse","log"])
 def test_shadow_s1_synthetic(tmp_path,name):
     exe=tmp_path/name
     subprocess.run(["gcc","-std=gnu11","-O2","-Wall","-Wextra","-Werror",
