@@ -497,7 +497,7 @@ void SpiderSDL3Universal_Init(const char *ini,void (*logger)(const char *)) {
   /* Mandatory SDL3 controller path, including exact-owner GAME OVER
    * confirmation; hook installation itself remains signature-gated. */
   gameover_trial_enabled=1;
-  /* Exact native game-owned CALL is mandatory; no request-2-only
+  /* Exact native game-owned CALL is mandatory; no request-only
    * keyboard fallback. Do not expose a user-switchable path. */
   gameover_native_owner_trial_enabled=1;
   spider_sdl3_universal_reset(&state);
@@ -507,7 +507,7 @@ void SpiderSDL3Universal_Init(const char *ini,void (*logger)(const char *)) {
     "11 game keyboard actions + native Pause; original DirectInput "
     "suspended only while selected, strict neutral-first and focus release");
   if(requested && gameover_trial_enabled && report)
-    report("SDL3-GAMEOVER: default-on SDL3 South/A/Cross confirmation; authenticated original native owner is mandatory; request-2-only fallback forbidden");
+    report("SDL3-GAMEOVER: default-on SDL3 South/A/Cross confirmation; authenticated original native owner is mandatory; requests 2 and 9 supported");
   if(requested && gameover_native_owner_trial_enabled) {
     int installed=spider_gameover_owner_install_hook();
     if(report)report(installed?
@@ -655,10 +655,8 @@ static int gameover_probe_read_u32(uintptr_t address,uint32_t *out) {
   memcpy(out,(const void *)address,sizeof(*out));
   return 1;
 }
-/* Read-only candidate correlation, also callable by the independent
- * passive owner observer. [0x60CFA4] is a pending transition request,
- * NOT an authoritative GAME OVER owner. The only caller that can inject
- * Return remains guarded by gameover_trial_enabled below. */
+/* Read-only correlation. The caller separately verifies that the
+ * original GAME OVER function is executing before routing Return. */
 static int gameover_trial_candidate(unsigned context,int menu,int gameplay,
     int bink,int native_pause) {
   uint32_t request=0,task=0,input_active=0,pause_ctx=0,menu_ctx=0;
@@ -673,8 +671,8 @@ static int gameover_trial_candidate(unsigned context,int menu,int gameplay,
      !gameover_probe_read_u32(0x0068293Cu,&dispatcher) ||
      !gameover_probe_read_u32(0x0054D38Cu,&transition))
     return 0;
-  return request==2u && task==0x14u && input_active==1u &&
-         !pause_ctx && !menu_ctx && !dispatcher && !transition;
+  return spider_sdl3_gameover_state_matches(request,task,input_active,
+                                            pause_ctx,menu_ctx,dispatcher,transition);
 }
 static int gameover_trial_confirm_only(
     const SpiderSDL3ControllerProfile *profile,
@@ -1274,9 +1272,7 @@ void SpiderSDL3Universal_OnFlip(HWND hwnd,int menu,int gameplay,
     return;
   }
   if(gameover_trial_enabled) {
-    /* A request-2 transition is only passive evidence. It is never
-     * sufficient to synthesize Return, even when the user opts into the
-     * confirmation trial without the new native-owner option. */
+    /* A transition request can remain set even in the main menu. */
     int candidate=gameover_trial_candidate(context,menu,gameplay,bink,native_pause);
     int owner_confirm=candidate && gameover_native_owner_trial_enabled &&
       gameover_native_owner_hook_installed &&

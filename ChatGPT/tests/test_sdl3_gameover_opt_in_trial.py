@@ -1,7 +1,7 @@
 """Fail-closed default-on GAME OVER controller confirmation.
 
-The exact original game-owned menu call is mandatory: request=2 alone
-cannot grant Return. Neutral/edge/focus behavior is independently tested;
+The exact original game-owned menu call is mandatory: neither request 2
+nor 9 alone can grant Return. Neutral/edge/focus behavior is independently tested;
 positive field logs do not replace native Windows hardware regression.
 """
 from pathlib import Path
@@ -43,10 +43,9 @@ def test_candidate_is_a_strict_read_only_runtime_probe():
                  "0x00682950u","0x00682948u","0x0068293Cu",
                  "0x0054D38Cu"):
         assert addr in block
-    for required in ("request==2u","task==0x14u","input_active==1u",
-                     "!pause_ctx","!menu_ctx","!dispatcher","!transition",
-                     "menu || !gameplay || bink || native_pause"):
-        assert required in block
+    assert "menu || !gameplay || bink || native_pause" in block
+    assert ("spider_sdl3_gameover_state_matches(request,task,input_active,"
+            "pause_ctx,menu_ctx,dispatcher,transition);") in "".join(block.split())
     for forbidden in ("SendInput(", "send_scan(", "update_keys(",
                       "VirtualProtect(", "WriteProcessMemory("):
         assert forbidden not in block
@@ -63,9 +62,33 @@ def test_trial_requires_stability_neutral_and_one_press(tmp_path):
     src.write_text(textwrap.dedent(r"""
        #include <assert.h>
        #include "sdl3_universal_policy.h"
+       static void check_dispatch(void) {
+         /* 0x455F56 dispatches requests 1..11. Confirm and F9 in the
+          * bank both reported (9, 0x14, 1, 0, 0, 0, 0). */
+         for(unsigned r=0;r<=12u;r++) {
+           int matches=spider_sdl3_gameover_state_matches(r,0x14u,1,0,0,0,0);
+           assert(matches==(r==2u || r==9u));
+           if(!matches)continue;
+           assert(!spider_sdl3_gameover_state_matches(r,0,1,0,0,0,0));
+           assert(!spider_sdl3_gameover_state_matches(r,0x14u,0,0,0,0,0));
+           assert(!spider_sdl3_gameover_state_matches(r,0x14u,1,1,0,0,0));
+           assert(!spider_sdl3_gameover_state_matches(r,0x14u,1,0,1,0,0));
+           assert(!spider_sdl3_gameover_state_matches(r,0x14u,1,0,0,1,0));
+           assert(!spider_sdl3_gameover_state_matches(r,0x14u,1,0,0,0,1));
+           SpiderSDL3GameOverTrial trial={0};
+           for(unsigned i=0;i<6u;i++)
+             assert(!spider_sdl3_gameover_trial_step(&trial,matches,1,0));
+           assert(spider_sdl3_gameover_trial_step(&trial,matches,0,1)==1u);
+           assert(spider_sdl3_gameover_trial_step(&trial,matches,0,1)==2u);
+           /* Native owner exits while the request is still set. */
+           assert(!spider_sdl3_gameover_trial_step(&trial,0,0,1));
+           assert(!trial.armed && !trial.consumed && !trial.stable_frames);
+         }
+       }
        int main(void) {
          SpiderSDL3GameOverTrial trial={0};
          unsigned i;
+         check_dispatch();
          /* Normal 3D is untouched even with a held South. */
          for(i=0;i<30u;i++)
            assert(spider_sdl3_gameover_trial_step(&trial,0,0,1)==0u);
