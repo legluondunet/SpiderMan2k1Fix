@@ -70,11 +70,12 @@ def test_s9_only_skips_quad_checks_and_keeps_common_submission():
     assert "render_s9=render_fast_queue_ready && len==1u && s9[0]=='1';" in CORE
     draw=CORE.split("static HRESULT WINAPI hooked_draw_primitive(",1)[1].split(
         "static HRESULT WINAPI hooked_draw_indexed_primitive(",1)[0]
-    before,shared=draw.split("submit_primitive:",1)
-    assert before.index("shadow_hd_probe_draw(")<before.index("if(render_s9_triangle(")
-    fast=before.split("if(render_s9_triangle(",1)[1].split("goto submit_primitive;",1)[0]
-    assert "v=maybe_correct_horplus(type,fvf,verts,count,small);" in fast
-    assert "return " not in fast
+    before,shared=draw.split("world_mapping:",1)
+    assert before.index("shadow_hd_probe_draw(")<before.index("render_s9_triangle(")
+    fast=before.split("if(fast_triangle){",1)[1].split("goto world_mapping;",1)[0]
+    assert "v=verts;" in fast and "return " not in fast
+    assert draw.count("maybe_correct_horplus(")==1
+    assert shared.index("maybe_correct_horplus(")<shared.index("native_queue_read_u32(")
     assert shared.index("native_queue_read_u32(")<shared.index("shadow_hd_registry_draw(")
     assert shared.index("shadow_hd_registry_draw(")<shared.index("world_cutout_draw(")
     assert shared.index("world_cutout_draw(")<shared.index("original_draw_primitive(")

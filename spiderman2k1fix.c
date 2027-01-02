@@ -3925,12 +3925,13 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
     int verified_hud_canvas=0;
     const void *v;
     void *draw_caller=__builtin_return_address(0);
-    if(render_s9_triangle(self,type,fvf,verts,count,draw_caller)){
+    const int fast_triangle=render_s9_triangle(self,type,fvf,verts,count,draw_caller);
+    if(fast_triangle){
       if(sample)++render_perf.triangles_fast;
       render_perf_phase(&sample,RP_EARLY);
       render_perf_phase(&sample,RP_LEGACY_UI);
-      v=maybe_correct_horplus(type,fvf,verts,count,small);
-      goto submit_primitive;
+      v=verts;
+      goto world_mapping;
     }
     if(ui_transition_native43_handle_draw(self,type,fvf,verts,count,flags,
                 draw_caller,&native43_result)) {
@@ -4042,17 +4043,19 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
       if(v==verts) v=maybe_correct_menubg43_title(
           self,type,fvf,verts,count,__builtin_return_address(0),small);
     }
+world_mapping:
     if(v==verts) v=maybe_correct_horplus(type,fvf,verts,count,small);
-    menubg43_probe_unmapped_art(self,"DrawPrimitive",type,fvf,
-       verts,count,__builtin_return_address(0),v!=verts);
-    /* Probe any genuine independent screen-size native tint candidate.
-     * Log original source geometry, never a corrected copy. */
-    ui_comp_probe_fullscreen_source(self,type,fvf,verts,count,native_esc_primitive);
+    if(!fast_triangle){
+      menubg43_probe_unmapped_art(self,"DrawPrimitive",type,fvf,
+         verts,count,__builtin_return_address(0),v!=verts);
+      /* Probe the original geometry before any screen-wide tint. */
+      ui_comp_probe_fullscreen_source(self,type,fvf,verts,count,native_esc_primitive);
+    }
     /* Check for a separate native HUD pass submitted after our
      * EndScene replay but before the next Flip. Such draws could appear
      * above the spider regardless of the compositor's pass order.
      * This probe logs ONLY; it never changes their game-owned drawing. */
-    if(debug_log_enabled &&
+    if(!fast_triangle && debug_log_enabled &&
        InterlockedCompareExchange(&ui_compositor_trial_enabled,0,0)==1 &&
        InterlockedCompareExchange(&ui_comp_last_overlay_flip,0,0)==
          InterlockedCompareExchange(&flip_count,0,0) &&
@@ -4080,7 +4083,6 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
      * inside a confirmed game-owned BeginScene/EndScene pair. Otherwise
      * keep the original draw path (even if state blocks are unsupported).
      * The old depth-only experiment stays disabled in compositor mode. */
-submit_primitive:
     /* All triangles still take the original depth, shadow, cutout and
      * driver paths in the same order, with the original return status. */
     render_perf_phase(&sample,RP_CANVAS);
