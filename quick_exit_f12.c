@@ -32,6 +32,7 @@
 #include "input_notacquired_retry.h"
 #include "gamepad_ui_profile.h"
 #include "sdl3_gamepad_probe.h"
+#include "sdl3_universal_gameplay.h"
 
 #define SPIDER_NATIVE_F12_POST ((BYTE *)(uintptr_t)0x00515373u)
 #define SPIDER_SHELL_MENU_TICK ((BYTE *)(uintptr_t)0x00493DD6u)
@@ -1900,6 +1901,7 @@ static BYTE __cdecl spider_probe_3d_native_input(
     DWORD mask,DWORD arg1,DWORD arg2) {
   BYTE request_before=0;
   BYTE original;
+  int pad_open=0;
   int esc_observe=escape_reader_trace && SpiderDI8Retry_EscapeReaderWindow();
   unsigned esc_before=esc_observe?*(const volatile BYTE *)(uintptr_t)0x006B792Du:0u;
   if(InterlockedCompareExchange(&sdl3_cutscene_reader_trace,0,0)==1)
@@ -1914,6 +1916,11 @@ static BYTE __cdecl spider_probe_3d_native_input(
       (*SPIDER_GAME_BINK_ACTIVE == 0u) && (*SPIDER_TRACE_TRANSITION_RAW == 0u) &&
       hwnd && GetForegroundWindow()==hwnd;
     original=SPIDER_NATIVE_3D_INPUT(mask,arg1,arg2);
+    /* The original reader (including physical Escape recovery) runs first.
+     * Only the verified gameplay open call may consume a new SDL3 press.
+     * Closing or entering another native branch cancels a stale request. */
+    if((DWORD)frame[1]==0x00440F39u || (DWORD)frame[1]==0x00440F7Cu)
+      pad_open=SpiderSDL3Universal_TakePauseRequest(escape_pause_scope,original);
     escape_pause_scope=previous;
     /* Field-confirmed Pause close: native 0x440F77 already accepted the
      * physical FF edge. It must not be replayed as a new open at 0x440F34
@@ -1981,6 +1988,8 @@ static BYTE __cdecl spider_probe_3d_native_input(
       }
     }
   }
+  /* Keep the native diagnostics above independent of the SDL3 handoff. */
+  if(pad_open)return (BYTE)pad_open;
   return original;
 }
 
@@ -3027,9 +3036,8 @@ static void restore_debug_raw_space_probes(void) {
 }
 
 /* Instrument all five exact original 3D input CALL sites or none.
- * This is passive runtime attribution only; original 0x50C180
- * result and stack ownership remain unchanged. No hidden fallback
- * to a synthetic SPACE or controller-7 process EXIT. */
+ * The probes observe original results. Only the gameplay Pause reader
+ * can additionally accept one pending controller press. */
 static int install_debug_3d_native_input_probes(void) {
   int i,j;
   for(i=0;i<SPIDER_NATIVE_3D_INPUT_SITES_COUNT;++i)
@@ -3060,8 +3068,9 @@ void SpiderQuickExitF12_InstallEscapeReaderTrace(void) {
   masks=InterlockedCompareExchange(&debug_newgame_native_input_probes_installed,0,0)==1 ||
         install_debug_3d_native_input_probes();
   if(keys || masks)escape_reader_trace=1;
+  SpiderSDL3Universal_SetPauseReader(masks);
   if(keys && masks)
-    say("ESC-READER: both raw-key and five native mask callsites active; original results unchanged");
+    say("ESC-READER: both raw-key and five native mask callsites active; SDL3 Pause handoff ready");
   else if(keys)
     say("ESC-READER: raw-key active; mask signature/install refused");
   else if(masks)
@@ -3074,6 +3083,7 @@ static void restore_debug_3d_native_input_probes(void) {
   int i;
   if(InterlockedCompareExchange(&debug_newgame_native_input_probes_installed,0,1)!=1)
     return;
+  SpiderSDL3Universal_SetPauseReader(0);
   for(i=0;i<SPIDER_NATIVE_3D_INPUT_SITES_COUNT;++i)
     restore_intro_tick_call(spider_native_3d_input_sites[i],
                             spider_native_3d_input_original[i]);

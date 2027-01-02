@@ -227,6 +227,29 @@ typedef void (__cdecl *SpiderQuadSubmit)(
     uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
 static SpiderQuadSubmit const quad_original=(SpiderQuadSubmit)(uintptr_t)0x00508550u;
 static unsigned quad_logged,quad_refused;
+static void (*quad_observer)(uintptr_t,uint32_t,uint32_t);
+static uintptr_t quad_owner;
+static int quad_observed_ready;
+int SpiderFOV_WorldQuadObserverReady(void){return quad_observed_ready;}
+void SpiderFOV_SetWorldQuadObserver(void (*observer)(uintptr_t,uint32_t,uint32_t)){
+  quad_observer=observer;
+}
+#if defined(__i386__)
+static void __cdecl quad_observe_entry(uintptr_t owner)
+  __asm__("spider_quad_observe_entry") __attribute__((used,noinline));
+static void __cdecl quad_observe_entry(uintptr_t owner){quad_owner=owner;}
+/* ESI is the exact current quad at both authenticated caller sites.
+ * Only installed for the explicit projection diagnostic. */
+static void __attribute__((naked,noinline,used)) quad_submit_observed(void){
+  __asm__ volatile("pushfl\n\tpushal\n\tpushl %esi\n\tcall spider_quad_observe_entry\n\taddl $4,%esp\n\tpopal\n\tpopfl\n\tjmp spider_quad_submit");
+}
+#endif
+static void __cdecl quad_submit(
+    uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,
+    uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,
+    uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,
+    uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t)
+    __asm__("spider_quad_submit") __attribute__((used,noinline));
 static void __cdecl quad_submit(
     uint32_t x0,uint32_t y0,uint32_t z0,uint32_t u0,uint32_t v0,uint32_t c0,
     uint32_t x1,uint32_t y1,uint32_t z1,uint32_t u1,uint32_t v1,uint32_t c1,
@@ -265,8 +288,16 @@ static void __cdecl quad_submit(
       say(line);
     }
   }
+  /* Exactly one native call, bitwise forwarding all non-X arguments.
+   * Snapshot the observer and owner before invoking native queue code. */
+  void (*observer)(uintptr_t,uint32_t,uint32_t)=quad_observer;
+  uintptr_t owner=quad_owner;
+  uint32_t first=0;
+  quad_owner=0;
+  if(observer && owner)first=*(const volatile uint32_t *)(uintptr_t)0xac08f4u;
   quad_original(x0,y0,z0,u0,v0,c0,x1,y1,z1,u1,v1,c1,
                 x2,y2,z2,u2,v2,c2,x3,y3,z3,u3,v3,c3);
+  if(observer && owner)observer(owner,first,*(const volatile uint32_t *)(uintptr_t)0xac08f4u);
 }
 
 int SpiderFOV_InstallWorldQuadCorrection(void) {
@@ -305,9 +336,18 @@ int SpiderFOV_InstallWorldQuadCorrection(void) {
     say("WORLD-QUAD-FOV: correction refused; original signature mismatch");return 0;
   }
   first=base+0xa1a9;second=base+0xa367;
-  rel=(DWORD)((uintptr_t)quad_submit-(uintptr_t)(first+5));
+  uintptr_t target=(uintptr_t)quad_submit;
+#if defined(__i386__)
+  {
+    char trace[8];
+    DWORD n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_PROJECTION_TRACE",trace,sizeof(trace));
+    if(n!=1u || trace[0]!='1')n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_SILHOUETTES",trace,sizeof(trace));
+    if(n==1u && trace[0]=='1')target=(uintptr_t)quad_submit_observed;
+  }
+#endif
+  rel=(DWORD)(target-(uintptr_t)(first+5));
   memcpy(replacement[0]+1,&rel,4);
-  rel=(DWORD)((uintptr_t)quad_submit-(uintptr_t)(second+5));
+  rel=(DWORD)(target-(uintptr_t)(second+5));
   memcpy(replacement[1]+1,&rel,4);
   /* Both CALLs are on the same native 4 KiB page. Preflight both,
    * make the complete span writable once, then publish both. */
@@ -320,6 +360,9 @@ int SpiderFOV_InstallWorldQuadCorrection(void) {
   if(!VirtualProtect(first,(SIZE_T)(second+5-first),old,&restored))
     say("WORLD-QUAD-FOV: warning: native page protection restoration failed");
   installed=1;
+#if defined(__i386__)
+  quad_observed_ready=(target==(uintptr_t)quad_submit_observed);
+#endif
   say("WORLD-QUAD-FOV: native world-quad projection correction installed; two exact calls, X only");
   return 1;
 }

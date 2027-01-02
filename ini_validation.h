@@ -69,7 +69,7 @@ static const char *const spider_ini_legacy_input[]={
   "ExperimentalAltLatchRecovery"
 };
 static const char *const spider_ini_display[]={
-  "Resolution","AspectRatio","Brightness","FPSLimit","FOV",
+  "Resolution","AspectRatio","Brightness","FPSLimit","ShowFPS","FOV",
   "ExperimentalFOVAspect","ExperimentalFOVHorPlus",
   "ExperimentalMenu4x3","ExperimentalMediaAspect","ExperimentalMediaBlt4x3",
   "ExperimentalMediaBltKnownSizes","ExperimentalIntroSourceAspect","ExperimentalMediaBltAnySize",

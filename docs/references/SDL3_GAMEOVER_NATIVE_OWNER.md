@@ -15,8 +15,11 @@ worked experimentally on PS3 and EasySMX, but request 2 is NOT a scene ID:
 four independently identified instruction sites set it:
 `0x004459BD`, `0x00455BE9`, `0x004B28B3`, `0x004BE027`.
 
-The original top-level controller dispatches request 2 through
-`0x00455F56` to `0x00455F5D`, writes
+The original top-level controller dispatches **both 2 and 9** through
+`0x00455F56` to `0x00455F5D`. The one-based jump table at `0x00456274`
+has eleven entries. Only the slots at `0x00456278` and `0x00456294`
+point to this handler. The offline inspector checks both routes.
+The common handler writes
 `[0x0054A510]=0x14` at `0x00455F5E`, waits for native cleanup, and
 calls the **original GAME OVER screen** at this exact site:
 
@@ -60,25 +63,21 @@ game-owned menu: it invokes `0x0047D830` **exactly once** on the
 original game thread, returns its unchanged `EAX`, and tracks whether
 the specific original GAME OVER function is currently executing.
 
-`[Input] ExperimentalSDL3GameOverConfirm=1` is now **the default** for
-SDL3 universal gameplay, including valid legacy INIs missing the key.
-Newly generated INIs write `=1`. **Explicit `=0` disables** this
-feature. The name remains for backward compatibility with old INIs.
-The optional `ExperimentalSDL3GameOverNativeOwner=1` is a
-hook-only diagnostic and is never required for confirmation.
+SDL3 universal gameplay includes this routing automatically. The old
+experimental INI switches for confirmation and owner detection are retired.
 
 The bridge can send one buffered Enter for a new, isolated
 South/Cross/A press only when all of these conditions hold:
 
 - The original `0x0047D830` GAME OVER owner is actively executing
   inside the authentic, exact-signature-verified CALL wrapper.
-- The game is foreground; a mapped controller has been explicitly
-  Start-selected, neutral-armed, and is still the active owner.
+- The game is in the foreground and the mapped controller is active
+  and neutral-armed, including automatic single-controller selection.
 - The original 3D/gameplay renderer is active; native 2D, Pause,
   Bink/video and other known input owners are not.
-- The original seven-word state corroboration passes (including
-  request 2, task 0x14 and active input). It is **never** accepted on
-  its own; a native owner is independently mandatory.
+- The original seven-word state corroboration passes (request 2 or 9,
+  task 0x14, active input and no competing contexts or transition).
+  The native owner is independently mandatory.
 - Six stable game Flips precede a full neutral frame followed by
   one new South press; a held/chorded button or ambiguous axis input
   is not a confirmation.
@@ -88,7 +87,7 @@ Space/Jump. On focus loss, controller handoff and owner exit, input
 routing returns to normal. The original EXE file is never modified
 on disk; source signature, relative displacement and memory page
 protection failures log `hook REFUSED` and **block any Enter**.
-No legacy request-2-only injection survives.
+Neither request can trigger Enter on its own.
 
 ### Hardware evidence and remaining validation
 
@@ -109,16 +108,13 @@ and directional input continued to function normally in gameplay.
 No game crash, invalid-INI repair or unverified hook attempt appeared
 in that log.
 
-The default-on integration is based on this successful source-verified
-opt-in runtime test, plus regression tests for strict owner checking.
-A **fresh default-on build** must still receive one consolidated
-hardware smoke test (RETRY, QUIT, movement, Jump, ESC Pause,
-focus/Alt+Tab, opt-out `=0`). Native Windows hardware behavior
-is not yet verified by the Proton trace. Do not merge until final
-review, CI and this final smoke are complete.
-
-The independent `ExperimentalSDL3GameOverOwnerProbe=1` enables
-bounded, read-only native-state comparison and may remain disabled
-during ordinary play.
+**2027-01-02 Windows**, build `v2.0.0-6174eba`. During a bank defeat
+the native owner was active, and both a controller confirmation and F9
+recorded the tuple `(9, 0x14, 1, 0, 0, 0, 0)`. The old request-2 filter
+rejected it before the stable-frame counter could advance. Request 9
+also persisted after the owner exited. The regression test covers both
+dispatch paths and the separate ownership requirement. A new hardware
+run should confirm RETRY and QUIT and check that holding South through
+the transition does not confirm the next menu.
 
 legluondunet assisted by ChatGPT (OpenAI)

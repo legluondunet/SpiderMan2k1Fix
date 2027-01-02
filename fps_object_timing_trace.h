@@ -1,11 +1,14 @@
 #ifndef SPIDER_FPS_OBJECT_TIMING_TRACE_H
 #define SPIDER_FPS_OBJECT_TIMING_TRACE_H
-/* Diagnostic only, opt-in with FPSTimingTrace. The five retail CALL instructions
+/* Native timing observers, plus explicitly opt-in shared actor-step trial.
+ * The five retail CALL instructions
  * and their surrounding bytes were authenticated by the maintainer's preflight.
  * Install on the game Flip thread; original native calls run exactly once.
- * Only CALL operands are patched. No object, counter, AI, or limiter writes. */
+ * Only CALL operands are patched. Default path leaves all objects unchanged;
+ * test N changes only the verified per-step object delta, never clocks. */
 #include "fps_trigger_wait_trace.h"
 #include "fps_script_wait_trial.h"
+#include "fps_body_step_policy.h"
 #define FPS_OBJ_SITES 5u
 #define FPS_OBJ_CLASSES 32u
 #define FPS_OBJ_WINDOW_LIMIT 128u
@@ -42,6 +45,15 @@ static unsigned fps_obj_calls,fps_obj_dropped,fps_obj_class_dropped;
 static unsigned fps_obj_windows,fps_obj_frames;
 static int fps_obj_attempted,fps_obj_installed,fps_obj_active,fps_obj_busy;
 static DWORD fps_obj_thread;
+/* Test N: independent opt-in shared actor delta. The fixed-logic
+ * scheduler opens the scope only around one regular 30Hz update.
+ * No global clock writes, native stamps or elapsed accumulators changed. */
+static unsigned fps_body_step_mode,fps_body_step_candidate;
+typedef struct FPSBodyStepStats {
+    unsigned candidates,seen,player,verified,player_verified,applied,player_applied;
+    unsigned from1,from3,refused;
+} FPSBodyStepStats;
+static FPSBodyStepStats fps_body_step_stats;
 
 static uint32_t fps_obj_u32(const void *p,uintptr_t off) {
     return *(const volatile uint32_t *)((uintptr_t)p+off);
@@ -123,7 +135,39 @@ static void fps_obj_observe(unsigned site,void *obj,void *edx) {
     if(i==FPS_OBJ_CLASSES)++fps_obj_class_dropped;
     fps_obj_busy=0;
 }
-#define FPS_OBJ_WRAPPER(n) static void __attribute__((fastcall)) fps_obj_wrap##n(void *p,void *d){fps_obj_observe(n,p,d);}
+/* Run the existing native call and all existing observers exactly once.
+ * Normalize the shared per-step delta only AFTER their raw timing census
+ * and BEFORE either native animation advance or virtual actor update.
+ * The persistent timestamp and accumulated elapsed clock stay native. */
+static void fps_obj_dispatch(unsigned site,void *obj,void *edx){
+    uint32_t tick,stamp,acc,dt;
+    unsigned candidate=fps_body_step_candidate,player;
+    volatile BYTE *p=(volatile BYTE*)obj;
+    FPSBodyStepStats *w=&fps_body_step_stats;
+    if(!candidate || !fps_body_step_mode || !obj || fps_obj_busy ||
+       GetCurrentThreadId()!=fps_obj_thread || fps_obj_gated() ||
+       (site!=0u && site!=2u) ||
+       !fps_body_step_eligible(fps_body_step_mode,candidate,site,p[4],p[0x141],
+           (*(const volatile uint16_t*)(p+0x46u)&4u)!=0u)){
+        fps_obj_observe(site,obj,edx);return;
+    }
+    player=fps_obj_u32(obj,0)==0x53c464u;
+    ++w->seen;w->player+=player;
+    tick=fps_obj_clock();stamp=fps_obj_u32(obj,0x7cu);acc=fps_obj_u32(obj,0x84u);
+    fps_obj_observe(site,obj,edx);
+    dt=fps_obj_u32(obj,0x80u);
+    if(!fps_body_step_verified(candidate,tick,fps_obj_clock(),stamp,
+        fps_obj_u32(obj,0x7cu),acc,fps_obj_u32(obj,0x84u),dt,fps_obj_gated())){
+        ++w->refused;return;
+    }
+    ++w->verified;w->player_verified+=player;
+    if(dt==1u)++w->from1;else ++w->from3;
+    if(fps_body_step_mode==2u){
+        *(volatile uint32_t*)(p+0x80u)=2u;
+        ++w->applied;w->player_applied+=player;
+    }
+}
+#define FPS_OBJ_WRAPPER(n) static void __attribute__((fastcall)) fps_obj_wrap##n(void *p,void *d){fps_obj_dispatch(n,p,d);}
 FPS_OBJ_WRAPPER(0)
 FPS_OBJ_WRAPPER(1)
 FPS_OBJ_WRAPPER(2)

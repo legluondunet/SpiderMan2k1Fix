@@ -50,6 +50,12 @@ SIGNATURES = {
         (0x00455BE9, "c7 05 a4 cf 60 00 02 00 00 00"),
     "other_mode_two_writer_third":
         (0x004BE027, "c7 05 a4 cf 60 00 02 00 00 00"),
+    "controller_request_read":
+        (0x00455F24, "a1 a4 cf 60 00"),
+    "controller_one_based_dispatch_range":
+        (0x00455F4C, "48 83 f8 0a 0f 87 a8 02 00 00"),
+    "controller_dispatch":
+        (0x00455F56, "ff 24 85 74 62 45 00"),
     "controller_mode_two_jump_target":
         (0x00455F5D, "53"),
     "native_gameover_screen_owner_call":
@@ -117,6 +123,10 @@ def inspect(data: bytes) -> dict:
         raise InvalidExecutable("the source GAME OVER text pointer changed")
     if read_va(data, sections, pointer, 10) != b"game over\0":
         raise InvalidExecutable("the original GAME OVER string changed")
+    targets = struct.unpack("<11I", read_va(data, sections, 0x00456274, 44))
+    requests = [r for r, target in enumerate(targets, 1) if target == 0x00455F5D]
+    if requests != [2, 9]:
+        raise InvalidExecutable("unexpected GAME OVER dispatch table")
     return {
         "verified_original_sha256": RETAIL_SHA256,
         "verified_site_count": len(SIGNATURES),
@@ -138,6 +148,7 @@ def inspect(data: bytes) -> dict:
             "0x004459BD", "0x00455BE9", "0x004BE027"
         ],
         "controller_mode_two_screen": {
+            "shared_gameover_requests": requests,
             "source_verified_exclusive_call": "0x00455F91 -> 0x0047D830",
             "original_task_write": "[0x0054A510] = 0x14 at 0x00455F5E",
             "screen_entry": "0x0047D830",

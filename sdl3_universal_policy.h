@@ -163,6 +163,31 @@ enum {
   SPIDER_UNIVERSAL_CTX_BINK=2,
   SPIDER_UNIVERSAL_CTX_NATIVE_PAUSE=3
 };
+/* SDL samples at Flip, while gameplay checks Pause inside its own update.
+ * Retain ONE rising edge across render-only frames, including a release.
+ * The deadline only prevents replay after a stall. It never delays input. */
+typedef struct {
+  uint32_t owner,queued_ms;
+} SpiderSDL3PauseRequest;
+static inline void spider_sdl3_pause_queue(SpiderSDL3PauseRequest *p,
+    uint32_t id,uint32_t now) {
+  if(!p->owner && id) {
+    p->owner=id;
+    p->queued_ms=now;
+  }
+}
+static inline int spider_sdl3_pause_valid(SpiderSDL3PauseRequest *p,
+    uint32_t id,uint32_t now,int gameplay) {
+  if(!gameplay || id!=p->owner || (uint32_t)(now-p->queued_ms)>150u)
+    p->owner=0;
+  return p->owner!=0;
+}
+static inline int spider_sdl3_pause_take(SpiderSDL3PauseRequest *p,
+    uint32_t id,uint32_t now,int eligible,int original) {
+  if(!spider_sdl3_pause_valid(p,id,now,eligible))return 0;
+  p->owner=0; /* A simultaneous native Escape already satisfies this press. */
+  return !original;
+}
 /* Keep a menu-confirm synthetic key down during one additional original
  * Flip so DirectInput can observe it. Never defer release more than once.
  * This applies ONLY to menu Confirm, not Bink/3D/Game Over/Pause pulses. */
@@ -299,9 +324,19 @@ static inline int spider_sdl3_universal_step(SpiderSDL3UniversalState *state,
   return 1;
 }
 
-/* Strictly opt-in GAME OVER/RETRY/QUIT Enter trial.
- * The native pending request 2 is NOT a unique scene identifier. The
- * caller must additionally verify exact runtime state and foreground;
+/* Retail dispatch at 0x455F56 sends both requests to 0x455F5D.
+ * Request 9 can outlive the menu. This state only corroborates
+ * the authenticated 0x47D830 owner and cannot authorize input alone. */
+static inline int spider_sdl3_gameover_state_matches(
+    uint32_t request,uint32_t task,uint32_t input_active,
+    uint32_t pause_ctx,uint32_t menu_ctx,
+    uint32_t dispatcher,uint32_t transition) {
+  return (request==2u || request==9u) && task==0x14u && input_active==1u &&
+         !pause_ctx && !menu_ctx && !dispatcher && !transition;
+}
+
+/* GAME OVER/RETRY/QUIT confirmation.
+ * The caller must additionally verify the native owner and foreground;
  * we only produce one edge after six stable candidate frames and a full
  * neutral frame, never by carrying an already held South across scenes.
  * 0=normal gameplay, 1=Enter once, 2=consume until fully neutral. */

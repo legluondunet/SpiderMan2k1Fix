@@ -2,6 +2,8 @@
 #define SPIDER_FPS_LOGIC_LOOP_TRACE_H
 #include <math.h>
 #include "fps_aim_reticle_interp.h"
+#include "fps_anim_transition_policy.h"
+#include "fps_anim_step_policy.h"
 /* Diagnostic boundaries plus a branch-only 60 FPS simulation trial.
  * The trial requires existing opt-in FPSTimingTrace and a 60 FPS cap.
  * Native timing counters are never overwritten; temporary render transforms are restored.
@@ -32,6 +34,10 @@ typedef struct FPSLogicWindow {
     FPSAnimStats anim[2][FPS_ANIM_SITES+1u]; /* final bucket: player only */
     unsigned anim_samples,anim_dropped;
     unsigned opportunities,skipped,cam_run,cam_skip,cam_refused,missed_steps;
+    unsigned present_regular,present_adjusted,present_hist[7];
+    unsigned anim_step_candidates,anim_step_calls,anim_step_player,anim_step_from1,anim_step_from3;
+    unsigned anim_step_player_from1,anim_step_player_from3,anim_step_unexpected;
+    unsigned anim_step_applied,anim_step_player_applied;
 } FPSLogicWindow;
 static FPSLogicWindow fps_logic_stats;
 static FPSLogicSample fps_logic_prev;
@@ -51,6 +57,55 @@ static int fps_fixed_step(FPSFixedClock *c,unsigned elapsed,unsigned *missed){
     c->credit=total%2u;
     if(steps>1u)*missed+=steps-1u;
     return steps!=0u;
+}
+/* Trial: quantized native tick sampling may alternate 0/2 even when
+ * consecutive successful presentations are one 60Hz interval apart.
+ * Prefer one tick in that case, but keep the exact cumulative native
+ * tick budget within +/- one tick. Never smooth a slow/nonconsecutive
+ * presentation; never write native counters. */
+typedef struct FPSPresentClock {
+    int debt;
+    uint32_t flip;
+    int64_t end;
+    unsigned valid;
+} FPSPresentClock;
+static FPSPresentClock fps_present_clock;
+static unsigned fps_present_trial;
+/* Test K: audit the common animation clock independently of the renderer.
+ * 1 = measure, 2 = normalize only authenticated regular pairs. */
+static unsigned fps_anim_step_trial,fps_anim_step_ticks;
+static FPSAnimStepClock fps_anim_step_clock;
+static unsigned fps_present_ticks(FPSPresentClock *c,unsigned native,int regular){
+    int balance,wanted=1;
+    if(!regular || native>2u)return native;
+    balance=c->debt+(int)native;
+    if(balance-wanted>1)wanted=balance-1;
+    if(balance-wanted<-1)wanted=balance+1;
+    c->debt=balance-wanted;
+    return (unsigned)wanted;
+}
+/* Use the preceding successful foreground Flip timestamp, independent
+ * of logging. Require consecutive distinct Flip serials and an active
+ * authenticated 60 FPS limiter. Baseline/failed samples cannot smooth. */
+static int fps_present_regular(FPSPresentClock *c){
+#ifdef SPIDER_FPS_PACING_TRACE_H
+    uint32_t flip=(uint32_t)spider_pacing.previous.flip;
+    int64_t end=spider_pacing.previous.end,freq=spider_pacing.frequency,elapsed;
+    int regular=0;
+    if(freq<=0 || end<=0 || !spider_pacing.limiter_gameplay_ready ||
+       !spider_pacing.limiter_gameplay_ready() ||
+       spider_pacing.thread!=(LONG)GetCurrentThreadId()){
+        c->valid=0;return 0;
+    }
+    if(c->valid && flip-c->flip==1u && end>c->end){
+        elapsed=end-c->end;
+        regular=elapsed>=freq/75 && elapsed<=freq/50;
+    }
+    c->flip=flip;c->end=end;c->valid=1;
+    return regular;
+#else
+    (void)c;return 0;
+#endif
 }
 typedef struct FPSFixedSample {
     FPSLogicSample logic;
@@ -79,8 +134,18 @@ static void fps_logic_reset(void){
     memset(&fps_logic_stats,0,sizeof(fps_logic_stats));
     fps_logic_valid=0;fps_logic_pending_render=0;
 }
+/* Pacing comparisons also need the bounded fixed-logic/pose census.
+ * Unlike FPSTimingTrace, this does not arm unrelated level, script,
+ * save-state or keyboard probes, nor change interpolation mode. */
+static int fps_logic_pacing_watch(void){
+#ifdef SPIDER_FPS_PACING_TRACE_H
+    return fps_timing_fixed60 && spider_pacing.enabled;
+#else
+    return 0;
+#endif
+}
 static int fps_logic_watch(void){
-    return fps_logic_eligible && fps_timing_enabled &&
+    return fps_logic_eligible && (fps_timing_enabled || fps_logic_pacing_watch()) &&
         GetCurrentThreadId()==fps_timing_thread &&
         fps_logic_windows<FPS_LOGIC_MAX_WINDOWS;
 }
@@ -96,30 +161,64 @@ static void fps_anim_count(FPSAnimStats *a,uint32_t dt,uint32_t after,
 }
 static void fps_anim_observe(unsigned site,void *obj,void *edx){
     FPSAnimStats *a;
-    const volatile BYTE *p=(const volatile BYTE *)obj;
-    uint32_t dt;
+    volatile BYTE *p=(volatile BYTE *)obj;
+    uint32_t dt,after;
     unsigned dir,frame,fraction,done,player,phase,frame_changed,fraction_changed,finished;
-    uint32_t after;
-    if(!obj || (!fps_logic_in_update && !fps_logic_in_render) || !fps_logic_watch()){
+    int watch,eligible,override;
+    if(!obj || (!fps_logic_in_update && !fps_logic_in_render) ||
+       GetCurrentThreadId()!=fps_timing_thread){
         fps_anim_original(obj,edx);return;
     }
-    if(fps_logic_stats.anim_samples>=FPS_ANIM_SAMPLE_LIMIT){
+    watch=fps_logic_watch();
+    if(watch && fps_logic_stats.anim_samples>=FPS_ANIM_SAMPLE_LIMIT){
         if(fps_logic_stats.anim_dropped<UINT32_MAX)++fps_logic_stats.anim_dropped;
+        watch=0;
+    }
+    if(!watch && !(fps_anim_step_trial==2u && fps_logic_in_update && fps_anim_step_ticks)){
         fps_anim_original(obj,edx);return;
     }
-    ++fps_logic_stats.anim_samples;
     phase=fps_logic_in_update?0u:1u;
-    a=&fps_logic_stats.anim[phase][site];
-    /* Every field except the opaque player-class label is accessed by
-     * the authenticated native animation routine itself. It makes no
-     * further calls and does not free or replace the live actor. */
+    /* The authenticated native animation routine accesses these fields,
+     * makes no further calls, and cannot free/replace the object. */
     dt=*(const volatile uint32_t *)(p+0x80);
     frame=*(const volatile uint16_t *)(p+0x128);
     fraction=*(const volatile uint16_t *)(p+0x146);
     dir=p[0x141];done=p[0x142];
     player=*(const volatile uint32_t *)p==0x53c464u;
+    eligible=fps_anim_step_trial && !phase &&
+        fps_anim_step_override(fps_anim_step_ticks,dt,dir);
+    override=eligible && fps_anim_step_trial==2u;
+    if(eligible && watch){
+        ++fps_logic_stats.anim_step_calls;
+        if(override){
+            ++fps_logic_stats.anim_step_applied;
+            if(player)++fps_logic_stats.anim_step_player_applied;
+        }
+        if(dt==1u)++fps_logic_stats.anim_step_from1;
+        else ++fps_logic_stats.anim_step_from3;
+        if(player){
+            ++fps_logic_stats.anim_step_player;
+            if(dt==1u)++fps_logic_stats.anim_step_player_from1;
+            else ++fps_logic_stats.anim_step_player_from3;
+        }
+    }
+    /* Restore the exact input delta BEFORE the caller can use it for
+     * physics, AI or scripts. In mode 1 nothing is written. */
+    if(override)*(volatile uint32_t *)(p+0x80)=2u;
     fps_anim_original(obj,edx);
     after=*(const volatile uint32_t *)(p+0x80);
+    if(override){
+        *(volatile uint32_t *)(p+0x80)=dt;
+        if(after!=2u){
+            if(watch)++fps_logic_stats.anim_step_unexpected;
+            fps_anim_step_trial=1u;
+            fps_timing_log("FPS-ANIM-STEP: unexpected native delta output; normalization disabled, audit only");
+        }
+        after=dt; /* report original delta in pre-existing census */
+    }
+    if(!watch)return;
+    ++fps_logic_stats.anim_samples;
+    a=&fps_logic_stats.anim[phase][site];
     frame_changed=frame!=*(const volatile uint16_t *)(p+0x128);
     fraction_changed=fraction!=*(const volatile uint16_t *)(p+0x146);
     finished=!done && p[0x142]!=0;
@@ -191,7 +290,7 @@ static int fps_fixed_same(const FPSFixedSample *a,const FPSFixedSample *b){
 typedef struct FPSInterpPose {
     int32_t pos[3];
     int16_t basis[9];
-    uint16_t anim_frame,anim_frac;
+    uint16_t anim_frame,anim_frac,anim_clip,render_flags;
     uint32_t vtable,model;
 } FPSInterpPose;
 typedef struct FPSInterpHistory {
@@ -220,6 +319,11 @@ static uint32_t fps_interp_frame;
 static unsigned fps_interp_phase;
 static volatile int32_t fps_interp_shadow_pos[3];
 static volatile int16_t fps_interp_shadow_basis[9];
+/* Camera-only opt-in. The rigid actor/bone validator remains unchanged. */
+static unsigned fps_interp_camera_guard;
+/* Opt-in coherent native root/pose at animation selector boundaries. */
+static unsigned fps_anim_transition_guard,fps_anim_transition_lines;
+static unsigned fps_interp_camera_guard_applied,fps_interp_camera_guard_relative,fps_interp_camera_guard_relative_refused;
 
 typedef void (__cdecl *FPSInterpCameraCall)(void *,void *,void *);
 typedef void (__cdecl *FPSInterpBodyCall)(void *,int);
@@ -241,6 +345,40 @@ static int fps_interp_basis_valid(const int16_t b[9]){
         -(int64_t)b[1]*((int64_t)b[3]*b[8]-(int64_t)b[5]*b[6])
         +(int64_t)b[2]*((int64_t)b[3]*b[7]-(int64_t)b[4]*b[6]);
     return det>0;
+}
+/* Observed native camera bases can retain scale/shear (Gram diagonal
+ * error up to 0.112, determinant down to 0.888 in recorded trajectories).
+ * Admit a small, positive, invertible affine envelope for the CAMERA
+ * ONLY. Reject mirrors, singular matrices, strong shear and scale.
+ * The midpoint must independently pass the same guard, in both phases. */
+static int fps_interp_camera_affine_valid(const int16_t b[9]){
+    const int64_t unit=4096LL*4096LL,volume=4096LL*4096LL*4096LL;
+    int64_t det;
+    unsigned i,j,k;
+    for(i=0;i<3u;++i)for(j=i;j<3u;++j){
+        int64_t dot=0,expected=(i==j?unit:0),tol=(i==j?unit/8:unit/16);
+        for(k=0;k<3u;++k)dot+=(int64_t)b[i*3u+k]*b[j*3u+k];
+        if(dot<expected-tol || dot>expected+tol)return 0;
+    }
+    det=(int64_t)b[0]*((int64_t)b[4]*b[8]-(int64_t)b[5]*b[7])
+        -(int64_t)b[1]*((int64_t)b[3]*b[8]-(int64_t)b[5]*b[6])
+        +(int64_t)b[2]*((int64_t)b[3]*b[7]-(int64_t)b[4]*b[6]);
+    return det>volume*4/5 && det<volume*6/5;
+}
+static void fps_interp_affine_average(const int16_t a[9],const int16_t b[9],int16_t out[9]){
+    unsigned i;
+    for(i=0;i<9u;++i){
+        int32_t sum=(int32_t)a[i]+b[i];
+        out[i]=(int16_t)((sum+(sum<0?-1:1))/2);
+    }
+}
+static int fps_interp_camera_affine_pair(const int16_t a[9],const int16_t b[9],int16_t mid[9]){
+    if(!fps_interp_camera_affine_valid(a)||!fps_interp_camera_affine_valid(b))return 0;
+    fps_interp_affine_average(a,b,mid);
+    return fps_interp_camera_affine_valid(mid);
+}
+static int fps_interp_camera_guard_needed(const int16_t a[9],const int16_t b[9]){
+    return fps_interp_camera_guard && (!fps_interp_basis_valid(a)||!fps_interp_basis_valid(b));
 }
 static int fps_interp_normalize(double q[4]){
     double n=sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3]);
@@ -284,7 +422,8 @@ static int fps_interp_same_transform(const FPSInterpPose *a,const FPSInterpPose 
     return !memcmp(a->pos,b->pos,sizeof(a->pos)) && !memcmp(a->basis,b->basis,sizeof(a->basis));
 }
 static int fps_interp_same_anim(const FPSInterpPose *a,const FPSInterpPose *b){
-    return a->anim_frame==b->anim_frame && a->anim_frac==b->anim_frac;
+    return a->anim_frame==b->anim_frame && a->anim_frac==b->anim_frac &&
+        (!fps_anim_transition_guard || a->anim_clip==b->anim_clip);
 }
 static void fps_interp_seed(FPSInterpHistory *h,uint32_t key,uint32_t frame,const FPSInterpPose *p){
     h->valid=1;h->adjacent=0;h->key=key;h->frame=frame;h->current=*p;
@@ -324,7 +463,10 @@ static void fps_interp_sample(FPSInterpHistory *h,FPSInterpCounts *s,
     }
     if(max_delta/units>s->max_world_delta)s->max_world_delta=max_delta/units;
     if((uint64_t)max_delta>(uint64_t)FPS_INTERP_JUMP*units){++s->large_jump;return;}
-    if(!phase){
+    if(units==1u && fps_interp_camera_guard_needed(h->previous.basis,h->current.basis)){
+        if(!fps_interp_camera_affine_pair(h->previous.basis,h->current.basis,basis)){++s->invalid_basis;return;}
+        if(!phase)memcpy(basis,h->previous.basis,sizeof(basis));
+    }else if(!phase){
         if(!fps_interp_basis_valid(h->previous.basis)||!fps_interp_basis_valid(h->current.basis)){++s->invalid_basis;return;}
         memcpy(basis,h->previous.basis,sizeof(basis));
     }else if(!memcmp(h->previous.basis,h->current.basis,sizeof(basis)))memcpy(basis,h->current.basis,sizeof(basis));
@@ -353,7 +495,117 @@ static int fps_interp_read_body(uintptr_t actor,FPSInterpPose *p){
     p->model=((uint32_t)type<<16)|model;
     memcpy(p->pos,data+8,sizeof(p->pos));memcpy(p->basis,data+0x164,sizeof(p->basis));
     memcpy(&p->anim_frame,data+0x128,2);memcpy(&p->anim_frac,data+0x146,2);
+    memcpy(&p->anim_clip,data+0x12a,2); /* same native selector as FPSBoneIdentity.clip */
+    memcpy(&p->render_flags,data+0x12c,2);
     return 1;
+}
+/* Test O: read-only per-presentation census. Same pre-render sample at
+ * native 30 and fixed 60; only fixed 60 already has body/bone hooks.
+ * No new native hooks, decoder calls, or change to interpolation policy.
+ * Batch the bounded lines to avoid opening the log once per presentation. */
+#define FPS_POSE_AUDIT_LIMIT 7200u
+#define FPS_POSE_AUDIT_BATCH 16u
+static struct {
+    unsigned checked,enabled,active,lines,pending,used;
+    uint32_t player,frame,tick,resource,dt;
+    unsigned dir,done,body,phase,root_applied,camera_applied,bones,count;
+    uint32_t native_hash,draw_hash;
+    FPSInterpPose pre,draw;
+    char buffer[FPS_POSE_AUDIT_BATCH*768u];
+} fps_pose_audit;
+
+/* R4: opt-in, read-only joint census. Each accepted midpoint records the
+ * actual endpoint and submitted part matrices, before native renderer swaps.
+ * This intentionally makes no assumptions about a precomputed pose's
+ * hierarchy, and does not change any interpolation or draw decision.
+ * Binary words are logged as bytewise little-endian hex, batched after render. */
+#define FPS_JOINT_AUDIT_LIMIT 2400u
+#define FPS_JOINT_AUDIT_BATCH 8u
+#define FPS_JOINT_AUDIT_LINE 10240u
+static struct {
+    unsigned enabled,parent_supported,lines,pending,used;
+    char buffer[FPS_JOINT_AUDIT_BATCH*FPS_JOINT_AUDIT_LINE];
+} fps_joint_audit;
+static void fps_joint_audit_flush(void){
+    if(!fps_joint_audit.pending)return;
+    fps_timing_log(fps_joint_audit.buffer);
+    fps_joint_audit.pending=fps_joint_audit.used=0;
+}
+static void fps_joint_audit_enable(void){
+    char mode[4];
+    /* The hierarchy decoder reads the exact parent-index table here.
+     * Its interpretation is authenticated only for format 0x2c. */
+    static const BYTE parent_read[]={0x8b,0x4c,0x24,0x18,0x8b,0xb7,0x34,0x01,0x00,0x00,
+        0x25,0xff,0xff,0x00,0x00,0x8b,0x51,0x20,0x33,0xc9,0x66,0x8b,0x0c,0x42};
+    fps_joint_audit.enabled=fps_pose_audit.enabled &&
+        GetEnvironmentVariableA("SPIDERMAN2K1FIX_JOINT_AUDIT",mode,sizeof(mode))==1u && mode[0]=='1';
+    if(!fps_joint_audit.enabled)return;
+    fps_joint_audit.parent_supported=fps_timing_sig(0x434149u,parent_read,sizeof(parent_read));
+    fps_timing_log("FPS-JOINT-AUDIT: ACTIVE read-only phase1 old/current/submitted matrices; little-endian i16[9+3]; parent table only authenticated hierarchy; batch=8 limit=2400");
+}
+
+static void fps_pose_audit_begin(void){
+    FPSLogicSample logic;
+    unsigned char anim[2];
+    char mode[4];
+    fps_pose_audit.active=0;
+    if(!fps_pose_audit.checked){
+        fps_pose_audit.checked=1;
+        fps_pose_audit.enabled=fps_timing_enabled &&
+            GetEnvironmentVariableA("SPIDERMAN2K1FIX_POSE_AUDIT",mode,sizeof(mode))==1u && mode[0]=='1';
+        if(fps_pose_audit.enabled)
+            fps_timing_log("FPS-POSE-AUDIT: read-only pre-render snapshots at 30/60; fixed-60 body/bone observation; batch=16 limit=7200");
+        fps_joint_audit_enable();
+    }
+    if(!fps_pose_audit.enabled || !fps_logic_eligible || !fps_timing_enabled ||
+       fps_pose_audit.lines>=FPS_POSE_AUDIT_LIMIT || !fps_logic_sample(&logic) ||
+       !fps_timing_read(0x6a9038u,&fps_pose_audit.player,4) ||
+       !fps_interp_read_body(fps_pose_audit.player,&fps_pose_audit.pre) ||
+       fps_pose_audit.pre.vtable!=0x53c464u ||
+       !fps_timing_read((uintptr_t)fps_pose_audit.player+0x80u,&fps_pose_audit.dt,4) ||
+       !fps_timing_read((uintptr_t)fps_pose_audit.player+0x141u,anim,sizeof(anim)))return;
+    fps_pose_audit.frame=logic.frame;fps_pose_audit.tick=logic.tick;
+    fps_pose_audit.resource=logic.resource;fps_pose_audit.dir=anim[0];fps_pose_audit.done=anim[1];
+    fps_pose_audit.body=fps_pose_audit.phase=fps_pose_audit.root_applied=fps_pose_audit.camera_applied=0;
+    fps_pose_audit.bones=fps_pose_audit.count=0;
+    fps_pose_audit.native_hash=fps_pose_audit.draw_hash=0;
+    memset(&fps_pose_audit.draw,0,sizeof(fps_pose_audit.draw));
+    fps_pose_audit.active=1;
+}
+static uint32_t fps_pose_audit_hash(const void *p,size_t bytes){
+    const unsigned char *a=(const unsigned char*)p;uint32_t h=2166136261u;
+    for(size_t i=0;i<bytes;++i)h=(h^a[i])*16777619u;
+    return h;
+}
+static void fps_pose_audit_end(void){
+    char line[768];
+    unsigned n;
+    const FPSInterpPose *a=&fps_pose_audit.pre,*b=&fps_pose_audit.draw;
+    if(!fps_pose_audit.active){fps_joint_audit_flush();return;}
+    if(fps_joint_audit.pending>=FPS_JOINT_AUDIT_BATCH ||
+       fps_joint_audit.lines==FPS_JOINT_AUDIT_LIMIT)fps_joint_audit_flush();
+    fps_pose_audit.active=0;
+    int len=snprintf(line,sizeof(line),
+        "FPS-POSE-SAMPLE: cap=%u epoch=%u seq=%u resource=%08lx sim=%lu tick=%lu clip=%u frame=%u frac=%u dt=%lu dir=%u done=%u root=%ld,%ld,%ld basis=%d,%d,%d,%d,%d,%d,%d,%d,%d body=%u phase=%u root_applied=%u camera=%u draw_clip=%u draw_frame=%u draw_frac=%u draw_root=%ld,%ld,%ld draw_basis=%d,%d,%d,%d,%d,%d,%d,%d,%d bones=%u count=%u native_hash=%08lx draw_hash=%08lx",
+        fps_timing_script_cap,fps_logic_epoch,fps_pose_audit.lines,
+        (unsigned long)fps_pose_audit.resource,(unsigned long)fps_pose_audit.frame,(unsigned long)fps_pose_audit.tick,
+        a->anim_clip,a->anim_frame,a->anim_frac,(unsigned long)fps_pose_audit.dt,fps_pose_audit.dir,fps_pose_audit.done,
+        (long)a->pos[0],(long)a->pos[1],(long)a->pos[2],
+        a->basis[0],a->basis[1],a->basis[2],a->basis[3],a->basis[4],a->basis[5],a->basis[6],a->basis[7],a->basis[8],
+        fps_pose_audit.body,fps_pose_audit.phase,fps_pose_audit.root_applied,fps_pose_audit.camera_applied,
+        b->anim_clip,b->anim_frame,b->anim_frac,(long)b->pos[0],(long)b->pos[1],(long)b->pos[2],
+        b->basis[0],b->basis[1],b->basis[2],b->basis[3],b->basis[4],b->basis[5],b->basis[6],b->basis[7],b->basis[8],
+        fps_pose_audit.bones,fps_pose_audit.count,(unsigned long)fps_pose_audit.native_hash,(unsigned long)fps_pose_audit.draw_hash);
+    if(len<=0 || (unsigned)len>=sizeof(line))return;
+    n=(unsigned)len;
+    if(fps_pose_audit.used+n+2u>sizeof(fps_pose_audit.buffer))return;
+    if(fps_pose_audit.used)fps_pose_audit.buffer[fps_pose_audit.used++]='\n';
+    memcpy(fps_pose_audit.buffer+fps_pose_audit.used,line,n+1u);
+    fps_pose_audit.used+=n;++fps_pose_audit.pending;++fps_pose_audit.lines;
+    if(fps_pose_audit.pending==FPS_POSE_AUDIT_BATCH || fps_pose_audit.lines==FPS_POSE_AUDIT_LIMIT){
+        fps_timing_log(fps_pose_audit.buffer);
+        fps_pose_audit.pending=fps_pose_audit.used=0;
+    }
 }
 static FPSInterpHistory *fps_interp_slot(uint32_t key,uint32_t frame){
     FPSInterpHistory *candidate=NULL;
@@ -477,21 +729,24 @@ static void fps_interp_disable(const char *reason){
  * components at the midpoint, with the original rigid guard/fallback
  * for large turns. This is camera-only, opt-in. */
 static int fps_interp_affine_mid(const int16_t a[9],const int16_t b[9],int16_t out[9]){
-    unsigned i;
-    for(i=0;i<9u;++i){
-        int32_t sum=(int32_t)a[i]+b[i];
-        out[i]=(int16_t)((sum+(sum<0?-1:1))/2);
-    }
+    fps_interp_affine_average(a,b,out);
     return fps_interp_basis_valid(out);
 }
 static int fps_interp_build_candidate(const FPSInterpPose *a,const FPSInterpPose *b,unsigned phase,unsigned units,FPSInterpPose *out){
     int16_t mid[9];unsigned i;
-    if(!fps_interp_basis_valid(a->basis)||!fps_interp_basis_valid(b->basis))return 0;
+    int relaxed=units==1u && fps_interp_camera_guard_needed(a->basis,b->basis);
+    if(relaxed){
+        if(!fps_interp_camera_affine_pair(a->basis,b->basis,mid))return 0;
+    }else if(!fps_interp_basis_valid(a->basis)||!fps_interp_basis_valid(b->basis))return 0;
     *out=*b;
     for(i=0;i<3u;++i){
         int64_t d=(int64_t)b->pos[i]-a->pos[i];
         if(d> (int64_t)FPS_INTERP_JUMP*units || d< -(int64_t)FPS_INTERP_JUMP*units)return 0;
         out->pos[i]=(int32_t)((int64_t)a->pos[i]+(phase?d/2:0));
+    }
+    if(relaxed){
+        memcpy(out->basis,phase?mid:a->basis,sizeof(out->basis));
+        return 1;
     }
     /* Preserve an unchanged quantized native matrix bit-for-bit. Validate
      * the shortest route in both halves, including potential camera cuts. */
@@ -521,7 +776,7 @@ static int fps_interp_peek(const FPSInterpHistory *h,uint32_t key,uint32_t frame
  * the renderer subtracts the source position before applying that view.
  * Keep the previous endpoint exact. At the midpoint, interpolate C^T*B and
  * C^T*(P-Cpos), then reconstruct with the very same drawn camera. */
-static int fps_interp_relative_basis(const int16_t c[9],const int16_t b[9],int16_t out[9],int inverse){
+static int fps_interp_relative_basis_raw(const int16_t c[9],const int16_t b[9],int16_t out[9],int inverse){
     unsigned i,j,k;
     for(i=0;i<3u;++i)for(j=0;j<3u;++j){
         int64_t v=0;
@@ -530,7 +785,10 @@ static int fps_interp_relative_basis(const int16_t c[9],const int16_t b[9],int16
         if(v<-32768 || v>32767)return 0;
         out[i*3u+j]=(int16_t)v;
     }
-    return fps_interp_basis_valid(out);
+    return 1;
+}
+static int fps_interp_relative_basis(const int16_t c[9],const int16_t b[9],int16_t out[9],int inverse){
+    return fps_interp_relative_basis_raw(c,b,out,inverse) && fps_interp_basis_valid(out);
 }
 /* The animated-body path uses C^T for the camera-relative transform.
  * C is no longer assumed orthogonal in affine mode. Reconstruct with
@@ -538,7 +796,7 @@ static int fps_interp_relative_basis(const int16_t c[9],const int16_t b[9],int16
 static int fps_interp_camera_inv_transpose(const int16_t c[9],double out[9]){
     double m[9],det;
     unsigned i,j;
-    if(!fps_interp_basis_valid(c))return 0;
+    if(!fps_interp_basis_valid(c) && !(fps_interp_camera_guard && fps_interp_camera_affine_valid(c)))return 0;
     for(i=0;i<9u;++i)m[i]=c[i]/4096.0;
     for(i=0;i<3u;++i)for(j=0;j<3u;++j){
         unsigned i1=(i+1u)%3u,i2=(i+2u)%3u,j1=(j+1u)%3u,j2=(j+2u)%3u;
@@ -593,6 +851,21 @@ static int fps_interp_relative_candidate(const FPSInterpHistory *h,const FPSInte
         result.pos[i]=(int32_t)(v+(v<0?-0.5:0.5));
     }
     if(memcmp(c0->basis,c1->basis,sizeof(c0->basis))){
+        if(affine && fps_interp_camera_guard_needed(c0->basis,c1->basis)){
+            /* These intermediates contain camera scale by construction.
+             * The final world actor basis must still pass the original
+             * strict rigid guard; otherwise keep its world midpoint. */
+            if(!fps_interp_relative_basis_raw(c0->basis,old->basis,a,1) ||
+               !fps_interp_relative_basis_raw(c1->basis,body->basis,b,1)){
+                ++fps_interp_camera_guard_relative_refused;return 0;
+            }
+            fps_interp_affine_average(a,b,m);
+            if(!fps_interp_reconstruct_affine_basis(inv,m,result.basis)){
+                ++fps_interp_camera_guard_relative_refused;return 0;
+            }
+            ++fps_interp_camera_guard_relative;
+            *draw=result;return 1;
+        }
         if(!fps_interp_relative_basis(c0->basis,old->basis,a,1) ||
            !fps_interp_relative_basis(c1->basis,body->basis,b,1))return 0;
         if(!memcmp(a,b,sizeof(a)))memcpy(m,a,sizeof(m));
@@ -870,16 +1143,20 @@ typedef struct FPSBoneStats {
     unsigned player_joint_hold,player_joint_nonrigid,player_joint_ambiguous,player_translation_refused,player_clip_reset,player_cache_reset;
     unsigned player_translation_pairs,player_translation_large,player_translation_hold,player_translation_max;
     unsigned npc_direct,npc_tween,npc_hierarchy,npc_path_refused,npc_count_refused;
+    unsigned transition_body,transition_player,transition_phase0,transition_phase1;
+    unsigned transition_bones,transition_player_bones;
 } FPSBoneStats;
 typedef struct FPSBoneScope {
     void *actor;
     FPSInterpHistory *slot;
-    unsigned applied;
+    unsigned applied,transition;
+    const FPSInterpPose *draw_root;
 } FPSBoneScope;
 static FPSBoneHistory fps_bone_histories[FPS_INTERP_SLOTS];
 static FPSBoneStats fps_bone_stats;
 static FPSBoneScope fps_bone_scope;
 static unsigned fps_bone_installed;
+static unsigned fps_pose_rebase,fps_pose_rebase_lines;
 typedef void *(__cdecl *FPSBoneCall)(void *);
 static FPSBoneCall const fps_bone_original=(FPSBoneCall)(uintptr_t)0x433d60u;
 static unsigned fps_bone_npc_probe_lines;
@@ -1096,8 +1373,353 @@ static int fps_bone_sample(FPSBoneHistory *h,const FPSBoneIdentity *id,uint32_t 
     if(!h->blend_valid){++fps_bone_stats.invalid;if(player)++fps_bone_stats.player_invalid;return 0;}
     return 1;
 }
+/* Test P: the native render path combines root and decoded part matrices,
+ * with native part translations scaled by 1/16 (0x4755f1..0x47561d).
+ * A clip switch may re-express the same physical pose in a rotated /
+ * relocated root. Blending root and parts independently is not invariant
+ * to this change of coordinates. Compose both endpoints in world space,
+ * interpolate each part there, and encode in the *actual* drawn root.
+ * The native simulation and the previous presentation remain untouched. */
+static int fps_pose_rebase_candidate(const FPSInterpPose *a,const FPSInterpPose *b){
+    int64_t dot=0;unsigned i;
+    if(a->anim_clip==b->anim_clip)return 0;
+    for(i=0;i<9u;++i)dot+=(int64_t)a->basis[i]*b->basis[i];
+    /* trace(Ra^T Rb) < 1+2*cos(45deg); also admit a large origin shift.
+     * Gate on the change of representation, not a clip or level ID. */
+    if(dot<40503782LL)return 1;
+    for(i=0;i<3u;++i){
+        int64_t d=(int64_t)b->pos[i]-a->pos[i];
+        if(d>262144LL || d< -262144LL)return 1;
+    }
+    return 0;
+}
+static int fps_pose_rebase_parts(const FPSInterpPose *a,const FPSInterpPose *b,
+    const FPSInterpPose *root,const FPSBoneMatrix *old,const FPSBoneMatrix *now,
+    FPSBoneMatrix *out,unsigned count){
+    double invt[9];unsigned i,j,k;
+    if(!count || count>FPS_BONE_MAX || ((a->render_flags|b->render_flags)&2u) ||
+       !fps_interp_basis_valid(a->basis) || !fps_interp_basis_valid(b->basis) ||
+       !fps_interp_basis_valid(root->basis) ||
+       !fps_interp_camera_inv_transpose(root->basis,invt))return 0;
+    for(i=0;i<count;++i){
+        int16_t wa[9],wb[9],mid[9],rot[9];
+        double d[3];
+        if(!fps_interp_relative_basis(a->basis,old[i].basis,wa,0) ||
+           !fps_interp_relative_basis(b->basis,now[i].basis,wb,0))return 0;
+        if(!memcmp(wa,wb,sizeof(wa)))memcpy(mid,wa,sizeof(mid));
+        else if(!fps_interp_mid_basis(wa,wb,mid))return 0;
+        /* invt is (R^T)^-1; its transpose is R^-1. */
+        for(j=0;j<3u;++j)for(k=0;k<3u;++k){
+            double v=0;unsigned l;
+            for(l=0;l<3u;++l)v+=invt[l*3u+j]*mid[l*3u+k];
+            if(!(v>=-32767.0 && v<=32767.0))return 0;
+            rot[j*3u+k]=(int16_t)(v+(v<0?-0.5:0.5));
+        }
+        if(!fps_interp_basis_valid(rot))return 0;
+        memcpy(out[i].basis,rot,sizeof(rot));
+        /* Convert 20.12 root positions to native part units (16/world).
+         * Subtract the actual rendered origin, not a theoretical midpoint. */
+        for(j=0;j<3u;++j){
+            d[j]=((double)a->pos[j]+b->pos[j]-2.0*root->pos[j])/512.0;
+            for(k=0;k<3u;++k)
+                d[j]+=((double)a->basis[j*3u+k]*old[i].pos[k]+
+                       (double)b->basis[j*3u+k]*now[i].pos[k])/8192.0;
+        }
+        for(j=0;j<3u;++j){
+            double v=0;
+            for(k=0;k<3u;++k)v+=invt[k*3u+j]*d[k];
+            if(!(v>=-32767.0 && v<=32767.0))return 0;
+            out[i].pos[j]=(int16_t)(v+(v<0?-0.5:0.5));
+        }
+    }
+    return 1;
+}
+/* Verify one rooted, acyclic, in-range parent table. A self-parent is
+ * the native hierarchy root; absence of a verified tree is not an error. */
+static int fps_joint_audit_tree(const uint16_t *parent,unsigned n){
+    unsigned i,k,p,roots=0;
+    if(!n || n>FPS_BONE_MAX)return 0;
+    for(i=0;i<n;++i){
+        if(parent[i]>=n)return 0;
+        if(parent[i]==i)++roots;
+    }
+    if(roots!=1u)return 0;
+    for(i=0;i<n;++i){
+        p=i;
+        for(k=0;k<n && parent[p]!=p;++k)p=parent[p];
+        if(k==n)return 0;
+    }
+    return 1;
+}
+/* R5: repair only the submitted phase-1 positions. The HIER chunk is
+ * independent of the animation format (including cached matrices). Its
+ * loader stores the payload at resource+0x20, and the decoder reads u16
+ * parent indices. Require its exact header, length and rooted tree.
+ * If absent, learn only unambiguous rigid attachments from native poses.
+ * This experiment is player-only; no level/clip/part IDs are hardcoded. */
+static unsigned fps_joint_coherence,fps_joint_hier_supported;
+typedef struct FPSJointCoherence {
+    FPSBoneIdentity id;
+    FPSBoneMatrix ref[FPS_BONE_MAX];
+    uint64_t candidates[FPS_BONE_MAX];
+    uint16_t parent[FPS_BONE_MAX];
+    uint32_t last_frame;
+    unsigned valid,source,observations,ready,edges,applied,changed,refused,logs;
+} FPSJointCoherence;
+static FPSJointCoherence fps_joint_coh;
+static int fps_joint_native_tree(const FPSBoneIdentity *id,uint32_t render_offset,uint16_t *parent){
+    uint32_t ptr,header[2];
+    if(!fps_joint_hier_supported || !id->count || id->count>FPS_BONE_MAX ||
+       id->count!=id->render_count || id->resource>255u || render_offset!=68u*id->resource)return 0;
+    return fps_timing_read(0x6b2460u+render_offset,&ptr,4) && ptr>=8u &&
+        fps_timing_read(ptr-8u,header,sizeof(header)) && header[0]==0x52454948u &&
+        header[1]==2u*id->count &&
+        fps_timing_read(ptr,parent,id->count*sizeof(*parent)) &&
+        fps_joint_audit_tree(parent,id->count);
+}
+static double fps_joint_norm2(const double v[3]){
+    return v[0]*v[0]+v[1]*v[1]+v[2]*v[2];
+}
+static void fps_joint_local(const FPSBoneMatrix *p,const FPSBoneMatrix *c,double out[3]){
+    unsigned i,k;
+    for(i=0;i<3u;++i){
+        out[i]=0;
+        for(k=0;k<3u;++k)out[i]+=(double)p->basis[k*3u+i]*((int)c->pos[k]-p->pos[k])/4096.0;
+    }
+}
+static int fps_joint_close(const double a[3],const double b[3],double ratio){
+    double v[3],lim=fps_joint_norm2(a)*ratio*ratio;
+    unsigned i;
+    if(lim<64.0)lim=64.0; /* native fixed-point rounding: 8 part units */
+    for(i=0;i<3u;++i)v[i]=a[i]-b[i];
+    return fps_joint_norm2(v)<=lim;
+}
+/* A forest is allowed: uncertain or animated attachments are roots. */
+static int fps_joint_forest(const uint16_t *parent,unsigned n){
+    unsigned i,k,p;
+    if(!n || n>FPS_BONE_MAX)return 0;
+    for(i=0;i<n;++i)if(parent[i]>=n)return 0;
+    for(i=0;i<n;++i){
+        p=i;
+        for(k=0;k<n && parent[p]!=p;++k)p=parent[p];
+        if(k==n)return 0;
+    }
+    return 1;
+}
+static void fps_joint_coh_report_tree(FPSJointCoherence *s){
+    char line[512];unsigned i;int used;
+    if(s->logs>=12u)return;
+    ++s->logs;
+    used=snprintf(line,sizeof(line),"FPS-JOINT-COHERENCE: source=%s count=%u observations=%u edges=%u parents=",
+        s->source==1u?"HIER":"inferred",s->id.count,s->observations,s->edges);
+    if(used<0 || (size_t)used>=sizeof(line))return;
+    for(i=0;i<s->id.count;++i){
+        int add=snprintf(line+used,sizeof(line)-(size_t)used,"%s%u",i?",":"",(unsigned)s->parent[i]);
+        if(add<0 || (size_t)add>=sizeof(line)-(size_t)used)return;
+        used+=add;
+    }
+    fps_timing_log(line);
+}
+static void fps_joint_coh_seed(FPSJointCoherence *s,const FPSBoneIdentity *id,uint32_t render_offset,
+    const FPSBoneMatrix *ref,uint32_t frame){
+    uint16_t tree[FPS_BONE_MAX];unsigned c,p;
+    memset(s,0,sizeof(*s));s->id=*id;s->valid=1;s->last_frame=frame-1u;
+    memcpy(s->ref,ref,id->count*sizeof(*ref));
+    s->source=fps_joint_native_tree(id,render_offset,tree)?1u:2u;
+    if(s->source==1u){
+        /* An authenticated native hierarchy stays valid even for animated
+         * local translations. Vet the actual endpoints in the repair,
+         * rather than deleting an authoritative link on a moving joint. */
+        memcpy(s->parent,tree,id->count*sizeof(*tree));
+        s->edges=id->count-1u;s->ready=1;fps_joint_coh_report_tree(s);return;
+    }
+    for(c=0;c<id->count;++c){
+        s->parent[c]=(uint16_t)c;
+        for(p=0;p<id->count;++p){
+            double v[3];
+            if(p==c || !fps_interp_basis_valid(ref[p].basis))continue;
+            fps_joint_local(&ref[p],&ref[c],v);
+            /* A coincident origin cannot identify a parent reliably. */
+            if(fps_joint_norm2(v)>=256.0)s->candidates[c]|=UINT64_C(1)<<p;
+        }
+    }
+}
+/* Eliminate candidates contradicted by either native endpoint. Do not
+ * learn from the submitted/interpolated pose. After the warm-up retain
+ * only unique links, keep vetting them, and permanently drop a link if
+ * later native evidence contradicts it. Never guess a cyclic graph. */
+static void fps_joint_coh_observe(FPSJointCoherence *s,const FPSBoneIdentity *id,uint32_t render_offset,
+    const FPSBoneMatrix *old,const FPSBoneMatrix *now,uint32_t frame){
+    unsigned c,p,edges=0,threshold,was_ready,old_edges;
+    uint16_t tree[FPS_BONE_MAX];
+    if(!s->valid || !fps_bone_same_skeleton(&s->id,id)){
+        s->valid=s->ready=0;
+        for(p=0;p<id->count;++p)if(!fps_interp_basis_valid(old[p].basis))return;
+        fps_joint_coh_seed(s,id,render_offset,old,frame);
+    }
+    if(s->last_frame==frame)return;
+    s->last_frame=frame;
+    if(!memcmp(old,now,id->count*sizeof(*old)))return;
+    if(s->source==2u){
+        for(p=0;p<id->count;++p)if(!fps_interp_basis_valid(old[p].basis) || !fps_interp_basis_valid(now[p].basis))return;
+    }
+    if(s->observations<UINT32_MAX)++s->observations;
+    if(s->source==1u)return;
+    threshold=60u;
+    for(c=0;c<id->count;++c){
+        uint64_t bits=s->candidates[c];
+        for(p=0;p<id->count;++p)if(bits&(UINT64_C(1)<<p)){
+            double ref[3],a[3],b[3];
+            if(!fps_interp_basis_valid(old[p].basis) || !fps_interp_basis_valid(now[p].basis)){
+                /* An unsupported basis is not evidence against topology. */
+                continue;
+            }
+            fps_joint_local(&s->ref[p],&s->ref[c],ref);
+            fps_joint_local(&old[p],&old[c],a);
+            fps_joint_local(&now[p],&now[c],b);
+            if(!fps_joint_close(ref,a,0.045) || !fps_joint_close(ref,b,0.045))
+                s->candidates[c]&=~(UINT64_C(1)<<p);
+        }
+        bits=s->candidates[c];
+        tree[c]=(uint16_t)c;
+        if(bits && !(bits&(bits-1u))){
+            for(p=0;p<id->count;++p)if(bits&(UINT64_C(1)<<p)){tree[c]=(uint16_t)p;++edges;break;}
+        }
+    }
+    if(s->observations<threshold)return;
+    was_ready=s->ready;old_edges=s->edges;
+    s->ready=edges>=id->count/2u && fps_joint_forest(tree,id->count);
+    s->edges=edges;
+    if(!s->ready)return;
+    memcpy(s->parent,tree,id->count*sizeof(*tree));
+    if(!was_ready || old_edges!=edges)fps_joint_coh_report_tree(s);
+    /* Once established, no further activation of ambiguous links. */
+    for(c=0;c<id->count;++c)
+        if(tree[c]==c)s->candidates[c]=0;
+}
+/* Preserve the native attachment in the actual interpolated parent's
+ * basis. Compose positions parent-first; orientations, root, simulation,
+ * endpoints and native caches remain untouched. Entire result is committed
+ * atomically. For an unstable/unusable edge preserve its baseline relative
+ * displacement while inheriting any accepted parent translation. */
+static int fps_joint_coh_positions(const uint16_t *parent,unsigned n,
+    const FPSBoneMatrix *old,const FPSBoneMatrix *now,FPSBoneMatrix *draw){
+    FPSBoneMatrix result[FPS_BONE_MAX];unsigned done[FPS_BONE_MAX]={0},pass,c,k,j,changed=0,total=0;
+    if(!fps_joint_forest(parent,n))return -1;
+    memcpy(result,draw,n*sizeof(*draw));
+    for(pass=0;pass<n && total<n;++pass){
+        for(c=0;c<n;++c){
+            unsigned p=parent[c];double a[3],b[3],v[3],inv[9];int stable;
+            if(done[c] || (p!=c && !done[p]))continue;
+            done[c]=1;++total;
+            if(p==c)continue;
+            stable=fps_interp_basis_valid(old[p].basis) && fps_interp_basis_valid(now[p].basis) &&
+                fps_interp_basis_valid(draw[p].basis);
+            if(stable){
+                fps_joint_local(&old[p],&old[c],a);fps_joint_local(&now[p],&now[c],b);
+                stable=fps_joint_close(a,b,0.03) && fps_joint_norm2(a)>=256.0 &&
+                    fps_interp_camera_inv_transpose(draw[p].basis,inv);
+            }
+            if(stable)for(j=0;j<3u;++j)v[j]=(a[j]+b[j])*0.5;
+            for(j=0;j<3u;++j){
+                double pos=result[p].pos[j];
+                if(stable){
+                    for(k=0;k<3u;++k)pos+=inv[j*3u+k]*v[k];
+                }else pos+=(int)draw[c].pos[j]-draw[p].pos[j];
+                /* The native part translation is an i16. Reject a result
+                 * exceeding the native range or a very large correction. */
+                if(!(pos>=-32768.0 && pos<=32767.0) || fabs(pos-draw[c].pos[j])>4096.0)return -1;
+                result[c].pos[j]=(int16_t)(int32_t)(pos+(pos<0?-0.5:0.5));
+            }
+            if(memcmp(result[c].pos,draw[c].pos,sizeof(result[c].pos)))++changed;
+        }
+    }
+    if(total!=n)return -1;
+    memcpy(draw,result,n*sizeof(*draw));
+    return (int)changed;
+}
+static void fps_joint_coh_apply(const FPSBoneIdentity *id,uint32_t render_offset,FPSBoneHistory *h){
+    FPSJointCoherence *s=&fps_joint_coh;int changed;
+    if(!fps_joint_coherence || !fps_interp_phase)return;
+    fps_joint_coh_observe(s,id,render_offset,h->old,h->current,fps_interp_frame);
+    if(!s->ready)return;
+    /* Identical native poses need no adjustment, except when the existing
+     * root-rebase midpoint has itself changed the part matrices. */
+    if(!memcmp(h->old,h->current,id->count*sizeof(*h->old)) &&
+       !memcmp(h->current,h->draw,id->count*sizeof(*h->draw)))return;
+    changed=fps_joint_coh_positions(s->parent,id->count,h->old,h->current,h->draw);
+    if(changed<0){++s->refused;return;}
+    ++s->applied;s->changed+=(unsigned)changed;
+}
+static void fps_joint_coh_enable(void){
+    char mode[4];
+    static const BYTE loader[]={0x3d,0x48,0x49,0x45,0x52,0x75,0x6e,0x89,0xb5,0x60,0x24,0x6b,0x00};
+    fps_joint_coherence=GetEnvironmentVariableA("SPIDERMAN2K1FIX_JOINT_COHERENCE",mode,sizeof(mode))==1u && mode[0]=='1';
+    if(!fps_joint_coherence)return;
+    fps_joint_hier_supported=fps_timing_sig(0x4ca43bu,loader,sizeof(loader));
+    fps_timing_log("FPS-JOINT-COHERENCE: ACTIVE R5 player phase1 positions only; verified HIER or native-pose inference; no clip/part overrides");
+}
+
+static int fps_joint_audit_parents(const FPSBoneIdentity *id,uint32_t render_offset,
+    uint16_t parent[FPS_BONE_MAX]){
+    uint32_t ptr;
+    if(fps_joint_native_tree(id,render_offset,parent))return 1;
+    if(!fps_joint_audit.parent_supported || id->cached || id->format!=0x2cu ||
+       id->count!=id->mesh_count || id->count!=id->decode_count ||
+       !id->count || id->count>FPS_BONE_MAX || id->resource>255u ||
+       render_offset!=68u*id->resource)return 0;
+    return fps_timing_read(0x6b2460u+render_offset,&ptr,4) && ptr &&
+        fps_timing_read(ptr,parent,id->count*sizeof(*parent)) &&
+        fps_joint_audit_tree(parent,id->count);
+}
+static char *fps_joint_audit_hex(char *out,const void *data,size_t bytes){
+    static const char digits[]="0123456789abcdef";
+    const unsigned char *p=(const unsigned char*)data;
+    while(bytes--){
+        unsigned v=*p++;
+        *out++=digits[v>>4];*out++=digits[v&15u];
+    }
+    *out=0;
+    return out;
+}
+static void fps_joint_audit_record(const FPSBoneIdentity *id,uint32_t render_offset,
+    const FPSBoneHistory *h,const FPSBoneMatrix *submitted,unsigned rebased){
+    uint16_t parent[FPS_BONE_MAX];
+    unsigned tree;
+    size_t bytes,need;
+    char *start,*out;
+    int len;
+    if(!fps_joint_audit.enabled || !fps_pose_audit.active || !fps_interp_phase ||
+       fps_joint_audit.lines>=FPS_JOINT_AUDIT_LIMIT ||
+       fps_joint_audit.pending>=FPS_JOINT_AUDIT_BATCH ||
+       !id->count || id->count>FPS_BONE_MAX)return;
+    bytes=id->count*sizeof(*submitted);
+    tree=fps_joint_audit_parents(id,render_offset,parent);
+    /* Worst-case budget includes three matrices, table, bounded metadata,
+     * separators, terminator and previous line separator. */
+    need=6u*bytes+4u*id->count+512u;
+    if(need>FPS_JOINT_AUDIT_LINE || sizeof(fps_joint_audit.buffer)-fps_joint_audit.used<need)return;
+    start=fps_joint_audit.buffer+fps_joint_audit.used;
+    out=start;
+    if(fps_joint_audit.used)*out++='\n';
+    len=snprintf(out,256u,
+        "FPS-JOINT-SAMPLE: epoch=%u seq=%u sim=%lu tick=%lu clip=%u frame=%u format=%x cached=%u resource=%u count=%u render_count=%u rebase=%u parents=",
+        fps_logic_epoch,fps_pose_audit.lines,(unsigned long)fps_pose_audit.frame,
+        (unsigned long)fps_pose_audit.tick,fps_pose_audit.pre.anim_clip,fps_pose_audit.pre.anim_frame,
+        (unsigned)id->format,(unsigned)id->cached,(unsigned)id->resource,(unsigned)id->count,
+        (unsigned)id->render_count,rebased);
+    if(len<=0 || len>=256){*start=0;return;}
+    out+=(unsigned)len;
+    if(tree)out=fps_joint_audit_hex(out,parent,id->count*sizeof(*parent));
+    else {*out++='-';*out=0;}
+    memcpy(out," old=",5);out+=5;out=fps_joint_audit_hex(out,h->old,bytes);
+    memcpy(out," now=",5);out+=5;out=fps_joint_audit_hex(out,h->current,bytes);
+    memcpy(out," draw=",6);out+=6;out=fps_joint_audit_hex(out,submitted,bytes);
+    fps_joint_audit.used+=(unsigned)(out-start);
+    ++fps_joint_audit.pending;++fps_joint_audit.lines;
+}
 static void *__cdecl fps_bone_hook(void *actor,unsigned flags,uint32_t render_offset){
-    unsigned cached=(flags&4u)!=0,player;
+    unsigned cached=(flags&4u)!=0,player,audit=0,rebased_pose=0;
     void *native;
     FPSBoneIdentity id={0};FPSBoneHistory *h;FPSBoneMatrix pose[FPS_BONE_MAX];size_t bytes;
     const FPSBoneMatrix *draw;
@@ -1116,11 +1738,51 @@ static void *__cdecl fps_bone_hook(void *actor,unsigned flags,uint32_t render_of
     if(!fps_timing_read((uintptr_t)native,pose,id.count*sizeof(*pose))){
         ++fps_bone_stats.ref_read;goto refused;
     }
+    audit=fps_pose_audit.active && player && !fps_pose_audit.bones;
+    if(audit){
+        fps_pose_audit.bones=1;fps_pose_audit.count=id.count;
+        fps_pose_audit.native_hash=fps_pose_audit.draw_hash=fps_pose_audit_hash(pose,id.count*sizeof(*pose));
+    }
+    if(fps_bone_scope.transition){
+        /* Root was deliberately left native before the renderer entered.
+         * Do not substitute old/mid bones, even if the topology matches.
+         * Rebase on the native pose so the next adjacent same-clip frame
+         * can immediately resume normal interpolation. */
+        fps_bone_seed(h,&id,fps_interp_frame,pose);
+        ++fps_bone_stats.transition_bones;
+        if(player)++fps_bone_stats.transition_player_bones;
+        return native;
+    }
     if(!fps_bone_sample(h,&id,fps_interp_frame,pose,player))return native;
     if(!fps_bone_scope.applied){++fps_bone_stats.root_refused;if(player)++fps_bone_stats.player_root_refused;return native;}
     bytes=id.count*sizeof(*pose);
     draw=fps_interp_phase?h->mid:h->old;
-    memcpy(h->draw,draw,bytes); /* native renderer may temporarily swap entries */
+    if(fps_pose_rebase && fps_interp_phase && fps_bone_scope.draw_root &&
+       fps_bone_scope.slot->adjacent && fps_bone_scope.slot->frame==fps_interp_frame &&
+       fps_pose_rebase_candidate(&fps_bone_scope.slot->previous,&fps_bone_scope.slot->current)){
+        const FPSInterpPose *a=&fps_bone_scope.slot->previous,*b=&fps_bone_scope.slot->current;
+        /* Work on the stack, then commit the complete part array or none.
+         * Keep the previously accepted midpoint on an unsupported pose. */
+        FPSBoneMatrix rebased[FPS_BONE_MAX];
+        int ok=fps_pose_rebase_parts(a,b,fps_bone_scope.draw_root,h->old,h->current,rebased,id.count);
+        if(ok){memcpy(h->draw,rebased,bytes);draw=h->draw;rebased_pose=1;}
+        if(fps_pose_rebase_lines<80u){
+            char line[256];
+            ++fps_pose_rebase_lines;
+            snprintf(line,sizeof(line),"FPS-POSE-REBASE: sim=%lu player=%u clip=%u->%u count=%u applied=%d flags=%x->%x",
+                (unsigned long)fps_interp_frame,player,(unsigned)a->anim_clip,(unsigned)b->anim_clip,
+                (unsigned)id.count,ok,(unsigned)a->render_flags,(unsigned)b->render_flags);
+            fps_timing_log(line);
+        }
+    }
+    if(draw!=h->draw)memcpy(h->draw,draw,bytes); /* native renderer may temporarily swap entries */
+    if(player && fps_joint_coherence && fps_interp_phase){
+        fps_joint_coh_apply(&id,render_offset,h);draw=h->draw;
+    }
+    if(audit){
+        fps_pose_audit.bones=2;fps_pose_audit.draw_hash=fps_pose_audit_hash(draw,bytes);
+        fps_joint_audit_record(&id,render_offset,h,h->draw,rebased_pose);
+    }
     ++fps_bone_stats.applied;
     if(fps_interp_phase)++fps_bone_stats.phase1;else ++fps_bone_stats.phase0;
     if(player)++fps_bone_stats.player;
@@ -1139,11 +1801,17 @@ refused:
 static void fps_bone_reset(void){
     if(!fps_bone_installed)return;
     memset(fps_bone_histories,0,sizeof(fps_bone_histories));
+    memset(&fps_joint_coh,0,sizeof(fps_joint_coh));
     memset(&fps_bone_stats,0,sizeof(fps_bone_stats));
 }
 static void fps_bone_report(void){
     char line[768];const FPSBoneStats *w=&fps_bone_stats;
     if(!fps_bone_installed)return;
+    if(fps_joint_coherence){
+        snprintf(line,sizeof(line),"FPS-JOINT-COHERENCE-WINDOW: source=%u observations=%u ready=%u edges=%u applied=%u changed_parts=%u refused=%u",
+            fps_joint_coh.source,fps_joint_coh.observations,fps_joint_coh.ready,fps_joint_coh.edges,fps_joint_coh.applied,fps_joint_coh.changed,fps_joint_coh.refused);
+        fps_timing_log(line);
+    }
     snprintf(line,sizeof(line),"FPS-BONE-WINDOW: epoch=%u calls=%u unsupported=%u seed=%u pairs=%u repeat=%u gap=%u drift=%u invalid=%u applied=%u phase0=%u phase1=%u player=%u changed=%u root_refused=%u",
         fps_logic_epoch,w->calls,w->unsupported,w->seed,w->pairs,w->repeat,w->gap,w->drift,w->invalid,w->applied,w->phase0,w->phase1,w->player,w->changed,w->root_refused);
     fps_timing_log(line);
@@ -1160,6 +1828,12 @@ static void fps_bone_report(void){
     if(fps_bone_pose_mode){
         snprintf(line,sizeof(line),"FPS-BONE-TRANSLATION: epoch=%u large_pairs=%u large_axes=%u held_joints=%u max_native_delta=%u",
             fps_logic_epoch,w->player_translation_pairs,w->player_translation_large,w->player_translation_hold,w->player_translation_max);
+        fps_timing_log(line);
+    }
+    if(fps_anim_transition_guard){
+        snprintf(line,sizeof(line),"FPS-ANIM-TRANSITION-WINDOW: epoch=%u bodies=%u player=%u phase0=%u phase1=%u native_bones=%u player_native_bones=%u",
+            fps_logic_epoch,w->transition_body,w->transition_player,w->transition_phase0,w->transition_phase1,
+            w->transition_bones,w->transition_player_bones);
         fps_timing_log(line);
     }
     if(fps_bone_npc_mode){
@@ -1226,11 +1900,36 @@ static void fps_interp_select_mode(void){
     }
     snprintf(line,sizeof(line),"FPS-INTERP-MODE: fixed=%s; simulation remains 30Hz",mode);
     fps_timing_log(line);
+    if(fps_bone_installed &&
+       GetEnvironmentVariableA("SPIDERMAN2K1FIX_ANIM_TRANSITION_GUARD",mode,sizeof(mode))==1u && mode[0]=='1'){
+        fps_anim_transition_guard=1;
+        fps_timing_log("FPS-ANIM-TRANSITION: ACTIVE coherent native body and bones on selector changes; same-clip interpolation unchanged");
+    }
+    if(fps_bone_pose_mode && fps_bone_installed){
+        fps_joint_coh_enable();
+        /* Test P validated: enable the guarded world-space midpoint by
+         * default on the pose-capable path. Keep =0 as an A/B override. */
+        static const BYTE part_scale[]={0x68,0x00,0x00,0x80,0x3d,0x57,0x57,0x57,0x57,
+            0x68,0x00,0x00,0x80,0x3d,0x57,0x57,0x57,0x57,0x68,0x00,0x00,0x80,0x3d};
+        len=GetEnvironmentVariableA("SPIDERMAN2K1FIX_POSE_REBASE",mode,sizeof(mode));
+        if(!len || (len==1u && mode[0]=='1')){
+            fps_pose_rebase=!fps_anim_transition_guard && fps_timing_sig(0x475606u,part_scale,sizeof(part_scale));
+            fps_timing_log(fps_pose_rebase?
+                "FPS-POSE-REBASE: ACTIVE world-space part midpoint across large clip-boundary root changes; render only":
+                "FPS-POSE-REBASE: refused (native scale signature or incompatible transition guard)");
+        }else fps_timing_log("FPS-POSE-REBASE: disabled by override");
+    }
+    if(fps_interp_affine_camera &&
+       GetEnvironmentVariableA("SPIDERMAN2K1FIX_CAMERA_AFFINE_GUARD",mode,sizeof(mode))==1u && mode[0]=='1'){
+        fps_interp_camera_guard=1;
+        fps_timing_log("FPS-CAMERA-GUARD: ACTIVE bounded native affine camera pairs; rigid actor/bone validation unchanged");
+    }
 }
 static void fps_interp_reset(void){
     fps_aim_sample(&fps_aim_history,0,0,NULL);
     fps_interp_active=0;fps_interp_pair_ready=0;fps_interp_pair_held=0;fps_interp_world_ready=0;
     fps_interp_affine_ok=fps_interp_affine_fallback=fps_interp_affine_body_fallback=0;
+    fps_interp_camera_guard_applied=fps_interp_camera_guard_relative=fps_interp_camera_guard_relative_refused=0;
     if(fps_interp_history)fps_bone_reset();
     if(fps_interp_bench_enabled)memset(&fps_interp_perf,0,sizeof(fps_interp_perf));
     if(fps_interp_camera_applied)fps_interp_disable("FPS-INTERP-LIVE: epoch reset inside render; disabling trial");
@@ -1270,7 +1969,11 @@ static void __cdecl fps_interp_camera_hook(void *camera,void *viewport,void *pag
                        (fps_interp_test_mode!=FPS_INTERP_TEST_RELATIVE || !fps_interp_pair_held || fps_interp_pair_held_frame!=fps_interp_frame) &&
                         (fps_interp_test_mode==FPS_INTERP_TEST_BODY || fps_interp_apply_camera(&fps_interp_camera_before,&camera_draw))){
                         fps_interp_pair_ready=1;
-                        if(fps_interp_camera_applied)++fps_interp_stats.live_camera;
+                        if(fps_interp_camera_applied){
+                            ++fps_interp_stats.live_camera;
+                            if(fps_interp_camera_guard_needed(fps_interp_camera.previous.basis,fps_interp_camera.current.basis))
+                                ++fps_interp_camera_guard_applied;
+                        }
                         if(!fps_interp_live_announced){
                             fps_interp_live_announced=1;
                             fps_timing_log(fps_bone_installed?"FPS-INTERP-LIVE: render-only camera/body/bone pose pilot ACTIVE; native animation clocks unchanged":
@@ -1298,7 +2001,7 @@ static void __cdecl fps_interp_body_hook(void *actor,int flags){
     FPSInterpHistory *h=NULL;
     FPSInterpPose before,after,draw;
     FPSInterpCounts *s=NULL;
-    int applied=0;
+    int applied=0,transition=0;
     uint64_t probe=0;
     int profile=fps_interp_bench_in_render && GetCurrentThreadId()==fps_timing_thread;
     if(fps_interp_bench_mode==FPS_INTERP_BENCH_OFF){fps_interp_body_original(actor,flags);return;}
@@ -1312,7 +2015,28 @@ static void __cdecl fps_interp_body_hook(void *actor,int flags){
             h=fps_interp_slot((uint32_t)(uintptr_t)actor,fps_interp_frame);
             if(h){
                 fps_interp_sample(h,s,(uint32_t)(uintptr_t)actor,fps_interp_frame,fps_interp_phase,4096u,&before);
-                if(fps_interp_pair_ready && fps_interp_test_mode!=FPS_INTERP_TEST_CAMERA && !fps_interp_visible_disabled){
+                transition=fps_anim_transition_native_pair(fps_anim_transition_guard,h->valid,h->adjacent,
+                    h->frame,fps_interp_frame,h->previous.anim_clip,h->current.anim_clip);
+                if(transition){
+                    ++fps_bone_stats.transition_body;
+                    if(s==&fps_interp_stats.player){
+                        ++fps_bone_stats.transition_player;
+                        /* Bounded evidence includes both presentation phases;
+                         * no per-joint logging or new decoder calls. */
+                        if(fps_anim_transition_lines<96u){
+                            char line[256];
+                            ++fps_anim_transition_lines;
+                            snprintf(line,sizeof(line),"FPS-ANIM-TRANSITION-PLAYER: epoch=%u sim=%lu phase=%u clip=%u->%u frame=%u->%u root_y=%ld->%ld",
+                                fps_logic_epoch,(unsigned long)fps_interp_frame,fps_interp_phase,
+                                (unsigned)h->previous.anim_clip,(unsigned)h->current.anim_clip,
+                                (unsigned)h->previous.anim_frame,(unsigned)h->current.anim_frame,
+                                (long)h->previous.pos[1],(long)h->current.pos[1]);
+                            fps_timing_log(line);
+                        }
+                    }
+                    if(fps_interp_phase)++fps_bone_stats.transition_phase1;
+                    else ++fps_bone_stats.transition_phase0;
+                }else if(fps_interp_pair_ready && fps_interp_test_mode!=FPS_INTERP_TEST_CAMERA && !fps_interp_visible_disabled){
                     if(fps_interp_peek(h,(uint32_t)(uintptr_t)actor,fps_interp_frame,fps_interp_phase,4096u,&before,&draw)){
                         if(fps_interp_test_mode==FPS_INTERP_TEST_RELATIVE && fps_interp_camera_applied){
                             FPSInterpPose world=draw;
@@ -1333,9 +2057,16 @@ static void __cdecl fps_interp_body_hook(void *actor,int flags){
         }
     }
     if(profile)fps_interp_perf_add(&fps_interp_perf.body,probe);
+    if(fps_pose_audit.active && (uintptr_t)actor==fps_pose_audit.player &&
+       GetCurrentThreadId()==fps_timing_thread && !fps_pose_audit.body &&
+       fps_interp_read_body((uintptr_t)actor,&fps_pose_audit.draw)){
+        fps_pose_audit.body=1;fps_pose_audit.phase=fps_interp_phase;
+        fps_pose_audit.root_applied=applied!=0;fps_pose_audit.camera_applied=fps_interp_camera_applied;
+    }
     if(fps_bone_installed && h && s && fps_interp_active){
         FPSBoneScope saved=fps_bone_scope;
-        fps_bone_scope.actor=actor;fps_bone_scope.slot=h;fps_bone_scope.applied=applied;
+        fps_bone_scope.actor=actor;fps_bone_scope.slot=h;fps_bone_scope.applied=applied;fps_bone_scope.transition=transition;
+        fps_bone_scope.draw_root=applied?&draw:NULL;
         fps_interp_body_original(actor,flags);
         fps_bone_scope=saved;
     }else fps_interp_body_original(actor,flags);
@@ -1384,6 +2115,12 @@ static void fps_interp_report(void){
             fps_logic_epoch,fps_interp_affine_ok,fps_interp_affine_fallback,fps_interp_affine_body_fallback);
         fps_timing_log(line);
         fps_interp_affine_ok=fps_interp_affine_fallback=fps_interp_affine_body_fallback=0;
+    }
+    if(fps_interp_camera_guard){
+        snprintf(line,sizeof(line),"FPS-CAMERA-GUARD-WINDOW: epoch=%u camera_rescued=%u relative_applied=%u relative_refused=%u",
+            fps_logic_epoch,fps_interp_camera_guard_applied,fps_interp_camera_guard_relative,fps_interp_camera_guard_relative_refused);
+        fps_timing_log(line);
+        fps_interp_camera_guard_applied=fps_interp_camera_guard_relative=fps_interp_camera_guard_relative_refused=0;
     }
     fps_interp_report_one("camera",&fps_interp_stats.camera);
     fps_interp_report_one("player",&fps_interp_stats.player);
@@ -1468,16 +2205,43 @@ static void fps_fixed_reset(void){
     fps_interp_reset();
     if(fps_fixed_valid)fps_logic_reset();
     fps_fixed_valid=0;fps_fixed_clock.credit=0;fps_fixed_skip_camera=0;
+    memset(&fps_present_clock,0,sizeof(fps_present_clock));
+    memset(&fps_anim_step_clock,0,sizeof(fps_anim_step_clock));fps_anim_step_ticks=0;
+    fps_body_step_candidate=0;memset(&fps_body_step_stats,0,sizeof(fps_body_step_stats));
 }
 static void fps_fixed_report(void){
     const FPSLogicWindow *w=&fps_logic_stats;
-    char line[512];
-    snprintf(line,sizeof(line),"FPS-FIXED-LOGIC-WINDOW: epoch=%u opportunities=%u updates=%u ticks=%u skipped=%u render_calls=%u queue_calls=%u queue_missing=%u queue_multiple=%u queue_before=%u queue_after=%u queue_read_fail=%u frame_bad=%u camera_updates=%u camera_skips=%u camera_refused=%u missed_steps=%u remainder=%u; trial 30Hz logic / 60 FPS presentation; render pilot separately reported",
+    char line[640];
+    snprintf(line,sizeof(line),"FPS-FIXED-LOGIC-WINDOW: epoch=%u opportunities=%u updates=%u ticks=%u skipped=%u render_calls=%u queue_calls=%u queue_missing=%u queue_multiple=%u queue_before=%u queue_after=%u queue_read_fail=%u frame_bad=%u camera_updates=%u camera_skips=%u camera_refused=%u missed_steps=%u remainder=%u tick_hist_0_to_6=%u,%u,%u,%u,%u,%u,%u; trial 30Hz logic / 60 FPS presentation; render pilot separately reported",
         fps_logic_epoch,w->opportunities,w->updates,w->ticks,w->skipped,w->render_calls,
         w->queue_calls,w->queue_missing,w->queue_multiple,w->queue_before,w->queue_after,
         w->queue_read_fail,w->update_frame_bad,w->cam_run,w->cam_skip,w->cam_refused,
-        w->missed_steps,fps_fixed_clock.credit);
+        w->missed_steps,fps_fixed_clock.credit,w->delta_hist[0],w->delta_hist[1],w->delta_hist[2],
+        w->delta_hist[3],w->delta_hist[4],w->delta_hist[5],w->delta_hist[6]);
     fps_timing_log(line);if(fps_anim_installed)fps_anim_report();
+    if(fps_present_trial){
+        snprintf(line,sizeof(line),"FPS-PRESENT-CLOCK-WINDOW: epoch=%u opportunities=%u regular=%u adjusted=%u debt=%d effective_hist=%u,%u,%u,%u,%u,%u,%u; native tick budget bounded to one tick",
+            fps_logic_epoch,w->opportunities,w->present_regular,w->present_adjusted,fps_present_clock.debt,
+            w->present_hist[0],w->present_hist[1],w->present_hist[2],w->present_hist[3],
+            w->present_hist[4],w->present_hist[5],w->present_hist[6]);
+        fps_timing_log(line);
+    }
+    if(fps_anim_step_trial){
+        snprintf(line,sizeof(line),"FPS-ANIM-STEP-WINDOW: epoch=%u mode=%s candidates=%u calls=%u player=%u from1=%u from3=%u player_from1=%u player_from3=%u applied=%u player_applied=%u unexpected=%u",
+            fps_logic_epoch,fps_anim_step_trial==2u?"normalize":"audit",w->anim_step_candidates,
+            w->anim_step_calls,w->anim_step_player,w->anim_step_from1,w->anim_step_from3,
+            w->anim_step_player_from1,w->anim_step_player_from3,w->anim_step_applied,w->anim_step_player_applied,
+            w->anim_step_unexpected);
+        fps_timing_log(line);
+    }
+    if(fps_body_step_mode){
+        const FPSBodyStepStats *v=&fps_body_step_stats;
+        snprintf(line,sizeof(line),"FPS-BODY-STEP-WINDOW: epoch=%u mode=%s candidates=%u seen=%u player=%u verified=%u player_verified=%u from1=%u from3=%u applied=%u player_applied=%u refused=%u",
+            fps_logic_epoch,fps_body_step_mode==2u?"normalize":"audit",v->candidates,
+            v->seen,v->player,v->verified,v->player_verified,v->from1,v->from3,
+            v->applied,v->player_applied,v->refused);
+        fps_timing_log(line);memset(&fps_body_step_stats,0,sizeof(fps_body_step_stats));
+    }
     fps_interp_bench_report();fps_interp_report();fps_interp_bench_next();++fps_logic_windows;
 }
 /* Returns 1 iff the opportunity was handled by the fixed-logic trial.
@@ -1485,8 +2249,8 @@ static void fps_fixed_report(void){
  * original update. No skipped updates during paused/special states. */
 static int fps_fixed_update(void){
     FPSFixedSample a={0},b={0};
-    unsigned delta=0,q,missed=0,cap;
-    int stable,run=1,watch;
+    unsigned delta=0,q,missed=0,cap,effective;
+    int stable,run=1,watch,regular=0;
     fps_fixed_skip_camera=0;
     if(!fps_fixed_camera_installed || fps_timing_script_cap!=60u ||
        !fps_timing_fixed60 || !fps_logic_eligible || !fps_fixed_sample(&a)){
@@ -1502,14 +2266,45 @@ static int fps_fixed_update(void){
         fps_fixed_valid=1;fps_fixed_clock.credit=0;
     }
     if(!fps_fixed_announced){
+        char mode[8];
         fps_fixed_announced=1;
+#ifdef SPIDER_FPS_PACING_TRACE_H
+        fps_present_trial=GetEnvironmentVariableA("SPIDERMAN2K1FIX_PRESENT_CLOCK",mode,sizeof(mode))==1u && mode[0]=='1';
+#else
+        (void)mode;
+#endif
         fps_timing_log("FPS-FIXED-LOGIC: built-in ACTIVE; 30Hz simulation, 60 FPS presentation; guarded interpolation");
+        if(fps_present_trial)fps_timing_log("FPS-PRESENT-CLOCK: ACTIVE consecutive successful 60 FPS presentations; native tick budget bounded to one tick");
+        if(fps_present_trial && GetEnvironmentVariableA("SPIDERMAN2K1FIX_ANIM_STEP",mode,sizeof(mode))==1u &&
+           (mode[0]=='1'||mode[0]=='2')){
+            fps_anim_step_trial=(unsigned)(mode[0]-'0');
+            fps_timing_log(fps_anim_step_trial==2u?"FPS-ANIM-STEP: ACTIVE experimental common animation delta normalization on regular pairs; native delta restored immediately":
+                "FPS-ANIM-STEP: ACTIVE audit only; native animation delta unchanged");
+        }
+        if(fps_present_trial && GetEnvironmentVariableA("SPIDERMAN2K1FIX_BODY_STEP",mode,sizeof(mode))==1u &&
+           (mode[0]=='1'||mode[0]=='2')){
+            fps_body_step_mode=(unsigned)(mode[0]-'0');
+            fps_anim_step_trial=0; /* mutually exclusive with test K */
+            fps_timing_log(fps_body_step_mode==2u?
+                "FPS-BODY-STEP: ACTIVE experimental common actor delta normalization; animation and virtual update share 2 ticks; native timestamps and accumulators unchanged":
+                "FPS-BODY-STEP: ACTIVE audit only; native actor delta unchanged");
+        }
+        if(fps_logic_pacing_watch())
+            fps_timing_log("FPS-INTERP-TRACE: bounded 120-opportunity fixed logic, player transform and bone census enabled by pacing trace");
     }
     if(stable && fps_logic_watch() && fps_logic_stats.opportunities==FPS_LOGIC_WINDOW){
         fps_fixed_report();memset(&fps_logic_stats,0,sizeof(fps_logic_stats));
     }
     watch=stable && fps_logic_watch();
-    if(stable)run=fps_fixed_step(&fps_fixed_clock,delta,&missed);
+    effective=delta;
+    if(fps_present_trial){
+        regular=fps_present_regular(&fps_present_clock);
+        if(stable)effective=fps_present_ticks(&fps_present_clock,delta,regular);
+    }
+    if(stable)run=fps_fixed_step(&fps_fixed_clock,effective,&missed);
+    fps_anim_step_ticks=(fps_anim_step_trial || fps_body_step_mode)?fps_anim_step_candidate(&fps_anim_step_clock,
+        a.logic.tick,stable,regular,effective,run,missed):0u;
+    if(watch && fps_anim_step_trial && fps_anim_step_ticks)++fps_logic_stats.anim_step_candidates;
     fps_logic_pending_render=0;
     q=fps_logic_stats.queue_calls;
     if(run){
@@ -1518,7 +2313,11 @@ static int fps_fixed_update(void){
          * Class-402 stationary waits already use the native elapsed clock. */
         cap=fps_timing_script_cap;fps_timing_script_cap=30u;
         fps_logic_in_update=1;
+        fps_body_step_candidate=fps_body_step_mode?fps_anim_step_ticks:0u;
+        if(fps_body_step_candidate)++fps_body_step_stats.candidates;
         fps_logic_update_original();
+        fps_body_step_candidate=0;
+        fps_anim_step_ticks=0;
         fps_logic_in_update=0;
         fps_timing_script_cap=cap;
     }
@@ -1535,6 +2334,11 @@ static int fps_fixed_update(void){
     if(watch){
         ++fps_logic_stats.opportunities;
         fps_logic_stats.ticks+=delta;++fps_logic_stats.delta_hist[delta];
+        if(fps_present_trial){
+            fps_logic_stats.present_regular+=regular;
+            fps_logic_stats.present_adjusted+=effective!=delta;
+            ++fps_logic_stats.present_hist[effective];
+        }
         fps_logic_stats.missed_steps+=missed;
         if(run){
             ++fps_logic_stats.updates;
@@ -1636,12 +2440,16 @@ static void fps_logic_render_impl(void){
     if(scope){fps_logic_pending_render=0;fps_logic_in_render=1;}
     /* Always draw each frame. Gate ONLY the known camera actor list
      * dispatch within render, never the entire render routine. */
-    if(GetCurrentThreadId()==fps_timing_thread)fps_fixed_rendering=1;
+    if(GetCurrentThreadId()==fps_timing_thread){
+        fps_fixed_rendering=1;
+        fps_pose_audit_begin();
+    }
     if(profile){fps_interp_bench_in_render=1;start=fps_interp_perf_now();}
     fps_logic_render_original();
     if(GetCurrentThreadId()==fps_timing_thread){
         if(profile)restore=fps_interp_perf_now();
         fps_interp_end();
+        fps_pose_audit_end();
         if(profile)fps_interp_perf_add(&fps_interp_perf.restore,restore);
         fps_fixed_rendering=0;fps_fixed_skip_camera=0;
     }

@@ -1,6 +1,7 @@
 #ifndef SPIDERMAN2K1FIX_FOV_ASPECT_WIN_H
 #define SPIDERMAN2K1FIX_FOV_ASPECT_WIN_H
 #include <windows.h>
+#include <stdint.h>
 /* Observed at RVA 0x150064; affects projection-related drawing code,
  * but camera FOV in degrees is not yet established. Never changes EXE on disk. */
 void SpiderFOV_Init(const char *setting,int experiment,int horplus,void (*logger)(const char *));
@@ -16,4 +17,7 @@ int SpiderFOV_GameplayReady(void);
 int SpiderFOV_InstallWideCulling(void);
 /* Native world-quad correction #147, authenticated submission only. */
 int SpiderFOV_InstallWorldQuadCorrection(void);
+/* Opt-in diagnostic observer; no mutation of the native queue. */
+int SpiderFOV_WorldQuadObserverReady(void);
+void SpiderFOV_SetWorldQuadObserver(void (*observer)(uintptr_t,uint32_t,uint32_t));
 #endif

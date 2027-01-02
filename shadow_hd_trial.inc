@@ -91,10 +91,19 @@ static DWORD shadow_hd_registry_surface(LONG flip){
      surface!=shadow_hd_registry.surface)return 0;
   return surface;
 }
+#include "shadow_actor_inventory.inc"
+#if defined(__i386__)
+static void shadow_visual_finish_frame(LONG next_flip);
+static void shadow_visual_reset_pool(IDirectDrawSurface7 *source);
+#endif
 static void shadow_hd_finish_frame(LONG next_flip){
   char msg[300];
   if(!shadow_hd_registry_ready ||
      (shadow_hd_registry_thread && shadow_hd_registry_thread!=GetCurrentThreadId()))return;
+  shadow_actor_inventory_frame(next_flip);
+#if defined(__i386__)
+  shadow_visual_finish_frame(next_flip);
+#endif
   shadow_hd_last_completed=next_flip-1;
   shadow_hd_last_candidates=shadow_hd_frame_candidates;
   shadow_hd_last_draws=shadow_hd_frame_draws;
@@ -158,9 +167,13 @@ static void shadow_hd_capture_report(LONG flip){
 }
 static unsigned shadow_hd_refusal_logs,shadow_hd_draw_logs;
 static IDirectDrawSurface7 *shadow_hd_source,*shadow_hd_surface;
+static DWORD shadow_hd_rgb8;
 static uint8_t shadow_hd_a4[64u*64u],shadow_hd_a8[256u*256u];
 
 static void shadow_hd_clear(void) {
+#if defined(__i386__)
+  shadow_visual_reset_pool(NULL);
+#endif
   if(shadow_hd_surface)IDirectDrawSurface7_Release(shadow_hd_surface);
   if(shadow_hd_source)IDirectDrawSurface7_Release(shadow_hd_source);
   shadow_hd_surface=NULL;shadow_hd_source=NULL;shadow_hd_procedural_active=0;
@@ -274,6 +287,7 @@ static int shadow_hd_make(IDirectDrawSurface7 *source) {
   if(ok){
     DWORD rgb8=(((DWORD)rgb>>8)&15u)*17u<<16 |
                (((DWORD)rgb>>4)&15u)*17u<<8 | ((DWORD)rgb&15u)*17u;
+    shadow_hd_rgb8=rgb8;
     for(y=0;y<256u;y++)for(x=0;x<256u;x++){
       DWORD pixel=((DWORD)shadow_hd_a8[y*256u+x]<<24)|rgb8;
       memcpy((BYTE*)lock.lpSurface+(size_t)y*(size_t)lock.lPitch+x*4u,&pixel,4);
@@ -306,3 +320,6 @@ static int shadow_hd_draw(IDirect3DDevice7 *device,IDirectDrawSurface7 *source,
   }
   return 1;
 }
+
+
+#include "shadow_actor_visual.inc"

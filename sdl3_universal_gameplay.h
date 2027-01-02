@@ -15,6 +15,9 @@ uint32_t SpiderSDL3Universal_RumbleOwner(void);
 int SpiderSDL3Universal_HintLabels(unsigned labels[4],uint16_t *vendor);
 /* Before UI/focus pause, releases held synthetic keys on any lost focus. */
 void SpiderSDL3Universal_BeforeUI(HWND hwnd);
+/* Game-thread handoff to the verified native 3D Pause mask reader only. */
+void SpiderSDL3Universal_SetPauseReader(int available);
+int SpiderSDL3Universal_TakePauseRequest(int opening,int original);
 /* The X11 host observer can see Firefox/other Linux windows while Wine
  * GetForegroundWindow() still claims the game HWND. Called on the game's
  * Flip thread with verified native focus (blocked=1 for OTHER/UNKNOWN);
