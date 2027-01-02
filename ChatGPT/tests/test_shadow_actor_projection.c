@@ -122,6 +122,89 @@ static void check_raster(void){
     assert(!memcmp(a,b,sizeof(a)));
   }
 }
+static void check_small_pair(SA2 a,SA2 b,SA2 c,unsigned budget){
+  static uint8_t ref[SA_MASK_SIZE*SA_MASK_SIZE],s7[sizeof(ref)];
+  memset(ref,0,sizeof(ref));
+  if(budget&1u)for(unsigned j=0;j<sizeof(ref);j+=7)ref[j]=255;
+  memcpy(s7,ref,sizeof(ref));
+  SARasterBounds u=sa_vertex_bounds(a),v=sa_vertex_bounds(b),w=sa_vertex_bounds(c);
+  unsigned left=budget;
+  int old=sa_raster_fitted_opt(ref,a,b,c,&budget,u,v,w,1);
+  int now=sa_raster_fitted_opt(s7,a,b,c,&left,u,v,w,2);
+  assert(old==now && budget==left && !memcmp(ref,s7,sizeof(ref)));
+}
+static void check_small_raster(void){
+  const int n=SA_MASK_SIZE;
+  uint32_t rng=123;
+  assert(sa_small_coord(-0.f)==0 && sa_small_coord(0.f)==0);
+  assert(sa_small_coord(1.f)==n*SA_SMALL_SCALE);
+  assert(sa_small_coord(0x1p-20f)==0 && sa_small_coord(0x1p-19f)==1);
+  /* Full-width extremes of the integer kernel, then one texel beyond it.
+   * Exercise every winding and an insufficient budget. */
+  for(int w=1;w<=33;w++)for(int h=1;h<=33/w;h++){
+    SA2 a={1.f-(float)w/n,1.f-(float)h/n},b={1.f,a.v},c={a.u,1.f};
+    check_small_pair(a,b,c,w*h);
+    check_small_pair(a,c,b,w*h);
+    check_small_pair(c,a,b,w*h-1);
+  }
+  /* Center samples on a diagonal force a restart after interior pixels
+   * have already been written. A clear interior must take the shortcut. */
+  static uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE];
+  SA2 a={0,0},b={4.f/n,0},c={0,4.f/n};
+  assert(!sa_raster_small(mask,a,b,c,0,4,0,4) && mask[0]==255);
+  check_small_pair(a,b,c,16);
+  c.v=3.75f/n;
+  assert(sa_raster_small(mask,a,b,c,0,4,0,4));
+  for(unsigned test=0;test<4096;++test){
+    SA2 p[3];
+    int x=(int)(test%120),y=(int)((test*37)%120);
+    for(unsigned k=0;k<3;k++){
+      rng=rng*1664525u+1013904223u;p[k].u=(x+(rng>>16)/16384.f)/n;
+      rng=rng*1664525u+1013904223u;p[k].v=(y+(rng>>16)/8192.f)/n;
+      assert(sa_small_coord(p[k].v)==(int)(p[k].v*n*SA_SMALL_SCALE));
+    }
+    float center=(x+.5f)/n;
+    switch(test%8u){
+      case 0:p[0].u=p[1].u=center;break;
+      case 1:p[0].u=p[1].u=nextafterf(center,0.f);break;
+      case 2:p[0].u=p[1].u=nextafterf(center,1.f);break;
+      case 3:p[0].v=p[1].v=(y+.5f)/n;break;
+      case 4:p[2]=p[0];break;
+      case 5:p[2].u=p[1].u;p[0].u=nextafterf(p[1].u,1.f);break;
+      default:break;
+    }
+    check_small_pair(p[0],p[1],p[2],SA_MASK_WORK_CAP);
+    check_small_pair(p[0],p[2],p[1],SA_MASK_WORK_CAP-1);
+  }
+}
+static void check_s7_projection(void){
+  static SAGeometry g;
+  static uint8_t ref[SA_MASK_SIZE*SA_MASK_SIZE],s7[sizeof(ref)];
+  const int32_t floor[4][3]={{0,0,0},{409600,0,0},{0,0,409600},{409600,0,409600}};
+  g.nv=4;
+  g.vertices[0]=(SA3){-1.f,-4.f,.2f};g.vertices[1]=(SA3){1.f,-4.f,.1f};
+  g.vertices[2]=(SA3){.5f,-3.f,2.f};g.vertices[3]=(SA3){95.f,-1.f,92.f};
+  assert(sa_triangle(&g,0,1,2) && sa_triangle(&g,2,1,3));
+  for(unsigned test=0;test<4;++test){
+    if(test==1)g.vertices[g.nv++]=(SA3){-800.f,0.f,-500.f}; /* unused outlier */
+    if(test==2){
+      --g.nv;
+      for(unsigned j=0;j<128u;++j)assert(sa_triangle(&g,2,1,3));
+    }
+    if(test==3)g.triangles[1].a=(uint16_t)g.nv; /* invalid index */
+    for(unsigned pickup=0;pickup<2;++pickup){
+      SAProjection p,q;
+      SAReceiverFit f={0},h={0};
+      int old=pickup?sa_project_pickup_fast(&g,floor,ref,&p,&f):
+                     sa_project_expanded_fast(&g,floor,ref,&p,&f);
+      int now=pickup?sa_project_pickup_s7(&g,floor,s7,&q,&h):
+                     sa_project_expanded_s7(&g,floor,s7,&q,&h);
+      assert(old==now && !memcmp(ref,s7,sizeof(ref)));
+      assert(!memcmp(&p,&q,sizeof(p)) && !memcmp(&f,&h,sizeof(f)));
+      assert((test<2)==old && p.budget==(test==2));
+    }
+  }
+}
 static void check_pickup(void){
   static SAGeometry g;
   uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],alpha[sizeof(mask)];
@@ -239,6 +322,7 @@ static void check_wall_top_clip(void){
 }
 int main(void){
   check_receiver_surfaces();
+  check_small_raster();check_s7_projection();
   check_receiver_steep();check_wall_top_clip();check_feather();check_density();check_cropped_feather();check_raster();check_pickup();
   static SAGeometry g;
   uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],alpha[SA_MASK_SIZE*SA_MASK_SIZE];

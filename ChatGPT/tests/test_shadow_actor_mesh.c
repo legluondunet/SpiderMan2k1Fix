@@ -19,8 +19,20 @@ static DWORD GetCurrentThreadId(void){return 1;}
 static LONG InterlockedCompareExchange(volatile LONG *p,LONG x,LONG c){(void)x;(void)c;return *p;}
 static DWORD GetEnvironmentVariableA(const char *n,char *s,size_t z){(void)n;(void)s;(void)z;return 0;}
 static void log_line(const char *s){(void)s;}
+static unsigned pause_visible,pause_gate1,pause_gate2;
+static uint32_t pause_resource=1,pause_tick=12709;
+static uint16_t pause_parts;
+#define SA_PAUSE_TEST_INPUT
+static int shadow_pause_sample(LONG flip,uint32_t *resource,uint32_t *tick){
+  (void)flip;
+  if(!pause_visible || pause_gate1!=1u || pause_gate2 || !pause_resource)return 0;
+  *resource=pause_resource;*tick=pause_tick;return 1;
+}
 static int shadow_trace_read(uintptr_t p,void *out,size_t bytes){
   ++checked_reads;
+  if(pause_parts && p==0x6b2440u+68u*2u+0x38u && bytes==sizeof(pause_parts)){
+    memcpy(out,&pause_parts,bytes);return 1;
+  }
   if(p>=SPIDER_MENUBG43_RECORD_BASE && p-SPIDER_MENUBG43_RECORD_BASE<sizeof(queue) &&
      bytes<=sizeof(queue)-(p-SPIDER_MENUBG43_RECORD_BASE)){
     memcpy(out,(const void*)p,bytes);return 1;
@@ -30,10 +42,10 @@ static int shadow_trace_read(uintptr_t p,void *out,size_t bytes){
     memset(out,0xff,bytes-1);return 0;
   }
   if(p>=0x13000u && p<0x13014u)++material_read_calls;
-  memcpy(out,memory+p-0x10000u,bytes);return 1;
+  memcpy(out,memory+(p-0x10000u),bytes);return 1;
 }
 #include "../../shadow_actor_mesh.inc"
-static void put(uint32_t p,uint32_t x){memcpy(memory+p-0x10000u,&x,4);}
+static void put(uint32_t p,uint32_t x){memcpy(memory+(p-0x10000u),&x,4);}
 /* Compare the complete state, including partial writes on failure. Two
  * owners start with the same preceding part and a live exported vertex. */
 static SAGeometry *check_part(uint32_t stream,const unsigned char *faces,unsigned nf,
@@ -161,6 +173,87 @@ static void check_material_guards(void){
     assert(!shadow_mesh_local_header(f,f[11]));
   }
   shadow_s6_verified=0;
+}
+/* The second part consumes a vertex exported by the first. Reusing the
+ * first part must restore its decoder state before a changed second part. */
+static uint32_t pause_draw[2][14];
+static unsigned pause_frame(void){
+  unsigned hits=shadow_pause_hits,reads=shadow_projection_joined_reads;
+  ++flip_count;
+  shadow_actor_mesh_observe(pause_draw[0]);shadow_actor_mesh_observe(pause_draw[1]);
+  const SAGeometry *g=&shadow_projection_mesh[0];
+  assert(shadow_mesh_count==1 && shadow_mesh_actors[0].valid_stream==2 &&
+         shadow_mesh_actors[0].finite_matrix==2 && !shadow_mesh_actors[0].refused);
+  assert(!g->failed && g->parts==2 && g->nv==6 && g->nt==2 &&
+         g->ne==1 && g->refs==1 && g->degenerate==2);
+  assert(!memcmp(&g->vertices[0],&g->vertices[3],sizeof(SA3)));
+  assert(g->triangles[0].a==0 && g->triangles[1].a==3);
+  hits=shadow_pause_hits-hits;
+  assert(hits<=2 && shadow_projection_joined_reads-reads==2-hits);
+  return hits;
+}
+static void check_pause(int logging){
+  const uint32_t owner=0x11000,mesh=0x12000,material=0x13000,matrix=0x14000,stream=0x15000;
+  memset(memory,0,sizeof(memory));
+  put(owner,0x53c550);put(owner+0x38,304);put(owner+0xcc,0x17000);
+  memory[0x101f]=2;memory[0x1046]=8;
+  put(mesh,3u<<16);put(mesh+4,1u<<16);
+  for(unsigned i=0;i<2;++i){
+    uint32_t *s=pause_draw[i],v=stream+i*256u;
+    s[2]=owner;s[4]=i;s[9]=0x475d83;s[10]=mesh;
+    s[11]=material+i*256u;s[12]=matrix+i*256u;
+    put(s[11],v);put(s[11]+4,v+48);put(s[11]+16,3);
+    for(unsigned j=0;j<4;++j)put(s[12]+20u*j,0x3f800000);
+    put(v,0x3f800000);put(v+12,i?2:1);
+    put(v+20,0x3f800000);put(v+40,0x3f800000);
+    put(v+48+12,0x00010000);put(v+48+16,0x00020002);
+  }
+  shadow_s4=shadow_s7_pause=1;shadow_projection_mode=2;debug_log_enabled=logging;
+  pause_parts=2;pause_visible=pause_gate1=1;pause_gate2=0;
+  flip_count=logging?477:357;
+  assert(!pause_frame());
+  static SAGeometry before;
+  before=shadow_projection_mesh[0];
+  assert(pause_frame()==2);
+  assert(!memcmp(&before,&shadow_projection_mesh[0],sizeof(before)));
+  assert(shadow_mesh_actors[0].reference==1 && shadow_mesh_actors[0].plain==5);
+  put(matrix+256+48,0x40000000);
+  assert(pause_frame()==1 && shadow_projection_mesh[0].vertices[4].x==2.f);
+  put(matrix+48,0x3f800000);
+  assert(!pause_frame() && shadow_projection_mesh[0].vertices[3].x==2.f);
+  assert(pause_frame()==2);
+  put(material+16,4);assert(!pause_frame());
+  put(owner+8,4096);assert(!pause_frame());
+  put(owner+0xcc,0x18000);assert(!pause_frame());
+  pause_parts=1;assert(!pause_frame());pause_parts=2;assert(!pause_frame());
+  pause_draw[0][4]=1;pause_draw[1][4]=0;assert(!pause_frame());
+  pause_draw[0][4]=0;pause_draw[1][4]=1;assert(!pause_frame());
+  /* Neither a missing tail nor a newly refused tail may seed the next pose. */
+  ++flip_count;shadow_actor_mesh_observe(pause_draw[0]);
+  assert(shadow_projection_mesh[0].parts==1 && !pause_frame());
+  put(material+256+12,0x10);
+  ++flip_count;shadow_actor_mesh_observe(pause_draw[0]);shadow_actor_mesh_observe(pause_draw[1]);
+  assert(shadow_mesh_actors[0].refused==1 && shadow_projection_mesh[0].parts==1);
+  put(material+256+12,0);assert(!pause_frame());assert(pause_frame()==2);
+  ++pause_tick;assert(!pause_frame());
+  ++pause_resource;assert(!pause_frame());
+  ++flip_count;assert(!pause_frame());
+  assert(pause_frame()==2);
+  /* Resume before the previous menu ribbon disappears. A modified
+   * stream must be visible immediately, even at the same address. */
+  put(stream,0x40000000);pause_gate1=0;
+  assert(!pause_frame() && shadow_projection_mesh[0].vertices[3].x==3.f);
+  pause_gate1=1;assert(!pause_frame());assert(pause_frame()==2);
+  pause_gate2=1;assert(!pause_frame());pause_gate2=0;
+  assert(!pause_frame());assert(pause_frame()==2);
+  pause_visible=0;assert(!pause_frame());pause_visible=1;
+  assert(!pause_frame());assert(pause_frame()==2);
+  put(stream,0x40400000);
+  unsigned waited=0;
+  while(waited<31 && pause_frame()==2)++waited;
+  assert(waited<31 && shadow_projection_mesh[0].vertices[3].x==4.f);
+  shadow_s7_pause=0;assert(!pause_frame());assert(!pause_frame());
+  pause_parts=pause_visible=pause_gate1=0;
 }
 int main(void){
   uint32_t s[14]={0};
@@ -317,5 +410,6 @@ int main(void){
   assert(!joined && checked_reads==1);
   shadow_topology_hits=shadow_topology_misses=shadow_topology_faces=0;
   check_topology();
+  check_pause(0);check_pause(1);
   puts("shadow actor mesh dispatch: OK");
 }

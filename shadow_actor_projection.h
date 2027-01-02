@@ -233,6 +233,56 @@ static inline int sa_box_opaque(const uint8_t *mask,int x0,int x1,int y0,int y1)
   }
   return 1;
 }
+/* S7. Normalized binary32 coordinates in units of 1/4096 texel.
+ * Extract floor(v * 2^19) without changing the x87 control word on
+ * each conversion. 131 = exponent bias + mantissa bits - 19.
+ * Values below one unit, including either signed zero, map to zero. */
+enum { SA_SMALL_SCALE=4096 };
+_Static_assert(SA_MASK_SIZE*SA_SMALL_SCALE==(1<<19),"fixed point mask scale");
+static inline int sa_small_coord(float v){
+  uint32_t bits;memcpy(&bits,&v,sizeof(bits));
+  unsigned shift=131u-(bits>>23);
+  return shift<24u?(int)((0x800000u|(bits&0x7fffffu))>>shift):0;
+}
+/* Fitted boxes with 1 <= width*height <= 32 only. Each determinant
+ * product is bounded by 32*scale^2. Even a final unused step adds at
+ * most another 32*scale^2, so signed 32-bit intermediates suffice.
+ * Truncation changes each difference by less than one unit. The edge
+ * error is at most 2*(width+height)*scale+2. The remaining guard covers
+ * both the original 1e-8 tolerance (2749 units) and float rounding.
+ * Any uncertain sample falls through to the original pixel loop.
+ * Earlier writes are guaranteed interior and the mask is a union. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static int sa_raster_small(uint8_t *mask,SA2 a,SA2 b,SA2 c,int x0,int x1,int y0,int y1){
+  const int scale=SA_SMALL_SCALE;
+  int ax=sa_small_coord(a.u),ay=sa_small_coord(a.v);
+  int bx=sa_small_coord(b.u),by=sa_small_coord(b.v);
+  int cx=sa_small_coord(c.u),cy=sa_small_coord(c.v);
+  int dx0=(ay-by)*scale,dx1=(by-cy)*scale,dx2=(cy-ay)*scale;
+  int dy0=(bx-ax)*scale,dy1=(cx-bx)*scale,dy2=(ax-cx)*scale;
+  int x=x0*scale+scale/2,y=y0*scale+scale/2;
+  int guard=3*((x1-x0)+(y1-y0))*scale;
+  int f=(bx-ax)*(y-ay)-(by-ay)*(x-ax)+guard;
+  int g=(cx-bx)*(y-by)-(cy-by)*(x-bx)+guard;
+  int h=(ax-cx)*(y-cy)-(ay-cy)*(x-cx)+guard;
+  for(int j=y0;j<y1;++j){
+    uint8_t *row=mask+j*SA_MASK_SIZE;
+    int p=f,q=g,r=h;
+    for(int i=x0;i<x1;++i){
+      /* Skip if any upper bound is negative. Fill only when all
+       * three lower bounds are nonnegative. */
+      if((p|q|r)>=0){
+        if(((p-2*guard)|(q-2*guard)|(r-2*guard))<0)return 0;
+        row[i]=255;
+      }
+      p+=dx0;q+=dx1;r+=dx2;
+    }
+    f+=dy0;g+=dy1;h+=dy2;
+  }
+  return 1;
+}
 /* Keep one copy of the exact coverage predicate. GCC specializing
  * the two call sites independently can round a borderline x87 edge
  * differently when spilling intermediate values. */
@@ -254,6 +304,7 @@ static int sa_raster_box(uint8_t *mask,SA2 a,SA2 b,SA2 c,unsigned *remaining,
   /* Tiny projected faces: avoid three double divisions and interval setup.
    * For at most 32 texels the original center-sample predicate is cheaper. */
   if(work<=32u){
+    if(fast==2u && normalized && work && sa_raster_small(mask,a,b,c,x0,x1,y0,y1))return 1;
     for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x){
       if(mask[y*SA_MASK_SIZE+x]==255)continue;
       SA2 p={(x+.5f)/n,(y+.5f)/n};
@@ -491,6 +542,14 @@ static inline int sa_project_expanded_fast(const SAGeometry *g,const int32_t cor
 static inline int sa_project_pickup_fast(const SAGeometry *g,const int32_t corners[4][3],
     uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o,SAReceiverFit *fit){
   return fit && sa_project_internal_opt(g,corners,mask,o,fit,1,1) && !o->clipped && !o->border;
+}
+static inline int sa_project_expanded_s7(const SAGeometry *g,const int32_t corners[4][3],
+    uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o,SAReceiverFit *fit){
+  return fit && sa_project_internal_opt(g,corners,mask,o,fit,0,2) && !o->clipped && !o->border;
+}
+static inline int sa_project_pickup_s7(const SAGeometry *g,const int32_t corners[4][3],
+    uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o,SAReceiverFit *fit){
+  return fit && sa_project_internal_opt(g,corners,mask,o,fit,1,2) && !o->clipped && !o->border;
 }
 static inline int sa_project(const SAGeometry *g,const int32_t corners[4][3],
     uint8_t mask[SA_MASK_SIZE*SA_MASK_SIZE],SAProjection *o){

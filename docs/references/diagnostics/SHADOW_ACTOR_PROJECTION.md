@@ -671,3 +671,51 @@ Divide the change in sampled-pair-us by the change in frames when nonzero.
 This measures all timed transfers on sampled pair frames, including
 individual fallbacks. Compare with SHADOW-S2 capture time and frame
 timings before attributing an FPS change to either path.
+
+## S7 — pause and small triangles
+
+Keep the S6 settings with silhouettes and the default upload mode or
+`atlas`. With S6 at its default or `1`, both S7 paths are on by default.
+Set `SPIDERMAN2K1FIX_SHADOW_S7` before launch to isolate either one.
+
+| Value | Reuse a paused pose | Faster projection of small faces |
+| --- | --- | --- |
+| `1` | Yes | Yes |
+| `pause` | Yes | No |
+| `project` | No | Yes |
+| `0` | No | No |
+
+Selecting a partial or disabled S6 mode also leaves S7 off unless
+explicitly requested. Neither change requires logging.
+
+The pause path needs the native pause ribbon and gameplay gate, a live
+level and a stopped gameplay clock on consecutive presentations. The
+first paused frame captures the pose. Subsequent frames still check
+the owner, receivers, part order, mesh and material headers and matrices.
+Only the unchanged prefix can reuse decoded vertices, exports and faces.
+A change to a part forces that part and all following parts to be decoded
+again. The game still submits its own draws. Current receiver planes,
+surface filtering, texture recovery and the draw queue remain live.
+
+A full read every 31 paused frames bounds reuse if stream contents change
+in place without any change to their headers or the simulation. Leaving
+pause, missing a presentation or changing the gameplay clock forces a
+fresh capture immediately. A menu without a recognized ribbon uses the
+ordinary capture path.
+
+The projection path uses integer edge tests for fitted triangles with a
+bounding box of at most 32 texels. Ambiguous edge samples use the existing
+floating-point coverage test. The mask size, work limits, feathering,
+opacity and wall clipping remain unchanged.
+
+For comparison, keep the same power settings and route. Pause for about
+ten seconds with characters visible, resume and move straight away. Check
+the first moving shadows and the transition between wall, ceiling and floor.
+Continue through the fight in the bank. Compare equal gameplay intervals
+and exclude the menu and loading transitions.
+
+With logging on, SHADOW-S7 reports cumulative paused frames, reused and
+freshly decoded parts, periodic refreshes and S7 projection attempts.
+The sampled pause time and calls are a subset of SHADOW-S2 capture time
+and SHADOW-VISUAL-PERF capture calls. Subtract the corresponding deltas
+when comparing active gameplay. A call measures one mesh dispatch.

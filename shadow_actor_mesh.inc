@@ -22,6 +22,7 @@ static void shadow_mesh_skip(uint32_t owner){
 static unsigned shadow_mesh_count,shadow_mesh_overflow,shadow_mesh_installed,shadow_mesh_direct_installed;
 static unsigned shadow_s6_verified,shadow_s6_header_reads[3];
 #include "shadow_actor_projection.inc"
+#include "shadow_actor_pause.inc"
 static int shadow_mesh_read(uintptr_t p,void *out,size_t bytes){return shadow_trace_read(p,out,bytes);}
 static unsigned shadow_mesh_finite(uint32_t bits) {return (bits&0x7f800000u)!=0x7f800000u;}
 /* Before the four arguments ESP was s+14 (pushal, flags, return PC,
@@ -71,6 +72,7 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
   else return;
   if(part>=64u || !spider_shadow_addr(owner,0x20u))return;
   if(shadow_mesh_flip!=flip){
+    shadow_pause_begin(flip);
     shadow_mesh_flip=flip;shadow_mesh_count=shadow_mesh_overflow=shadow_mesh_skip_count=0;
     memset(shadow_mesh_actors,0,sizeof(shadow_mesh_actors));
     shadow_projection_new_frame();
@@ -112,6 +114,7 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
     if(shadow_projection_mode==2u){
       memcpy(a->receivers,receivers,sizeof(receivers));
       a->expected=direct?1u:spider_shadow_parts(shadow_mesh_read,a->resource);
+      if(shadow_pause_active)shadow_pause_owner(i,a,body);
     }
   }else a=&shadow_mesh_actors[i];
   const unsigned owner_index=(unsigned)(a-shadow_mesh_actors);
@@ -141,6 +144,7 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
     }
     ++a->finite_matrix;
   }
+  SAPausePose *paused=NULL;
   if(path==0u){
     /* 476d35/476db9/476dbc/4771ea: prepared 16-byte vertex
      * stream, with reference/derived records handled by the renderer. */
@@ -158,13 +162,19 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
     }
     flags=header[3];stream=header[0];
     if(shadow_projection_mode){face_stream=header[1];prepared_nv=header[4];}
+    if(shadow_pause_active && a->expected && a->expected<=SA_PAUSE_PARTS &&
+       !a->refused && !a->duplicate && !shadow_projection_mesh[owner_index].failed &&
+       a->calls<=a->expected && a->calls==shadow_pause_poses[owner_index].filled+1u){
+      paused=&shadow_pause_poses[owner_index];
+      if(shadow_pause_reuse(paused,a,owner_index,part,mesh,material,header,m,vertices,faces))return;
+    }
     if((flags&0x110u) || !shadow_projection_read_prepared(stream,vertices,face_stream,
          shadow_projection_mesh[owner_index].failed?0u:faces,&joined_faces)){
       ++a->refused;return;
     }
     /* Raw stream classification is diagnostic only. The actual decoder
      * still validates every flag and reference independently. */
-    if(report)for(i=0;i<vertices;++i){
+    if(report || paused)for(i=0;i<vertices;++i){
       uint32_t f=spider_shadow_u32(records+i*16u+12u);
       if(f&2u)++a->reference;
       else if(f&16u)++a->derived;
@@ -178,10 +188,13 @@ static void shadow_actor_mesh_observe_impl(const uint32_t *s) {
   }
   ++a->valid_stream;a->vertices+=vertices;a->faces+=faces;
   shadow_projection_part(owner_index,path,face_stream,prepared_nv,m,joined_faces,vertices,faces);
+  if(paused)shadow_pause_record(paused,a,&shadow_projection_mesh[owner_index]);
 }
 #if defined(__i386__)
 static uint64_t shadow_mesh_capture_ticks;
 static unsigned shadow_mesh_capture_samples;
+static uint64_t shadow_pause_sample_ticks;
+static unsigned shadow_pause_sample_calls;
 static LARGE_INTEGER shadow_mesh_capture_frequency;
 static unsigned shadow_mesh_capture_us(void){
   return shadow_mesh_capture_samples && shadow_mesh_capture_frequency.QuadPart?
@@ -200,6 +213,10 @@ static void __cdecl shadow_actor_mesh_observe(const uint32_t *s) {
     if(QueryPerformanceCounter(&end) && end.QuadPart>=start.QuadPart){
       shadow_mesh_capture_ticks+=(uint64_t)(end.QuadPart-start.QuadPart);
       ++shadow_mesh_capture_samples;
+      if(shadow_pause_active && shadow_mesh_flip==flip){
+        shadow_pause_sample_ticks+=(uint64_t)(end.QuadPart-start.QuadPart);
+        ++shadow_pause_sample_calls;
+      }
     }
     return;
   }

@@ -46,6 +46,7 @@ static unsigned shadow_s6_pairs,shadow_s6_pair_opportunities,shadow_s6_pair_uplo
 static LONG shadow_s6_pair_flip=-1,shadow_s6_sample_flip=-1;
 static uint64_t shadow_s6_pair_ticks;
 static unsigned shadow_s6_pair_samples,shadow_s6_pair_calls;
+static unsigned shadow_s7_project,shadow_s7_projections;
 static unsigned shadow_atlas_skips;
 static unsigned shadow_atlas_mode,shadow_atlas_failed,shadow_atlas_resident;
 static unsigned shadow_atlas_uploads,shadow_atlas_grouped,shadow_atlas_draws,shadow_atlas_singles,shadow_atlas_bad_uv;
@@ -179,6 +180,11 @@ static void shadow_visual_finish_frame(LONG next_flip){
         shadow_s6_pair_opportunities,shadow_s6_pair_uploads,
         shadow_visual_total_us(shadow_s6_pair_ticks,shadow_visual_qpc_frequency),
         shadow_s6_pair_calls,shadow_s6_pair_samples);
+      log_line(line);
+      snprintf(line,sizeof(line),"SHADOW-S7: flip=%ld pause-frames=%u parts(reused/decoded)=%u/%u refreshes=%u sampled-pause-us=%llu calls=%u projections=%u",
+        (long)(next_flip-1),shadow_pause_frames,shadow_pause_hits,shadow_pause_decodes,
+        shadow_pause_refreshes,shadow_visual_total_us(shadow_pause_sample_ticks,shadow_mesh_capture_frequency),
+        shadow_pause_sample_calls,shadow_s7_projections);
       log_line(line);
     }
     snprintf(line,sizeof(line),"SHADOW-WALL-RECEIVER: flip=%ld mode=%s steep-player=%u native=%u expanded=%u max-quad-upward-extra-fixed=%llu; extent of receiver copies only, not wall polygon bounds",
@@ -432,7 +438,11 @@ static uintptr_t __cdecl shadow_visual_prepare(uintptr_t original){
   }else{
     uint64_t t=shadow_visual_clock(flip);
     int ok;
-    if(shadow_s4)
+    if(shadow_s7_project){
+      ++shadow_s7_projections;
+      ok=pickup?sa_project_pickup_s7(geometry,corners,shadow_projection_mask,&p,&fit):
+        sa_project_expanded_s7(geometry,corners,shadow_projection_mask,&p,&fit);
+    }else if(shadow_s4)
       ok=pickup?sa_project_pickup_fast(geometry,corners,shadow_projection_mask,&p,&fit):
         sa_project_expanded_fast(geometry,corners,shadow_projection_mask,&p,&fit);
     else
@@ -517,6 +527,14 @@ static int shadow_visual_install(void){
     if(both || (n==7u && !memcmp(upload,"headers",7)))shadow_s6_verify_headers();
     snprintf(density_line,sizeof(density_line),"SHADOW-S6: live headers split=%u direct=%u pair batching=%u",
       shadow_s6_verified&1u,(shadow_s6_verified>>1)&1u,shadow_s6_pairs);
+    log_line(density_line);
+    /* Preserve S6 comparison modes when only its own switch is set. */
+    n=GetEnvironmentVariableA("SPIDERMAN2K1FIX_SHADOW_S7",upload,sizeof(upload));
+    unsigned s7=!n?both:(n==1u && upload[0]=='1');
+    shadow_s7_pause=s7 || (n==5u && !memcmp(upload,"pause",5));
+    shadow_s7_project=s7 || (n==7u && !memcmp(upload,"project",7));
+    snprintf(density_line,sizeof(density_line),"SHADOW-S7: paused pose reuse=%u optimized projection=%u",
+      shadow_s7_pause,shadow_s7_project);
     log_line(density_line);
   }
   if(shadow_atlas_mode)log_line(shadow_s6_pairs?
