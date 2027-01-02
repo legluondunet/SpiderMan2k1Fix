@@ -5,12 +5,19 @@ int SpiderComicNative_IsCandidate(const SpiderMenuVertex *v,
     unsigned count, unsigned primitive, unsigned long fvf,
     unsigned long caller_rva, unsigned texture_w, unsigned texture_h,
     unsigned screen_w, unsigned screen_h) {
+  return texture_w==512u && texture_h==256u &&
+         SpiderComicNative_MatchesGeometry(v,count,primitive,fvf,
+                                           caller_rva,screen_w,screen_h);
+}
+int SpiderComicNative_MatchesGeometry(const SpiderMenuVertex *v,
+    unsigned count, unsigned primitive, unsigned long fvf,
+    unsigned long caller_rva, unsigned screen_w, unsigned screen_h) {
   unsigned i;
   float xmin=1.e7f,ymin=1.e7f,xmax=-1.e7f,ymax=-1.e7f;
   float umin=1.e7f,vmin=1.e7f,umax=-1.e7f,vmax=-1.e7f;
   /* Distinct from correct MENU/title callsite RVA 0x00103389. */
   if (!v || count!=4 || primitive!=6u || fvf!=0x144UL ||
-      caller_rva!=0x00102C72UL || texture_w!=512u || texture_h!=256u ||
+      caller_rva!=0x00102C72UL ||
       screen_w<640u || screen_h<480u ||
       (unsigned long long)screen_w*3u<=(unsigned long long)screen_h*4u)
     return 0;

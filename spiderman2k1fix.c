@@ -836,12 +836,14 @@ enum RenderPerfPhase {
   RP_INDEXED, RP_RAW_DRAW, RP_STATE, RP_VIEWPORT, RP_PHASES
 };
 static int render_perf_enabled;
+static int render_s9;
 static struct {
   int active;
   DWORD thread;
   LONGLONG frequency,frame_start;
   LONGLONG ticks[RP_PHASES];
   unsigned draws,indexed,raw,states,viewports;
+  unsigned triangles_fast,comic_rejected;
 } render_perf;
 
 static inline LONGLONG render_perf_start(void) {
@@ -875,14 +877,15 @@ static void render_perf_on_flip(LONG flip,int gameplay) {
     char line[420];
     double scale=1000.0/(double)render_perf.frequency;
     snprintf(line,sizeof(line),
-      "RENDER-PERF: flip=%ld frame_ms=%.3f draws=%u indexed=%u raw=%u states=%u viewports=%u early_ms=%.3f legacy_ui_ms=%.3f canvas_ms=%.3f context_ms=%.3f dispatch_ms=%.3f indexed_ms=%.3f raw_draw_ms=%.3f state_ms=%.3f viewport_ms=%.3f [inclusive]",
+      "RENDER-PERF: flip=%ld frame_ms=%.3f draws=%u indexed=%u raw=%u states=%u viewports=%u early_ms=%.3f legacy_ui_ms=%.3f canvas_ms=%.3f context_ms=%.3f dispatch_ms=%.3f indexed_ms=%.3f raw_draw_ms=%.3f state_ms=%.3f viewport_ms=%.3f [inclusive] tri_fast=%u comic_skip=%u",
       (long)flip,(double)(now.QuadPart-render_perf.frame_start)*scale,
       render_perf.draws,render_perf.indexed,render_perf.raw,render_perf.states,render_perf.viewports,
       (double)render_perf.ticks[RP_EARLY]*scale,(double)render_perf.ticks[RP_LEGACY_UI]*scale,
       (double)render_perf.ticks[RP_CANVAS]*scale,(double)render_perf.ticks[RP_CONTEXT]*scale,
       (double)render_perf.ticks[RP_DISPATCH]*scale,(double)render_perf.ticks[RP_INDEXED]*scale,
       (double)render_perf.ticks[RP_RAW_DRAW]*scale,(double)render_perf.ticks[RP_STATE]*scale,
-      (double)render_perf.ticks[RP_VIEWPORT]*scale);
+      (double)render_perf.ticks[RP_VIEWPORT]*scale,
+      render_perf.triangles_fast,render_perf.comic_rejected);
     log_line(line);
   }
   render_perf.active=0;
@@ -891,6 +894,7 @@ static void render_perf_on_flip(LONG flip,int gameplay) {
   render_perf.frame_start=now.QuadPart;
   memset(render_perf.ticks,0,sizeof(render_perf.ticks));
   render_perf.draws=render_perf.indexed=render_perf.raw=render_perf.states=render_perf.viewports=0;
+  render_perf.triangles_fast=render_perf.comic_rejected=0;
   render_perf.active=1;
 }
 
@@ -1701,6 +1705,14 @@ static const void *maybe_correct_native_comic(void *device,D3DPRIMITIVETYPE type
      !source || !copy || count!=4 || type!=D3DPT_TRIANGLEFAN ||
      fvf!=0x144UL || !geom_rva(ret,&rva) || rva!=0x00102C72UL ||
      desktop_w<640 || desktop_h<480) return source;
+  /* The comic must cover the screen with the original UV range. Only
+   * reject impossible quads here. A match still needs the live texture. */
+  if(render_s9 && !SpiderComicNative_MatchesGeometry(source,count,type,fvf,
+                        rva,(unsigned)desktop_w,(unsigned)desktop_h)){
+    if(render_perf.active && render_perf.thread==GetCurrentThreadId())
+      ++render_perf.comic_rejected;
+    return source;
+  }
   hr=IDirect3DDevice7_GetTexture((IDirect3DDevice7*)device,0,&texture);
   if(FAILED(hr) || !texture) return source;
   memset(&desc,0,sizeof(desc));desc.dwSize=sizeof(desc);
@@ -3886,25 +3898,49 @@ static int ui_transition_native43_handle_draw(
 #undef log_line
 #include "world_cutout_trial.inc"
 
+/* Limit the shortcut to native queue triangles. The iris, ribbon, comic,
+ * HUD, pause and artwork classifiers all require at least four vertices.
+ * The two independent mappings still apply to triangles, so consult their
+ * live flags for every draw. Read-only loads avoid locked RMW instructions. */
+static inline int render_s9_triangle(void *device,D3DPRIMITIVETYPE type,DWORD fvf,
+                                    const void *verts,DWORD count,void *caller){
+  DWORD rva;
+  uint32_t idx;
+  return render_s9 && device && count==3u && type==D3DPT_TRIANGLEFAN &&
+         fvf==0x144u && verts && geom_rva(caller,&rva) &&
+         (rva==0x00102c72u || rva==0x00103389u) &&
+         SpiderMenubg43_RecordIndex((uintptr_t)verts,&idx) &&
+         !__atomic_load_n(&menu_upscale_active,__ATOMIC_SEQ_CST) &&
+         !__atomic_load_n(&gameplay_4x3_active,__ATOMIC_SEQ_CST);
+}
+
 static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWORD fvf,LPVOID verts,DWORD count,DWORD flags) {
   HRESULT native43_result;
   LONGLONG sample=render_perf_start();
   if(sample)++render_perf.draws;
   if(shadow_hd_audit)shadow_hd_probe_draw(self,type,fvf,verts,count,0,0,__builtin_return_address(0));
-  if(ui_transition_native43_handle_draw(self,type,fvf,verts,count,flags,
-              __builtin_return_address(0),&native43_result)) {
-    render_perf_phase(&sample,RP_EARLY);
-    return native43_result;
-  }
-  render_perf_phase(&sample,RP_EARLY);
-  if(InterlockedCompareExchange(&menu_upscale_active,0,0)==1 &&
-     fvf==0x144UL && verts && count>=3 && count<=128)
-    InterlockedIncrement(&menu_version_draws);
   {
     SpiderMenuVertex small[64],*allocated=NULL;
     int native_esc_primitive=0;
+    int verified_hud_canvas=0;
     const void *v;
     void *draw_caller=__builtin_return_address(0);
+    if(render_s9_triangle(self,type,fvf,verts,count,draw_caller)){
+      if(sample)++render_perf.triangles_fast;
+      render_perf_phase(&sample,RP_EARLY);
+      render_perf_phase(&sample,RP_LEGACY_UI);
+      v=maybe_correct_horplus(type,fvf,verts,count,small);
+      goto submit_primitive;
+    }
+    if(ui_transition_native43_handle_draw(self,type,fvf,verts,count,flags,
+                draw_caller,&native43_result)) {
+      render_perf_phase(&sample,RP_EARLY);
+      return native43_result;
+    }
+    render_perf_phase(&sample,RP_EARLY);
+    if(InterlockedCompareExchange(&menu_upscale_active,0,0)==1 &&
+       fvf==0x144UL && verts && count>=3 && count<=128)
+      InterlockedIncrement(&menu_version_draws);
     native_pause_source_observe_ribbon(self,type,fvf,verts,count,draw_caller);
     if(native_pause_source_remap_original_4x3(
            self,type,fvf,verts,count,draw_caller,small))
@@ -3915,7 +3951,6 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
       v=maybe_correct_native_comic(self,type,fvf,verts,count,
                                    __builtin_return_address(0),small);
     }
-    int verified_hud_canvas=0;
     /* In the unified trial, bypass older fragment-level HUD scaling. */
     if(InterlockedCompareExchange(&ui_canvas_trial_enabled,0,0)!=1) {
     /* BD has precedence and a separate signature; never rescale it. */
@@ -4045,6 +4080,9 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
      * inside a confirmed game-owned BeginScene/EndScene pair. Otherwise
      * keep the original draw path (even if state blocks are unsupported).
      * The old depth-only experiment stays disabled in compositor mode. */
+submit_primitive:
+    /* All triangles still take the original depth, shadow, cutout and
+     * driver paths in the same order, with the original return status. */
     render_perf_phase(&sample,RP_CANVAS);
     HRESULT hr;
     WorldDepthContext saved=world_depth_context;
@@ -4055,7 +4093,8 @@ static HRESULT WINAPI hooked_draw_primitive(void *self,D3DPRIMITIVETYPE type,DWO
       uint32_t idx;
       memset(&world_depth_context,0,sizeof(world_depth_context));
       if(!native_esc_primitive && !verified_hud_canvas &&
-         InterlockedCompareExchange(&menu_upscale_active,0,0)==0 &&
+         (render_s9 ? __atomic_load_n(&menu_upscale_active,__ATOMIC_SEQ_CST) :
+                      InterlockedCompareExchange(&menu_upscale_active,0,0))==0 &&
          fvf==0x144u && type==D3DPT_TRIANGLEFAN && verts && (count==3u || count==4u) &&
          geom_rva(draw_caller,&rva) && (rva==0x00102c72u || rva==0x00103389u) &&
          SpiderMenubg43_RecordIndex((uintptr_t)verts,&idx) &&
@@ -6371,6 +6410,11 @@ static DWORD initialize_body(LPVOID unused) {
       fast=GetPrivateProfileIntA("Debug","RenderFastPath",1,render_ini)==1;
     if(fast)render_fast_init(base);
     else log_line("RENDER-FAST: diagnostic bypass; original checked reads retained");
+    char s9[4]={0};
+    DWORD len=GetEnvironmentVariableA("SPIDERMAN2K1FIX_RENDER_S9",s9,sizeof(s9));
+    render_s9=render_fast_queue_ready && len==1u && s9[0]=='1';
+    log_line(render_s9 ? "RENDER-S9: ON native triangle route and comic geometry filter" :
+                         "RENDER-S9: OFF standard draw routing");
   }
   /* The supported executable is already SHA-verified and the logger is
    * enabled only with [Debug] Log=1. Read-only inventory, never DllMain. */
